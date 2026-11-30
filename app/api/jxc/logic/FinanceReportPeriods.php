@@ -68,7 +68,7 @@ final class FinanceReportPeriods
             foreach ($month[$key] ?? [] as $row) {
                 $id = FinanceValue::json(array_map(static fn(string $field): mixed => $row[$field] ?? null, $identity));
                 $old = $rows[$id] ?? null; $rows[$id] = $row;
-                $rows[$id]['opening'] = $old['opening'] ?? ($index === 0 ? $row['opening'] : '0.00');
+                $rows[$id]['opening'] = $old !== null ? $old['opening'] : ($index === 0 || $row['opening'] === null ? $row['opening'] : '0.00');
                 foreach ($flows as $field) { $rows[$id][$field] = bcadd($old[$field] ?? '0', $row[$field], 2); }
             }
         }

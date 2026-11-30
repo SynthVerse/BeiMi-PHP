@@ -213,10 +213,11 @@ final class FinanceSalesBatches
         FinanceSalesPricingPreference::record($customer, $id, array_values($after));
         Db::name('customer_sales_preference')->duplicate(['show_cumulative_debt' => $showDebt, 'operator_id' => FinanceAccess::operator(), 'update_time' => time()])
             ->insert(['tenant_id' => $tenant, 'customer_id' => $customer, 'show_cumulative_debt' => $showDebt, 'operator_id' => FinanceAccess::operator(), 'create_time' => time(), 'update_time' => time()]);
+        $debt = FinanceCustomerOpening::position($tenant,$customer,$ledger->categoryBalance('receivable',$customer),$ledger->categoryBalance('unallocated_repayment',$customer));
         return ['subject_id' => $customer, 'subject_name' => $name, 'lines' => array_values($after), 'goods_amount' => $goods, 'amount' => bcsub($goods, $rounding, 2),
             'precision' => $precision, 'automatic_rounding_difference' => $automatic, 'rounding_amount' => $rounding,
             'rounding_allocation' => '按行金额比例分摊，分位差依来源顺序补齐', 'created_sources' => $created, 'posting_months' => array_values(array_unique($months)),
-            'debt_after_order' => $ledger->categoryBalance('receivable', $customer), 'show_cumulative_debt' => (bool)$showDebt, 'overdue_at_confirmation' => $overdue,
+            'debt_after_order' => $debt['total_due'], 'show_cumulative_debt' => $showDebt && $debt['total_due'] !== null, 'overdue_at_confirmation' => $overdue,
             'corrects_document_id' => (int)($original['id'] ?? 0)];
     }
 

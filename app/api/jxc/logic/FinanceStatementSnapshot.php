@@ -13,7 +13,7 @@ final class FinanceStatementSnapshot
     {
         $tenant = FinanceAccess::tenant(); $activation = (string)Db::name('finance_preparation')->where('tenant_id', $tenant)->value('activation_date');
         if ($from < $activation || $to > date('Y-m-d') || $from > $to) { throw new \DomainException('对账期间须在启用日至今天之间，起始日不能晚于截止日'); }
-        $categories = $supplier ? ['payable', 'expense_payable', 'supplier_refund', 'expense_refund', 'supplier_advance'] : ['receivable', 'advance', 'customer_refund', 'recovery']; $sources = []; $balances = []; $movements = [];
+        $categories = $supplier ? ['payable', 'expense_payable', 'supplier_refund', 'expense_refund', 'supplier_advance'] : ['receivable','unallocated_repayment','advance','customer_refund','recovery']; $sources = []; $balances = []; $movements = [];
         foreach ($categories as $category) { $balances[$category] = ['opening' => '0.00', 'change' => '0.00', 'closing' => '0.00']; }
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
             $rows = Db::name($table)->where('tenant_id', $tenant)->where('subject_id', $customer)->whereIn('category', $categories)->order('id')->limit(5001)->select()->toArray();
@@ -63,14 +63,16 @@ final class FinanceStatementSnapshot
         $documents = array_values(array_unique(array_filter(array_column($movements, 'document_id'))));
         $types = $documents ? Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('id', $documents)->column('type', 'id') : [];
         foreach ($movements as &$movement) { $movement['document_type'] = $types[$movement['document_id']] ?? ''; }
+        $debt = $supplier ? null : FinanceCustomerOpening::position($tenant,$customer,$balances['receivable']['closing'],$balances['unallocated_repayment']['closing']);
         return ['generated_at' => date('Y-m-d H:i:s'), 'balances' => $balances, 'sources' => array_values($sources), 'movements' => $movements,
+            'opening_debt' => $debt, 'opening_debt_pending' => ($debt['old_debt_state'] ?? '') === 'pending',
             'actual_money' => self::actualMoney($customer, $from, $to, $supplier),
             'pending_deliveries' => $supplier ? [] : self::pendingDeliveries($customer, $from, $to),
             'pending_arrivals' => $supplier ? self::pendingArrivals($customer, $to) : [],
             'net_reference_notice' => $supplier ? '参考净额包含可用预付款；实际应付、退款与预付款分别保留，未经明确核销不会自动抵扣。' : '余额分别保留，未经明确核销不会自动抵扣。',
             'net_reference' => $supplier
                 ? bcsub(bcsub(bcsub(bcadd($balances['payable']['closing'], $balances['expense_payable']['closing'], 2), $balances['supplier_refund']['closing'], 2), $balances['expense_refund']['closing'], 2), $balances['supplier_advance']['closing'], 2)
-                : bcsub(bcsub($balances['receivable']['closing'], $balances['advance']['closing'], 2), $balances['customer_refund']['closing'], 2)];
+                : ($debt['total_due'] === null ? null : bcsub(bcsub($debt['total_due'], $balances['advance']['closing'], 2), $balances['customer_refund']['closing'], 2))];
     }
 
     private static function actualMoney(int $customer, string $from, string $to, bool $supplier): array

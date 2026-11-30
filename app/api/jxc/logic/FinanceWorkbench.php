@@ -12,7 +12,7 @@ final class FinanceWorkbench
     public static function read(array $params = []): array
     {
         $tenant = FinanceAccess::tenant();
-        $active = Db::name('finance_opening_book')->where('tenant_id', $tenant)->value('status') === 'active';
+        $active = FinanceIntegration::active();
         $access = [
             'receivable' => self::hasAny(['finance.receivable.view', 'finance.receivable.prepare', 'finance.receipt.prepare', 'finance.receipt.confirm', 'finance.refund.prepare', 'finance.recovery.prepare']),
             'payable' => FinanceAccess::has('finance.payable.view'),

@@ -9,17 +9,24 @@ use think\facade\Db;
 /** 期初确认时承接截点后的实物流水，只建立成本，不重做库存或往来。 */
 final class FinanceCostBootstrap
 {
-    public static function withinTransaction(int $tenant, string $date): array
+    public static function withinTransaction(int $tenant, string $date, ?int $lastLegacyFlow = null, ?array $stockPair = null): array
     {
         $pdo = Db::connect()->getPdo();
         if ($tenant !== FinanceAccess::tenant() || !$pdo || !$pdo->inTransaction()) { throw new \DomainException('启用成本承接须在本门店期初确认事务内执行'); }
-        $rows = Db::name('stock_flow')->where('tenant_id', $tenant)->where('create_time', '>=', strtotime($date))->order('create_time,id')->lock(true)->select()->toArray();
+        $flows = Db::name('stock_flow')->where('tenant_id', $tenant)->where('create_time', '>=', strtotime($date));
+        if ($lastLegacyFlow !== null) { $flows->where('id', '<=', $lastLegacyFlow); }
+        if ($stockPair !== null) { $flows->where('sku_id', $stockPair[1]); }
+        $rows = $flows->order('create_time,id')->lock(true)->select()->toArray();
         $transfers = FinanceStockTransferPairs::forFlows($tenant, $rows);
         $cost = new FinanceCostLedger($tenant); $cost->initializeOpeningWithinTransaction(); $count = 0; $pending = []; $last = 0;
         foreach ($rows as $flow) {
             $last = max($last, (int)$flow['id']); $delta = bcsub($flow['after_stock'], $flow['before_stock'], 4);
             if (bccomp($delta, '0', 4) === 0) { continue; }
             $pair = $transfers[(int)$flow['id']] ?? null;
+            if ($stockPair !== null) {
+                if ((int)$flow['warehouse_id'] !== $stockPair[0] && (int)($pair['to_warehouse_id'] ?? 0) !== $stockPair[0]) { continue; }
+                if ($pair) { throw new \DomainException('该规格有跨仓历史调拨，请核对两端库存后一并确认库存事项'); }
+            }
             if ($pair && (int)$pair['inbound_flow_id'] === (int)$flow['id']) { continue; }
             $occurred = FinanceStockFactTime::resolve($tenant, $flow, true);
             if ($occurred < strtotime($date)) { continue; }
@@ -40,6 +47,7 @@ final class FinanceCostBootstrap
                 $return = Db::name('sales_return_order')->where('tenant_id', $tenant)->where('id', $flow['order_id'])->lock(true)->find();
                 $source = $return ? Db::name('sales_order')->where('tenant_id', $tenant)->where('id', $return['original_sales_order_id'])->lock(true)->find() : null;
                 if (!$source) { throw new \DomainException('启用承接的销售退回缺少本门店原销售来源，请先核实'); }
+                if ($stockPair !== null && (int)$source['warehouse_id'] !== $warehouse) { throw new \DomainException('该规格有跨仓退回，请核对两端库存后一并确认库存事项'); }
                 $event['to_warehouse_id'] = $warehouse; $event['warehouse_id'] = (int)$source['warehouse_id'];
                 $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . $source['id']];
                 $event['snapshot']['return_source'] = $return;
@@ -68,7 +76,9 @@ final class FinanceCostBootstrap
             $result = $cost->recordWithinTransaction($event);
             if (!empty($result['pending'])) { $pending[] = (int)$flow['id']; } $count++;
         }
-        foreach (Db::name('warehouse_sku_balance')->where('tenant_id', $tenant)->order('id')->lock(true)->select()->toArray() as $balance) {
+        $balances = Db::name('warehouse_sku_balance')->where('tenant_id', $tenant);
+        if ($stockPair !== null) { $balances->where('warehouse_id', $stockPair[0])->where('sku_id', $stockPair[1]); }
+        foreach ($balances->order('id')->lock(true)->select()->toArray() as $balance) {
             $current = $cost->balance((int)$balance['warehouse_id'], (int)$balance['sku_id']);
             if (bccomp($current['quantity'], $balance['on_hand_qty'], 4) !== 0) { throw new \DomainException('截点至启用的库存流水与成本数量不一致，请核实仓库与商品来源后启用'); }
         }

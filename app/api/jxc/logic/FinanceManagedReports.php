@@ -17,7 +17,7 @@ final class FinanceManagedReports
             $tenant = (int)$store['tenant_id'];
             $stores[] = self::withinTenant($tenant, static function () use ($tenant, $store, $params, $kind): array {
                 $activation = (string)Db::name('finance_preparation')->where('tenant_id', $tenant)->value('activation_date');
-                $active = Db::name('finance_opening_book')->where('tenant_id', $tenant)->value('status') === 'active';
+                $active = FinanceIntegration::bookOperating(Db::name('finance_opening_book')->where('tenant_id', $tenant)->field('status,reviews')->find());
                 if (!$active) { return $store + ['activation_date' => $activation ?: null, 'available' => false, 'reason' => '该门店财务账套尚未启用']; }
                 try {
                     $report = FinanceReportPeriods::read(new FinanceLedger($tenant), $params + ['report' => $kind], true);
@@ -57,7 +57,10 @@ final class FinanceManagedReports
                 foreach ($store['data']['categories'] ?? [] as $row) {
                     $category = $row['category'];
                     $rows[$category] ??= ['category' => $category, 'opening' => '0.00', 'new_sources' => '0.00', 'entries_change' => '0.00', 'closing' => '0.00'];
-                    foreach (['opening', 'new_sources', 'entries_change', 'closing'] as $field) { $rows[$category][$field] = bcadd($rows[$category][$field], (string)$row[$field], 2); }
+                    foreach (['opening', 'new_sources', 'entries_change', 'closing'] as $field) {
+                        $rows[$category][$field] = $rows[$category][$field] === null || $row[$field] === null
+                            ? null : bcadd($rows[$category][$field], (string)$row[$field], 2);
+                    }
                 }
             }
             return ['categories' => array_values($rows)];

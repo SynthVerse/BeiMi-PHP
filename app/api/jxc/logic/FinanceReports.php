@@ -45,7 +45,7 @@ final class FinanceReports
         return self::visible(['tenant_id' => FinanceAccess::tenant(), 'report' => $kind, 'month' => $month, 'cutoff' => $cutoff,
             'verification' => ['has_unresolved' => (bool)$unresolved, 'has_estimates' => (bool)$estimated, 'status' => $unresolved || $estimated ? 'not_fully_verified' : 'checked'],
             'closing_status' => 'open', 'stage' => true, 'generated_at' => date('Y-m-d H:i:s'), 'data' => match ($kind) {
-                'cash' => self::cash($month), 'customer' => self::balances($month, ['receivable', 'advance', 'customer_refund', 'recovery']), 'vendor' => self::vendor($month, $cutoff), 'expense' => self::expense($month), 'inventory' => self::inventory($month), default => self::profit($month, $cutoff),
+                'cash' => self::cash($month), 'customer' => self::balances($month, ['receivable','unallocated_repayment','advance','customer_refund','recovery']), 'vendor' => self::vendor($month, $cutoff), 'expense' => self::expense($month), 'inventory' => self::inventory($month), default => self::profit($month, $cutoff),
             }]);
     }
 
@@ -153,6 +153,15 @@ final class FinanceReports
         }
         $summary['external_net'] = bcsub($summary['external_in'], $summary['external_out'], 2);
         $transit['closing'] = $summary['closing_transit'];
+        if (FinanceIntegration::openingPending($tenant,'account')) {
+            $summary['opening_pending'] = true;
+            $summary['opening_accounts'] = $summary['closing_accounts'] = null;
+            $known = array_column(array_filter($opening, static fn($source) => $source['category'] === 'account'), 'subject_id');
+            foreach ($accounts as &$account) {
+                if (!in_array($account['account_id'],$known)) { $account['opening_pending'] = true; $account['opening'] = $account['closing'] = null; }
+            }
+            unset($account);
+        }
         return ['summary' => $summary, 'accounts' => array_values($accounts), 'transit' => $transit, 'opening_sources' => $opening,
             'entries' => $period, 'external_money' => $external, 'internal_transfers' => $internal, 'adjustments' => $adjustments,
             'funding' => $funding, 'funding_balances' => self::balances($month, ['capital', 'loan', 'supplier_advance'])];
@@ -161,7 +170,7 @@ final class FinanceReports
     public static function closingBalances(string $month): array
     {
         FinanceAccess::require('', true);
-        return self::balances($month, ['receivable', 'advance', 'customer_refund', 'recovery', 'payable', 'supplier_refund', 'expense_payable', 'expense_refund', 'salary', 'reimbursement', 'deferred', 'equipment', 'equipment_refund', 'unclaimed', 'transit', 'capital', 'loan', 'supplier_advance']);
+        return self::balances($month, ['receivable','unallocated_repayment','advance', 'customer_refund', 'recovery', 'payable', 'supplier_refund', 'expense_payable', 'expense_refund', 'salary', 'reimbursement', 'deferred', 'equipment', 'equipment_refund', 'unclaimed', 'transit', 'capital', 'loan', 'supplier_advance']);
     }
 
     private static function balances(string $month, array $categories): array
@@ -173,7 +182,7 @@ final class FinanceReports
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $prefix => $table) {
             foreach (Db::name($table)->where('tenant_id', $tenant)->whereIn('category', $categories)->order('id')->select()->toArray() as $row) {
                 $snapshot = FinanceValue::decode($row[$prefix === 'o' ? 'source_snapshot' : 'snapshot']);
-                $posting = $prefix === 'o' ? substr($row['activation_date'], 0, 7) : ($snapshot['posting_month'] ?? max($activation, substr($row['business_date'] ?? $activation, 0, 7), $documentMonths[$row['document_id']] ?? $activation));
+                $posting = $snapshot['posting_month'] ?? ($prefix === 'o' ? substr($row['activation_date'], 0, 7) : max($activation, substr($row['business_date'] ?? $activation, 0, 7), $documentMonths[$row['document_id']] ?? $activation));
                 $ref = $prefix . ':' . $row['id'];
                 $movements = array_filter($advanceMovements[$ref] ?? [], static fn (array $movement): bool => $movement['posting_month'] <= $month);
                 if ($posting > $month && !$movements) { continue; }
@@ -204,6 +213,21 @@ final class FinanceReports
             $subjects[$key] ??= ['subject_key' => $key, 'subject_id' => $source['subject_id'], 'subject_name' => $source['subject_name'], 'category' => $source['category'], 'opening' => '0.00', 'new_sources' => '0.00', 'entries_change' => '0.00', 'closing' => '0.00'];
             foreach (['opening', 'new_sources', 'entries_change', 'closing'] as $field) {
                 $totals[$source['category']][$field] = bcadd($totals[$source['category']][$field], $source[$field], 2); $subjects[$key][$field] = bcadd($subjects[$key][$field], $source[$field], 2);
+            }
+        }
+        foreach (['receivable','payable'] as $category) {
+            if (isset($totals[$category]) && FinanceIntegration::openingPending($tenant, $category, date('Y-m-t', strtotime($month . '-01')))) {
+                $totals[$category]['opening_pending'] = true;
+                $totals[$category]['known_closing'] = $totals[$category]['closing'];
+                $totals[$category]['opening'] = $totals[$category]['closing'] = null;
+                foreach ($subjects as &$subject) {
+                    if ($subject['category'] !== $category) { continue; }
+                    if ($category === 'receivable' && FinanceCustomerOpening::position($tenant, $subject['subject_id'], $subject['closing'], '0')['old_debt_state'] === 'confirmed') { continue; }
+                    $subject['opening_pending'] = true;
+                    $subject['known_closing'] = $subject['closing'];
+                    $subject['opening'] = $subject['closing'] = null;
+                }
+                unset($subject);
             }
         }
         return ['categories' => array_values($totals), 'subjects' => array_values($subjects), 'sources' => array_values($sources), 'entries' => $period, 'advance_movements' => $periodMovements];

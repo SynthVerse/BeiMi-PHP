@@ -77,8 +77,9 @@ final class FinanceSales
             if (bccomp($used, $credit, 2) > 0) { throw new \DomainException('贷项冲抵合计超过销售调减金额'); }
         }
         $ledger->add($documentId, 'revenue', $subject, $delta, $date, $month, 'sales_confirmation', '', null, $sourceData);
+        $debt = FinanceCustomerOpening::position($tenant,$subject,$ledger->categoryBalance('receivable',$subject),$ledger->categoryBalance('unallocated_repayment',$subject));
         $result = ['document_id' => $documentId, 'source_ref' => $reference, 'customer_refund_ref' => $refund, 'amount_change' => $delta,
-            'debt_after_order' => $ledger->categoryBalance('receivable', $subject), 'business_date' => $date, 'due_date' => $dueDate, 'posting_month' => $month];
+            'debt_after_order' => $debt['total_due'], 'business_date' => $date, 'due_date' => $dueDate, 'posting_month' => $month];
         Db::name('finance_document')->where('id', $documentId)->where('tenant_id', $tenant)->update(['confirmed_result' => FinanceValue::json($result)]);
         Db::name('finance_sales_version')->insert(['tenant_id' => $tenant, 'order_id' => $order['id'], 'version' => $version + 1, 'document_id' => $documentId,
             'source_ref' => $reference, 'business_date' => $date, 'due_date' => $dueDate, 'create_time' => $now]);

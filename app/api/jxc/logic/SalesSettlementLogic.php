@@ -689,8 +689,10 @@ final class SalesSettlementLogic extends BaseLogic
         $delta = bcsub($snapshot['order_money'], $previousMoney, self::MONEY_SCALE);
         $finance = FinanceIntegration::active() ? FinanceSales::post($order, $snapshot, $actionId, $legacy) : null;
         if ($finance) {
-            Db::name('customer')->where('tenant_id', self::tenantId())->where('id', (int)$order['customer_id'])
-                ->update(['order_receivable' => $finance['debt_after_order'], 'update_time' => time()]);
+            if ($finance['debt_after_order'] !== null && !FinanceIntegration::openingPending(self::tenantId(), 'receivable')) {
+                Db::name('customer')->where('tenant_id', self::tenantId())->where('id', (int)$order['customer_id'])
+                    ->update(['order_receivable' => $finance['debt_after_order'], 'update_time' => time()]);
+            }
         } elseif (bccomp($delta, '0.00', self::MONEY_SCALE) > 0) {
             if (!FinanceService::addReceivableWithinTransaction(
                 (int)$order['customer_id'], $delta, (int)$order['id'], 'sales', (string)$order['order_sn'],
@@ -726,6 +728,13 @@ final class SalesSettlementLogic extends BaseLogic
             'update_time' => $now,
         ]);
 
+        $debtPending = $finance && $finance['debt_after_order'] === null;
+        if ($debtPending) {
+            $snapshot['show_cumulative_debt'] = 0;
+            $snapshot['cumulative_debt_pending'] = true;
+        } elseif ($finance) {
+            $debtAfter = $finance['debt_after_order'];
+        }
         $orderPay = self::money((string)($order['order_pay_money'] ?? '0.00'));
         $arrears = bcsub($snapshot['order_money'], $orderPay, self::MONEY_SCALE);
         if (bccomp($arrears, '0.00', self::MONEY_SCALE) < 0) {
@@ -753,7 +762,7 @@ final class SalesSettlementLogic extends BaseLogic
         }
         $versionSnapshot = $snapshot;
         $versionSnapshot['version'] = $targetVersion;
-        $versionSnapshot['debt_after_order'] = $debtAfter;
+        $versionSnapshot['debt_after_order'] = $debtPending ? null : $debtAfter;
         $versionSnapshot['settlement_time'] = $now;
         $inserted = Db::name('sales_order_version')->insert([
             'tenant_id' => self::tenantId(),
@@ -791,7 +800,8 @@ final class SalesSettlementLogic extends BaseLogic
             'goods_amount' => $snapshot['goods_amount'],
             'rounding_amount' => $snapshot['rounding_amount'],
             'order_money' => $snapshot['order_money'],
-            'debt_after_order' => $debtAfter,
+            'debt_after_order' => $debtPending ? null : $debtAfter,
+            'cumulative_debt_pending' => $debtPending,
             'show_cumulative_debt' => (bool)$snapshot['show_cumulative_debt'],
             'can_print' => true,
             'profit_status' => (string)($order['cost_status'] ?? 'confirmed') === 'pending' ? 'cost_pending' : 'accurate',

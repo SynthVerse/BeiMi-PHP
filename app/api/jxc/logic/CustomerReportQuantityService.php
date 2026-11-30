@@ -27,7 +27,7 @@ final class CustomerReportQuantityService
             if (!$report || (int)$report['version'] !== (int)($params['version'] ?? 0)) {
                 throw new \DomainException('另一人已修改，请保留草稿并核对最新版本');
             }
-            if (!in_array($report['status'], ['submitted_ready', 'submitted_shortage', 'submitted_pending_measurement', 'partially_delivered_pending'], true)) {
+            if (!in_array($report['status'], ['submitted_ready', 'submitted_shortage', 'submitted_pending_measurement', 'submitted_pending_stock', 'partially_delivered_pending'], true)) {
                 throw new \DomainException('当前报货已经交付或不可修改数量事实');
             }
             $items = Db::name('customer_report_item')->where('tenant_id', $tenant)->where('report_id', $report['id'])
@@ -44,7 +44,10 @@ final class CustomerReportQuantityService
             }
             if ($entries === []) { throw new \DomainException('请提交本次实际称量的分组'); }
             $allBase = '0.0000'; $allReserved = '0.0000'; $allShortage = '0.0000'; $hasUnknown = false;
+            $hasPendingStock = false;
             foreach ($items as $item) {
+                $stockPending = $item['status'] === 'submitted_pending_stock';
+                $hasPendingStock = $hasPendingStock || $stockPending;
                 $item['pricing_unit_id'] = $params['pricing_unit_ids'][(int)$item['id']] ?? CustomerReportQuantityRequirements::pricingUnit($item);
                 if ((int)$item['quantity_contract_version'] !== 2) { throw new \DomainException('本次报货须统一使用数量事实 V2'); }
                 $groups = Db::name('customer_report_processing_group')->where('tenant_id', $tenant)->where('report_item_id', $item['id'])->order('id')->lock(true)->select()->toArray();
@@ -55,6 +58,7 @@ final class CustomerReportQuantityService
                     $allShortage = bcadd($allShortage, (string)$item['shortage_base_qty'], 4);
                     continue;
                 }
+                if ($item['fulfillment_status'] === 'undelivered') { throw new \DomainException('该商品已明确未交货，不能修改实际数量'); }
                 $units = TradeQuantityService::boundUnits($item);
                 if (!isset($units[(int)$item['base_unit_id']], $units[(int)$item['unit_id']])) { throw new \DomainException('报货或库存单位已停用，请核实后继续'); }
                 $normalized = []; $baseTotal = '0.0000'; $weightTotal = null; $countTotals = []; $countNames = []; $lossTotal = '0.0000'; $newCounts = []; $unmeasured = false;
@@ -170,11 +174,11 @@ final class CustomerReportQuantityService
                 $pendingBase = bcsub($baseTotal, (string)$item['fulfilled_base_qty'], 4);
                 $target = bcadd($pendingBase, $lossTotal, 4); $reserved = (string)$item['reserved_base_qty'];
                 $delta = bcsub($target, $reserved, 4);
-                if (bccomp($delta, '0', 4) > 0) {
+                if (!$stockPending && bccomp($delta, '0', 4) > 0) {
                     $added = WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$item['warehouse_id'], (int)$item['sku_id'], $delta);
                     if ($added === false) { throw new \DomainException('本仓库存核对失败'); }
                     $reserved = bcadd($reserved, $added, 4);
-                } elseif (bccomp($delta, '0', 4) < 0) {
+                } elseif (!$stockPending && bccomp($delta, '0', 4) < 0) {
                     if (WarehouseSkuBalanceService::releaseWithinTransaction((int)$item['warehouse_id'], (int)$item['sku_id'], ltrim($delta, '-')) === false) { throw new \DomainException('释放预留失败'); }
                     $reserved = $target;
                 }
@@ -196,7 +200,7 @@ final class CustomerReportQuantityService
                         'quantity_facts_snapshot' => json_encode($facts, JSON_UNESCAPED_UNICODE), 'final_actual_weight' => $facts['actual_delivery_weight'],
                         'processing_loss_flow_id' => $flowId, 'update_time' => time()]);
                 }
-                $reserved = bcsub($reserved, $lossTotal, 4); $shortage = bcsub($pendingBase, $reserved, 4);
+                $reserved = bcsub($reserved, $lossTotal, 4); $shortage = $stockPending ? '0.0000' : bcsub($pendingBase, $reserved, 4);
                 $snapshot = ['fact_version' => 2, 'inventory_base_quantity' => $baseTotal, 'actual_delivery_weight' => $weightTotal,
                     'quantity_facts' => array_map(static fn($id, $quantity) => ['unit_id' => $id, 'unit_name' => $countNames[$id], 'quantity' => $quantity, 'source' => 'counted'], array_keys($countTotals), array_values($countTotals)),
                     'remaining_order_quantity' => $remainingCount, 'has_unmeasured_groups' => $unmeasured];
@@ -204,7 +208,7 @@ final class CustomerReportQuantityService
                     'quantity_facts_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE), 'final_actual_weight' => $weightTotal,
                     'expected_base_qty' => $baseTotal, 'reserved_base_qty' => $reserved, 'shortage_base_qty' => $shortage,
                     'estimate_status' => 'measured', 'estimate_source' => 'actual_facts', 'fulfillment_status' => CustomerReportQuantityRequirements::continuing($item) ? 'partially_delivered_pending' : 'final_weight_recorded',
-                    'status' => bccomp($shortage, '0', 4) > 0 ? 'submitted_shortage' : 'submitted_ready', 'update_time' => time()]);
+                    'status' => $stockPending ? 'submitted_pending_stock' : (bccomp($shortage, '0', 4) > 0 ? 'submitted_shortage' : 'submitted_ready'), 'update_time' => time()]);
                 Db::name('customer_report_reservation')->where('tenant_id', $tenant)->where('report_item_id', $item['id'])->update([
                     'reserved_base_qty' => $reserved, 'status' => 'reserved', 'update_time' => time()]);
                 $allBase = bcadd($allBase, $baseTotal, 4); $allReserved = bcadd($allReserved, $reserved, 4); $allShortage = bcadd($allShortage, $shortage, 4);
@@ -213,7 +217,7 @@ final class CustomerReportQuantityService
             Db::name('customer_report')->where('tenant_id', $tenant)->where('id', $report['id'])->update([
                 'version' => (int)$report['version'] + 1, 'total_base_qty' => $allBase, 'reserved_base_qty' => $allReserved,
                 'quantity_operation_key' => $key, 'quantity_operation_fingerprint' => $fingerprint,
-                'shortage_base_qty' => $allShortage, 'status' => array_filter($items, [CustomerReportQuantityRequirements::class, 'continuing']) ? 'partially_delivered_pending' : ($hasUnknown ? 'submitted_pending_measurement' : (bccomp($allShortage, '0', 4) > 0 ? 'submitted_shortage' : 'submitted_ready')), 'update_time' => time()]);
+                'shortage_base_qty' => $allShortage, 'status' => array_filter($items, [CustomerReportQuantityRequirements::class, 'continuing']) ? 'partially_delivered_pending' : ($hasPendingStock ? 'submitted_pending_stock' : ($hasUnknown ? 'submitted_pending_measurement' : (bccomp($allShortage, '0', 4) > 0 ? 'submitted_shortage' : 'submitted_ready'))), 'update_time' => time()]);
             return $savedIds;
     }
 

@@ -23,11 +23,14 @@ final class FulfillmentChangeLogic extends BaseLogic
                 ? '没有执行该操作的电子权限'
                 : self::itemChangeBlockedReason($report, $item, $hasReservation, $hasOpenPaperControl));
 
-        $allowed = $blockedReason === '';
-        $base = ['allowed' => $allowed, 'blocked_reason' => $blockedReason];
+        $expected = self::decimal((string)($item['expected_base_qty'] ?? '0'));
+        $reduceReason = $blockedReason;
+        if ($reduceReason === '' && bccomp($expected, '0', self::SCALE) <= 0) {
+            $reduceReason = '尚无可调减的库存数量，可登记整行未交货';
+        }
         return [
-            'reduce_item' => $base + ['current_expected_base_qty' => self::decimal((string)($item['expected_base_qty'] ?? '0'))],
-            'mark_undelivered' => $base,
+            'reduce_item' => ['allowed' => $reduceReason === '', 'blocked_reason' => $reduceReason, 'current_expected_base_qty' => $expected],
+            'mark_undelivered' => ['allowed' => $blockedReason === '', 'blocked_reason' => $blockedReason],
         ];
     }
 
@@ -145,6 +148,8 @@ final class FulfillmentChangeLogic extends BaseLogic
                     $newShortage = '0.00';
                 }
                 $before = $item;
+                $pendingStock = $item['status'] === 'submitted_pending_stock';
+                if ($pendingStock) { $newShortage = '0.0000'; }
                 $after = array_replace($item, [
                     'expected_base_qty' => $target,
                     'reserved_base_qty' => $newReserved,
@@ -152,7 +157,7 @@ final class FulfillmentChangeLogic extends BaseLogic
                     'reduction_total_qty' => bcadd((string)($item['reduction_total_qty'] ?? '0'), $reduction, self::SCALE),
                     'final_actual_weight' => '0.00', 'final_weight_task_id' => 0,
                     'fulfillment_status' => 'pending',
-                    'status' => bccomp($newShortage, '0.00', self::SCALE) > 0 ? 'submitted_shortage' : 'submitted_ready',
+                    'status' => $pendingStock ? 'submitted_pending_stock' : (bccomp($newShortage, '0.00', self::SCALE) > 0 ? 'submitted_shortage' : 'submitted_ready'),
                     'update_time' => time(),
                 ]);
                 Db::name('customer_report_item')->where('tenant_id', self::tenantId())->where('id', $itemId)->update([
@@ -362,9 +367,6 @@ final class FulfillmentChangeLogic extends BaseLogic
         if ((string)($item['fulfillment_status'] ?? 'pending') === 'undelivered') {
             return '该明细已经记录为未交货';
         }
-        if (bccomp((string)($item['expected_base_qty'] ?? '0'), '0.00', self::SCALE) <= 0) {
-            return '当前应交数量不可变更';
-        }
         if ($hasOpenPaperControl) {
             return '请先完成现有纸票回收或作废控制';
         }
@@ -416,6 +418,12 @@ final class FulfillmentChangeLogic extends BaseLogic
             $shortage = bcadd($shortage, (string)$item['shortage_base_qty'], self::SCALE);
         }
         $status = bccomp($shortage, '0.00', self::SCALE) > 0 ? 'submitted_shortage' : 'submitted_ready';
+        $itemStatuses = array_column($items, 'status');
+        if (in_array('submitted_pending_stock', $itemStatuses, true)) {
+            $status = 'submitted_pending_stock';
+        } elseif (in_array('submitted_pending_measurement', $itemStatuses, true)) {
+            $status = 'submitted_pending_measurement';
+        }
         if (DeliveryInventoryLogic::hasCompletedDelivery($reportId)) {
             $remaining = false;
             foreach ($items as $item) {

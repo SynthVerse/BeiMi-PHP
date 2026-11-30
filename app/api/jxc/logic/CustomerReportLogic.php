@@ -16,7 +16,7 @@ use think\facade\Db;
 class CustomerReportLogic extends BaseLogic
 {
     private const SCALE = 4;
-    private const SUBMITTED = ['submitted_ready', 'submitted_shortage', 'submitted_pending_measurement'];
+    private const SUBMITTED = ['submitted_pending_stock', 'submitted_ready', 'submitted_shortage', 'submitted_pending_measurement'];
     private const GROUPED_SUBMIT_ROLLBACK_CODE = 40901;
 
     /** @return array<string,mixed>|false */
@@ -189,11 +189,13 @@ class CustomerReportLogic extends BaseLogic
             return false;
         }
         $goodsId = (int)$sku->goods_id;
+        $stockReady = FinanceIntegration::inventoryReady($warehouseId, $skuId);
         return [
             'warehouse_id' => $warehouseId,
             'goods_id' => $goodsId,
             'sku_id' => $skuId,
-            'available_base_qty' => WarehouseSkuBalanceService::available($warehouseId, $skuId),
+            'pending_stock' => !$stockReady,
+            'available_base_qty' => $stockReady ? WarehouseSkuBalanceService::available($warehouseId, $skuId) : null,
         ];
     }
 
@@ -258,23 +260,8 @@ class CustomerReportLogic extends BaseLogic
             return self::transactionWithRetry(static function () use ($reportId, $version, $params, $items) {
                 $report = self::editableReport($reportId, $version);
                 if ($report === false) { return false; }
-                $reportTasks = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('report_id', $reportId)
-                    ->order('id asc')->lock(true)->field('id,status')->select()->toArray();
                 if (self::hasActivePurchasePlanSource($reportId, true)) {
                     self::setError('报货已有采购安排，请先调整未买数量并核清在途与实物去向');
-                    return false;
-                }
-                $startedTaskIds = [];
-                foreach ($reportTasks as $reportTask) {
-                    if (in_array((string)$reportTask['status'], ['printed', 'in_progress', 'recovered', 'ready_to_bill', 'completed'], true)) {
-                        $startedTaskIds[] = (int)$reportTask['id'];
-                    }
-                }
-                $taskIds = array_map('intval', array_column($reportTasks, 'id'));
-                $pendingPrints = $taskIds === [] ? [] : Db::name('fulfillment_print_log')->where('tenant_id', self::tenantId())
-                    ->whereIn('task_id', $taskIds)->where('status', 'pending')->order('id asc')->lock(true)->field('id')->select()->toArray();
-                if ($startedTaskIds !== [] || $pendingPrints !== []) {
-                    self::setError('已有工票进入执行或回收，不能再编辑报货内容');
                     return false;
                 }
                 $oldItems = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', $reportId)->lock(true)->select()->toArray();
@@ -337,15 +324,15 @@ class CustomerReportLogic extends BaseLogic
                 $rows = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', $reportId)->order(['sku_id' => 'asc', 'goods_id' => 'asc', 'warehouse_id' => 'asc', 'id' => 'asc'])->lock(true)->select()->toArray();
                 $now = time(); $summaryRows = [];
                 foreach ($rows as $row) {
-                    $needed = bcsub(self::decimal((string)$row['expected_base_qty']), self::decimal((string)$row['reserved_base_qty']), self::SCALE);
-                    $added = bccomp($needed, '0.00', self::SCALE) > 0 ? WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$row['warehouse_id'], (int)$row['sku_id'], $needed) : '0.00';
-                    if ($added === false) { throw new \RuntimeException('reserve_failed'); }
-                    $reserved = bcadd(self::decimal((string)$row['reserved_base_qty']), $added, self::SCALE);
-                    $shortage = bcsub(self::decimal((string)$row['expected_base_qty']), $reserved, self::SCALE);
-                    $status = bccomp($shortage, '0.00', self::SCALE) === 0 ? 'submitted_ready' : 'submitted_shortage';
-                    CustomerReportItem::where('tenant_id', self::tenantId())->where('id', (int)$row['id'])->update(['reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status'=>$status,'update_time'=>$now]);
-                    CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id', (int)$row['id'])->update(['reserved_base_qty'=>$reserved,'status'=>$status === 'submitted_ready' ? 'reserved' : 'reserved','update_time'=>$now]);
-                    $row['reserved_base_qty'] = $reserved; $row['shortage_base_qty'] = $shortage; $summaryRows[] = $row;
+                    if ($row['status'] === 'submitted_pending_stock' || $row['fulfillment_status'] === 'undelivered') {
+                        $summaryRows[] = $row;
+                        continue;
+                    }
+                    $stock = self::reserveForLine($row, (string)$row['reserved_base_qty']);
+                    CustomerReportItem::where('tenant_id', self::tenantId())->where('id', $row['id'])->update($stock + ['update_time' => $now]);
+                    CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id', $row['id'])
+                        ->update(['reserved_base_qty' => $stock['reserved_base_qty'], 'update_time' => $now]);
+                    $summaryRows[] = array_replace($row, $stock);
                 }
                 $summary = self::summary($summaryRows);
                 CustomerReport::where('tenant_id', self::tenantId())->where('id', $reportId)->where('version', $version)->update($summary + ['version'=>$version+1,'update_time'=>$now]);
@@ -570,14 +557,11 @@ class CustomerReportLogic extends BaseLogic
     /** @param array<string,mixed> $line @return array<string,mixed> */
     private static function createItem(int $reportId, array $line, int $now): array
     {
-        $reserved=($line['estimate_status'] ?? '') === 'unknown' ? '0.0000' : WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$line['warehouse_id'],(int)$line['sku_id'],(string)$line['expected_base_qty']);
-        if ($reserved===false) { throw new \RuntimeException('reserve_failed'); }
-        $shortage=bcsub((string)$line['expected_base_qty'],$reserved,self::SCALE); $status=bccomp($shortage,'0.00',self::SCALE)===0?'submitted_ready':'submitted_shortage';
-        if (($line['estimate_status'] ?? '') === 'unknown') { $status = 'submitted_pending_measurement'; }
-        $groups = (array)($line['processing_groups'] ?? []);
-        $data=$line; unset($data['client_line_id'], $data['processing_groups']);
+        $stock = self::reserveForLine($line);
+        ['reserved_base_qty' => $reserved, 'shortage_base_qty' => $shortage, 'status' => $status] = $stock;
+        $data=$line; unset($data['client_line_id']);
         $itemId = (int)Db::name('customer_report_item')->insertGetId($data+['tenant_id'=>self::tenantId(),'report_id'=>$reportId,'reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'fulfilled_base_qty'=>'0.00','status'=>$status,'create_time'=>$now,'update_time'=>$now]);
-        self::replaceProcessingGroups($reportId, $itemId, $groups, $now);
+        self::saveQuantityGroup($reportId, $itemId, $line['order_qty'], $now);
         Db::name('customer_report_reservation')->insert(['tenant_id'=>self::tenantId(),'report_id'=>$reportId,'report_item_id'=>$itemId,'warehouse_id'=>(int)$line['warehouse_id'],'goods_id'=>(int)$line['goods_id'],'sku_id'=>(int)$line['sku_id'],'reserved_base_qty'=>$reserved,'consumed_base_qty'=>'0.00','released_base_qty'=>'0.00','status'=>'reserved','create_time'=>$now,'update_time'=>$now]);
         CustomerReportPreferenceService::remember($line);
         return $line+['id'=>$itemId,'reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status'=>$status];
@@ -586,24 +570,71 @@ class CustomerReportLogic extends BaseLogic
     private static function updateItem(int $itemId, array $old, array $line, int $now): array
     {
         if (TradeQuantityService::snapshot($old)) { throw new \DomainException('已核实实物数量不能通过报货编辑覆盖，请走关联更正'); }
-        $oldReserved=self::decimal((string)$old['reserved_base_qty']); $target=(string)$line['expected_base_qty'];
-        if ((int)$old['warehouse_id']===(int)$line['warehouse_id'] && (int)$old['sku_id']===(int)$line['sku_id']) {
-            $delta=bcsub($target,$oldReserved,self::SCALE);
-            if (bccomp($delta,'0.00',self::SCALE)<0) { if (WarehouseSkuBalanceService::releaseWithinTransaction((int)$old['warehouse_id'],(int)$old['sku_id'],ltrim($delta,'-'))===false) { throw new \RuntimeException('release_failed'); } $reserved=$target; }
-            else { $added=bccomp($delta,'0.00',self::SCALE)>0?WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$old['warehouse_id'],(int)$old['sku_id'],$delta):'0.00'; if ($added===false) { throw new \RuntimeException('reserve_failed'); } $reserved=bcadd($oldReserved,$added,self::SCALE); }
-        } else {
-            self::releaseLine($old); $reserved=WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$line['warehouse_id'],(int)$line['sku_id'],$target); if ($reserved===false) { throw new \RuntimeException('reserve_failed'); }
+        $sameStock = (int)$old['warehouse_id'] === (int)$line['warehouse_id'] && (int)$old['sku_id'] === (int)$line['sku_id'];
+        if (!$sameStock) {
+            self::releaseLine($old);
         }
-        $shortage=bcsub($target,$reserved,self::SCALE); $status=bccomp($shortage,'0.00',self::SCALE)===0?'submitted_ready':'submitted_shortage';
-        if (($line['estimate_status'] ?? '') === 'unknown') { $status = 'submitted_pending_measurement'; }
-        $groups = (array)($line['processing_groups'] ?? []);
-        $data=$line; unset($data['client_line_id'], $data['processing_groups']);
+        $stock = self::reserveForLine($line, $sameStock ? (string)$old['reserved_base_qty'] : '0');
+        ['reserved_base_qty' => $reserved, 'shortage_base_qty' => $shortage, 'status' => $status] = $stock;
+        $data=$line; unset($data['client_line_id']);
         CustomerReportItem::where('tenant_id',self::tenantId())->where('id',$itemId)->update($data+['reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status'=>$status,'update_time'=>$now]);
-        self::replaceProcessingGroups((int)$old['report_id'], $itemId, $groups, $now);
+        self::saveQuantityGroup((int)$old['report_id'], $itemId, $line['order_qty'], $now);
         CustomerReportReservation::where('tenant_id',self::tenantId())->where('report_item_id',$itemId)->update(['warehouse_id'=>(int)$line['warehouse_id'],'goods_id'=>(int)$line['goods_id'],'sku_id'=>(int)$line['sku_id'],'reserved_base_qty'=>$reserved,'status'=>'reserved','update_time'=>$now]);
         CustomerReportPreferenceService::remember($line);
         return $line+['reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status'=>$status];
     }
+    private static function reserveForLine(array $line, string $reserved = '0'): array
+    {
+        $warehouseId = (int)$line['warehouse_id'];
+        $skuId = (int)$line['sku_id'];
+        $stockReady = FinanceIntegration::inventoryReady($warehouseId, $skuId);
+        $pendingMeasurement = ($line['estimate_status'] ?? '') === 'unknown';
+        $target = ($stockReady && !$pendingMeasurement) ? (string)$line['expected_base_qty'] : '0';
+        $delta = bcsub($target, $reserved, self::SCALE);
+        if (bccomp($delta, '0', self::SCALE) > 0) {
+            $added = WarehouseSkuBalanceService::reserveUpToWithinTransaction($warehouseId, $skuId, $delta);
+            if ($added === false) { throw new \DomainException('预留库存失败，请重试'); }
+            $reserved = bcadd($reserved, $added, self::SCALE);
+        } elseif (bccomp($delta, '0', self::SCALE) < 0) {
+            if (WarehouseSkuBalanceService::releaseWithinTransaction($warehouseId, $skuId, ltrim($delta, '-')) === false) {
+                throw new \DomainException('释放原预留失败，请重试');
+            }
+            $reserved = $target;
+        }
+        $shortage = bcsub($target, $reserved, self::SCALE);
+        $status = match (true) {
+            !$stockReady => 'submitted_pending_stock',
+            $pendingMeasurement => 'submitted_pending_measurement',
+            bccomp($shortage, '0', self::SCALE) > 0 => 'submitted_shortage',
+            default => 'submitted_ready',
+        };
+        return ['reserved_base_qty' => $reserved, 'shortage_base_qty' => $shortage, 'status' => $status];
+    }
+
+    /** Finance calls this after posting verified opening inventory, in its transaction. */
+    public static function reconcilePendingStock(int $warehouseId = 0, int $skuId = 0): void
+    {
+        $tenant = self::tenantId();
+        $query = Db::name('customer_report_item')->where('tenant_id', $tenant)
+            ->where('status', 'submitted_pending_stock')->whereNull('delete_time');
+        if ($warehouseId > 0) { $query->where('warehouse_id', $warehouseId); }
+        if ($skuId > 0) { $query->where('sku_id', $skuId); }
+        $items = $query->order('report_id asc,id asc')->lock(true)->select()->toArray();
+        $changedReports = [];
+        foreach ($items as $item) {
+            if (!FinanceIntegration::inventoryReady((int)$item['warehouse_id'], (int)$item['sku_id'])) { continue; }
+            $stock = self::reserveForLine($item, (string)$item['reserved_base_qty']);
+            Db::name('customer_report_item')->where('tenant_id', $tenant)->where('id', $item['id'])
+                ->update($stock + ['update_time' => time()]);
+            Db::name('customer_report_reservation')->where('tenant_id', $tenant)->where('report_item_id', $item['id'])
+                ->update(['reserved_base_qty' => $stock['reserved_base_qty'], 'update_time' => time()]);
+            $changedReports[(int)$item['report_id']] = true;
+        }
+        foreach (array_keys($changedReports) as $reportId) {
+            self::refreshProcurementWithinTransaction($reportId);
+        }
+    }
+
     /** @param array<string,mixed> $item */
     private static function releaseLine(array $item): void
     {
@@ -615,8 +646,13 @@ class CustomerReportLogic extends BaseLogic
     {
         $total='0.00';$reserved='0.00';$shortage='0.00';
         foreach($rows as $row){$total=bcadd($total,self::decimal((string)$row['expected_base_qty']),self::SCALE);$reserved=bcadd($reserved,self::decimal((string)$row['reserved_base_qty']),self::SCALE);$shortage=bcadd($shortage,self::decimal((string)$row['shortage_base_qty']),self::SCALE);}
-        $unknown = count(array_filter($rows, static fn(array $row): bool => ($row['estimate_status'] ?? '') === 'unknown')) > 0;
-        return ['total_base_qty'=>$total,'reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status'=>$unknown?'submitted_pending_measurement':(bccomp($shortage,'0.00',self::SCALE)===0?'submitted_ready':'submitted_shortage')];
+        $unknown = in_array('submitted_pending_measurement', array_column($rows, 'status'), true);
+        return ['total_base_qty'=>$total,'reserved_base_qty'=>$reserved,'shortage_base_qty'=>$shortage,'status' => match (true) {
+            in_array('submitted_pending_stock', array_column($rows, 'status'), true) => 'submitted_pending_stock',
+            $unknown => 'submitted_pending_measurement',
+            bccomp($shortage, '0', self::SCALE) > 0 => 'submitted_shortage',
+            default => 'submitted_ready',
+        }];
     }
     /** @param array<int,array<string,mixed>> $items @return array<int,array<string,mixed>> */
     private static function orderedForBalanceLocks(array $items): array
@@ -728,7 +764,7 @@ class CustomerReportLogic extends BaseLogic
         if(!$report||$report['status']==='cancelled'){return;}
         $rows=Db::name('customer_report_item')->where('tenant_id',self::tenantId())->where('report_id',$reportId)->whereNull('delete_time')->select()->toArray();
         foreach($rows as &$row){
-            if(in_array($row['status'],['cancelled','undelivered'])){continue;}
+            if(in_array($row['status'],['cancelled','undelivered','submitted_pending_stock'],true)){continue;}
             $status=($row['estimate_status']??'')==='unknown'?'submitted_pending_measurement':(bccomp($row['shortage_base_qty'],'0',4)===0?'submitted_ready':'submitted_shortage');
             Db::name('customer_report_item')->where('tenant_id',self::tenantId())->where('id',$row['id'])->update(['status'=>$status]);$row['status']=$status;
         }
@@ -775,14 +811,20 @@ class CustomerReportLogic extends BaseLogic
             'complex_processing' => false, 'batch_expiry_control' => false, 'size_verification' => false, 'processing_loss_entry' => false, 'single_operator' => true];
         $data['delivery_arrangement'] = CustomerReportDeliveryArrangementService::fromRow($data);
         $data['items']=CustomerReportItem::where('tenant_id',self::tenantId())->where('report_id',$id)->whereNull('delete_time')->order('sort asc,id asc')->select()->toArray();
+        $canControl = WorkforceLogic::hasPermission('task.control');
         foreach ($data['items'] as &$item) {
+            $item['fulfillment_actions'] = FulfillmentChangeLogic::actionsForItem($data, $item, true, true, false, $canControl);
             $item['processing_groups'] = self::processingGroupsForItem((int)$item['id']);
             $item['pricing_units'] = CustomerReportSalesDocument::pricingUnits($item);
             $facts = TradeQuantityService::snapshot($item);
             if ($facts) { $item += $facts; $item['actual_delivery_weight'] = $facts['actual_delivery_weight']; }
             $item['quantity_requirements'] = CustomerReportQuantityRequirements::present($item);
             $item['delivery_progress'] = CustomerReportQuantityRequirements::progress($item, $item['processing_groups'], $item['quantity_requirements']);
-            if (($item['estimate_status'] ?? '') === 'unknown') {
+            if ($item['status'] === 'submitted_pending_stock') {
+                $item['shortage_base_qty'] = null;
+                $item['reservation_status'] = 'pending_stock';
+                if (($item['estimate_status'] ?? '') === 'unknown') { $item['expected_base_qty'] = null; }
+            } elseif (($item['estimate_status'] ?? '') === 'unknown') {
                 $item['expected_base_qty'] = null; $item['shortage_base_qty'] = null;
                 $item['reservation_status'] = 'pending_measurement';
             }
@@ -851,31 +893,21 @@ class CustomerReportLogic extends BaseLogic
         return $result;
     }
 
-    /** @param array<int,array<string,mixed>> $groups */
-    private static function replaceProcessingGroups(int $reportId, int $itemId, array $groups, int $now): void
+    /** One physical quantity record per item, independent of preparation notes. */
+    private static function saveQuantityGroup(int $reportId, int $itemId, string $quantity, int $now): void
     {
-        $existingIds = array_map('intval', Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())
-            ->where('report_item_id', $itemId)->column('id'));
-        if ($existingIds !== []) {
-            Db::name('customer_report_processing_group_process')->where('tenant_id', self::tenantId())
-                ->whereIn('processing_group_id', $existingIds)->delete();
+        $group = Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())
+            ->where('report_item_id', $itemId)->lock(true)->find();
+        if ($group) {
+            Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())->where('id', $group['id'])
+                ->update(['planned_qty' => $quantity, 'update_time' => $now]);
+            return;
         }
-        Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())->where('report_item_id', $itemId)->delete();
-        foreach ($groups as $group) {
-            $groupId = (int)Db::name('customer_report_processing_group')->insertGetId([
-                'tenant_id' => self::tenantId(), 'report_id' => $reportId, 'report_item_id' => $itemId,
-                'group_key' => (string)$group['group_key'], 'name' => (string)$group['name'],
-                'planned_qty' => (string)$group['planned_qty'], 'final_actual_weight' => '0.00',
-                'sort' => (int)$group['sort'], 'create_time' => $now, 'update_time' => $now,
-            ]);
-            foreach (array_values((array)$group['processes']) as $step => $process) {
-                Db::name('customer_report_processing_group_process')->insert([
-                    'tenant_id' => self::tenantId(), 'processing_group_id' => $groupId,
-                    'process_id' => (int)$process['id'], 'process_name_snapshot' => (string)$process['name'],
-                    'process_sort_snapshot' => (int)$process['sort'], 'step_no' => $step + 1, 'create_time' => $now,
-                ]);
-            }
-        }
+        Db::name('customer_report_processing_group')->insert([
+            'tenant_id' => self::tenantId(), 'report_id' => $reportId, 'report_item_id' => $itemId,
+            'group_key' => 'quantity', 'name' => '本行数量', 'planned_qty' => $quantity,
+            'final_actual_weight' => '0.00', 'sort' => 0, 'create_time' => $now, 'update_time' => $now,
+        ]);
     }
 
     /** @return array<int,array<string,mixed>> */
@@ -890,8 +922,7 @@ class CustomerReportLogic extends BaseLogic
                 $group['delivered'] = Db::name('fulfillment_delivery_item')->where('tenant_id', self::tenantId())
                     ->where('delivery_group_key', $facts['delivery_group_key'])->count() > 0;
             }
-            $group['processes'] = Db::name('customer_report_processing_group_process')->where('tenant_id', self::tenantId())
-                ->where('processing_group_id', (int)$group['id'])->order(['step_no' => 'asc', 'id' => 'asc'])->select()->toArray();
+            $group['processes'] = [];
         }
         unset($group);
         return $groups;
@@ -908,9 +939,9 @@ class CustomerReportLogic extends BaseLogic
         $issued = $report['sales_document'] ?? null;
         $conversion = ['allowed' => $canBill && ($report['status'] ?? '') !== 'cancelled' && (!$issued || $issued['can_revise']),
             'blocked_reason' => !$canBill ? '没有开销售单权限' : (($report['status'] ?? '') === 'cancelled' ? '报货已取消' : ($issued && !$issued['can_revise'] ? '已入账的销售单请走正式更正' : ''))];
-        $deliveryTask = Db::name('fulfillment_task')->where('tenant_id',self::tenantId())->where('report_id',$reportId)
-            ->where('source_key','report:'.$reportId.':delivery')->whereNotIn('status',['cancelled','completed'])->find();
-        $deliveryAllowed = WorkforceLogic::hasPermission('delivery.confirm') && $deliveryTask && !CustomerReportSalesDocument::closed($report) && ($report['status'] ?? '') !== 'cancelled';
+        $pendingStock = in_array('submitted_pending_stock', array_column($items, 'status'), true);
+        $deliveryAllowed = WorkforceLogic::hasPermission('delivery.confirm') && !$pendingStock
+            && !CustomerReportSalesDocument::closed($report) && $report['status'] !== 'cancelled';
         $cancellation = $canEditReport
             ? self::cancellationActionState($reportId, $report)
             : ['allowed' => false, 'blocked_reason' => '没有执行该操作的电子权限', 'reason_required' => true];
@@ -927,8 +958,8 @@ class CustomerReportLogic extends BaseLogic
             ],
             'cancel' => $cancellation,
             'issue_sales_document' => $conversion,
-            'confirm_delivery' => ['allowed' => (bool)$deliveryAllowed,'task_id' => (int)($deliveryTask['id'] ?? 0),
-                'blocked_reason' => $deliveryAllowed ? '' : (!WorkforceLogic::hasPermission('delivery.confirm') ? '没有确认交付权限' : '当前没有可交付任务')],
+            'confirm_delivery' => ['allowed' => (bool)$deliveryAllowed,'report_id' => $reportId,
+                'blocked_reason' => $deliveryAllowed ? '' : (!WorkforceLogic::hasPermission('delivery.confirm') ? '没有确认交付权限' : ($pendingStock ? '请先核实本单商品库存' : '当前报货不能交付'))],
             'record_processing_weights' => [
                 'allowed' => $canRecordWeight
                     && (in_array((string)($report['status'] ?? ''), self::SUBMITTED, true) || ($usesQuantityFacts && ($report['status'] ?? '') === 'partially_delivered_pending'))
@@ -1050,16 +1081,6 @@ class CustomerReportLogic extends BaseLogic
         $items = CustomerReportLineService::normalizeItems($inputItems, (int)($params['main_customer_id'] ?? 0));
         if ($items === false) {
             self::setError(CustomerReportLineService::getError());
-            return false;
-        }
-        $hasDeliveryProcess = Db::name('work_process')
-            ->where('tenant_id', $tenantId)
-            ->where('trigger_type', 'all_processing_completed')
-            ->where('is_enabled', 1)
-            ->whereNull('delete_time')
-            ->count() > 0;
-        if (!$hasDeliveryProcess) {
-            self::setError('请先配置启用的最终交付工序');
             return false;
         }
         $deliveryArrangement = CustomerReportDeliveryArrangementService::forSubmit(

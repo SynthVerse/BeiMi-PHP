@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace tests\unit;
 
 use app\api\jxc\logic\CustomerReportLogic;
+use app\api\jxc\logic\FulfillmentChangeLogic;
 use app\api\jxc\logic\DeliveryInventoryLogic;
 use app\api\jxc\logic\FinanceSalesOutput;
 use app\api\jxc\logic\TodoQueryLogic;
@@ -31,8 +32,6 @@ final class CustomerReportWorkspaceTest extends TestCase
         $this->cleanFinance();
         Db::name('finance_preparation')->insert(['tenant_id' => self::TENANT_ID, 'activation_date' => date('Y-m-01')]);
         Db::name('finance_opening_book')->insert(['tenant_id' => self::TENANT_ID, 'status' => 'active', 'reviews' => '{}', 'confirmed_snapshot' => '{}', 'created_by' => '{}', 'last_modified_by' => '{}', 'create_time' => time(), 'update_time' => time()]);
-        WorkforceLogic::saveProcess(['name' => '直接备货', 'trigger_type' => 'report_selection', 'is_enabled' => 1, 'sort' => 10]);
-        WorkforceLogic::saveProcess(['name' => '送货', 'trigger_type' => 'all_processing_completed', 'is_enabled' => 1, 'sort' => 900]);
     }
 
     protected function tearDown(): void
@@ -53,23 +52,33 @@ final class CustomerReportWorkspaceTest extends TestCase
         }
     }
 
-    private function fixture(string $unitName = '斤'): array
+    private function fixture(string $unitName = '斤', bool $withSecondLine = false): array
     {
         $unit = $this->createCustomerReportUnit($unitName);
-        $goods = $this->createCustomerReportGoods('统一保存商品', 'WORKSPACE', $unitName);
-        $sku = $this->customerReportSkuId($goods);
         $warehouse = $this->createCustomerReportWarehouse('统一保存仓');
+        $customer = $this->createCustomer('统一保存客户');
+        $items = [$this->stockItem($warehouse, $unit, $unitName, '统一保存商品', 'WORKSPACE', '10')];
+        if ($withSecondLine) {
+            $secondWarehouse = $this->createCustomerReportWarehouse('取消行独立仓');
+            $items[] = $this->stockItem($secondWarehouse, $unit, $unitName, '临时取消商品', 'WORKSPACE-UNDELIVERED', '3');
+        }
+        $sku = $items[0]['sku_id'];
+        $report = CustomerReportLogic::submit(['quantity_contract_version' => 2, 'main_customer_id' => $customer, 'delivery_date' => date('Y-m-d'), 'delivery_arrangement' => ['delivery_method' => 'self_delivery'], 'idempotency_key' => 'workspace-report', 'remark' => '到门口打电话',
+            'items' => $items]);
+        self::assertNotFalse($report, CustomerReportLogic::getError());
+        return compact('report', 'unit', 'warehouse', 'sku', 'customer');
+    }
+
+    private function stockItem(int $warehouse, int $unit, string $unitName, string $name, string $code, string $quantity): array
+    {
+        $goods = $this->createCustomerReportGoods($name, $code, $unitName);
+        $sku = $this->customerReportSkuId($goods);
         Db::name('goods')->where('id', $goods)->update(['unit_id' => $unit]);
         Db::name('goods_sku')->where('id', $sku)->update(['base_unit_id' => $unit, 'base_unit_name' => $unitName]);
         Db::name('goods_units_binding')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'unit_id' => $unit, 'unit_name' => $unitName, 'is_base_unit' => 1, 'status' => 1]);
         WarehouseSkuBalanceService::inbound($warehouse, $sku, '100');
-        $customer = $this->createCustomer('统一保存客户');
-        $process = (int)Db::name('work_process')->where('tenant_id', self::TENANT_ID)->where('trigger_type', 'report_selection')->value('id');
-        $report = CustomerReportLogic::submit(['quantity_contract_version' => 2, 'main_customer_id' => $customer, 'delivery_date' => date('Y-m-d'), 'delivery_arrangement' => ['delivery_method' => 'self_delivery'], 'idempotency_key' => 'workspace-report',
-            'items' => [['goods_id' => $goods, 'sku_id' => $sku, 'warehouse_id' => $warehouse, 'unit_id' => $unit, 'unit_name' => $unitName, 'order_qty' => '10', 'price_status' => 'unpriced',
-                'processing_groups' => [['group_key' => 'whole', 'planned_qty' => '10', 'process_ids' => [$process]]]]]]);
-        self::assertNotFalse($report, CustomerReportLogic::getError());
-        return compact('report', 'unit', 'warehouse', 'sku', 'customer');
+        return ['goods_id' => $goods, 'sku_id' => $sku, 'warehouse_id' => $warehouse, 'unit_id' => $unit, 'unit_name' => $unitName,
+            'order_qty' => $quantity, 'price_status' => 'unpriced', 'remark' => '七条杀好，三条打活包'];
     }
 
     private function payload(array $fixture, string $key = 'workspace-save'): array
@@ -83,6 +92,9 @@ final class CustomerReportWorkspaceTest extends TestCase
     public function test_save_and_deliver_posts_once_and_replays_without_duplicate_stock(): void
     {
         $f = $this->fixture();
+        self::assertSame('到门口打电话', $f['report']['remark']);
+        self::assertSame('七条杀好，三条打活包', $f['report']['items'][0]['line_remark']);
+        self::assertSame(0, Db::name('fulfillment_task')->where('tenant_id', self::TENANT_ID)->count());
         $params = $this->payload($f);
         $params['intent'] = 'save_and_deliver';
         $saved = CustomerReportLogic::saveWorkspace($params);
@@ -91,6 +103,144 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('posted', $saved['sales_document']['accounting_status']);
         self::assertNotFalse(CustomerReportLogic::saveWorkspace($params), CustomerReportLogic::getError());
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+    }
+
+    public function test_pending_stock_report_printable_without_reservation_and_reconciled_once_in_report_order(): void
+    {
+        $book = Db::name('finance_opening_book')->where('tenant_id', self::TENANT_ID);
+        $book->update(['status' => 'draft', 'reviews' => json_encode(['_guide' => ['operating_started_at' => time()]])]);
+        $fixture = $this->fixture();
+        $first = $fixture['report'];
+        $item = $first['items'][0];
+        self::assertSame('submitted_pending_stock', $first['status']);
+        self::assertSame('pending_stock', $item['reservation_status']);
+        self::assertNull($item['shortage_base_qty']);
+        $second = CustomerReportLogic::submit(['main_customer_id' => $fixture['customer'],
+            'delivery_date' => date('Y-m-d'), 'delivery_arrangement' => ['delivery_method' => 'self_delivery'],
+            'idempotency_key' => 'next-report-awaiting-stock', 'items' => [[
+                'goods_id' => $item['goods_id'], 'sku_id' => $fixture['sku'], 'warehouse_id' => $fixture['warehouse'],
+                'unit_id' => $fixture['unit'], 'order_qty' => '100', 'price_status' => 'unpriced',
+            ]]]);
+        self::assertNotFalse($second, CustomerReportLogic::getError());
+        self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($fixture['warehouse'], $fixture['sku']));
+        $purchases = \app\api\jxc\logic\PurchasePlanLogic::demands(['report_id' => $first['id']]);
+        self::assertSame(0, $purchases['count']);
+        $book->update(['status' => 'active']);
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            Db::transaction(static fn() => CustomerReportLogic::reconcilePendingStock($fixture['warehouse'], $fixture['sku']));
+        }
+        $first = CustomerReportLogic::detail(['id' => $first['id']]);
+        $second = CustomerReportLogic::detail(['id' => $second['id']]);
+        self::assertEquals(10, $first['items'][0]['reserved_base_qty']);
+        self::assertEquals(90, $second['items'][0]['reserved_base_qty']);
+        self::assertEquals(10, $second['items'][0]['shortage_base_qty']);
+        self::assertSame('100.0000', WarehouseSkuBalanceService::reserved($fixture['warehouse'], $fixture['sku']));
+    }
+
+    /** @dataProvider undeliveredMeasurementStates */
+    public function test_save_and_deliver_skips_explicitly_undelivered_line(bool $previouslyWeighed): void
+    {
+        $fixture = $this->fixture('斤', true);
+        [$deliveredItem, $cancelledItem] = $fixture['report']['items'];
+        $measure = $this->payload($fixture, 'workspace-weigh-before-undelivered');
+        unset($measure['sales']);
+        $cancelledGroup = $cancelledItem['processing_groups'][0]['id'];
+        $measure['quantities']['groups'][] = [
+            'id' => $cancelledGroup,
+            'net_weight_input' => ['value' => $previouslyWeighed ? '3' : '', 'unit' => '斤'],
+            'quantity_facts' => [],
+        ];
+        $measured = CustomerReportLogic::saveWorkspace($measure);
+        self::assertNotFalse($measured, CustomerReportLogic::getError());
+        self::assertSame($previouslyWeighed ? 'complete' : 'incomplete', $measured['workspace']['state']);
+        if (!$previouslyWeighed) {
+            self::assertStringStartsWith('quantities.groups.1.', $measured['workspace']['missing_fields'][0]['path']);
+        }
+
+        $cancelled = FulfillmentChangeLogic::markUndelivered([
+            'report_item_id' => $cancelledItem['id'],
+            'reason_code' => 'customer_cancel',
+            'reason' => '客户临时取消该商品',
+            'idempotency_key' => 'workspace-mark-undelivered',
+        ]);
+        self::assertNotFalse($cancelled, FulfillmentChangeLogic::getError());
+        self::assertSame('undelivered', $cancelled['item']['fulfillment_status']);
+        $cancelledSku = (int)$cancelledItem['sku_id'];
+        $cancelledWarehouse = (int)$cancelledItem['warehouse_id'];
+        self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($cancelledWarehouse, $cancelledSku));
+
+        $reportId = (int)$fixture['report']['id'];
+        $fixture['report'] = CustomerReportLogic::detail(['id' => $reportId]);
+        self::assertNotFalse($fixture['report'], CustomerReportLogic::getError());
+        self::assertTrue($fixture['report']['actions']['confirm_delivery']['allowed']);
+        $measureReplay = CustomerReportLogic::saveWorkspace($measure);
+        self::assertNotFalse($measureReplay, CustomerReportLogic::getError());
+        self::assertTrue($measureReplay['save_result']['replayed']);
+
+        $newWeight = ['id' => $cancelledGroup, 'net_weight_input' => ['value' => '4', 'unit' => '斤'], 'quantity_facts' => []];
+        $weight = [
+            'id' => $reportId,
+            'version' => $fixture['report']['version'],
+            'idempotency_key' => 'workspace-cancelled-weight-direct',
+            'groups' => [$newWeight],
+        ];
+        self::assertFalse(CustomerReportLogic::saveProcessingWeights($weight));
+        self::assertSame('该商品已明确未交货，不能修改实际数量', CustomerReportLogic::getError());
+        $weightEdit = [
+            'id' => $reportId,
+            'version' => $fixture['report']['version'],
+            'workspace_version' => $fixture['report']['workspace']['version'],
+            'idempotency_key' => 'workspace-cancelled-weight',
+            'quantities' => ['groups' => [$newWeight]],
+        ];
+        self::assertFalse(CustomerReportLogic::saveWorkspace($weightEdit));
+        self::assertSame('该商品已明确未交货，不能修改实际数量', CustomerReportLogic::getError());
+        $fresh = CustomerReportLogic::detail(['id' => $reportId]);
+        self::assertNotFalse($fresh, CustomerReportLogic::getError());
+        self::assertSame('undelivered', $fresh['items'][1]['fulfillment_status']);
+        self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($cancelledWarehouse, $cancelledSku));
+
+        $delivery = $this->payload($fixture, 'workspace-deliver-with-undelivered');
+        unset($delivery['quantities']);
+        $delivery['intent'] = 'save_and_deliver';
+        if ($previouslyWeighed) {
+            unset($delivery['sales']);
+        }
+        $saved = CustomerReportLogic::saveWorkspace($delivery);
+        self::assertNotFalse($saved, CustomerReportLogic::getError());
+        if ($previouslyWeighed) {
+            self::assertSame('delivered_pending_settlement', $saved['status']);
+            self::assertNull($saved['sales_document']);
+            $fixture['report'] = $saved;
+            $pricing = $this->payload($fixture, 'workspace-price-after-undelivered');
+            unset($pricing['quantities']);
+            $saved = CustomerReportLogic::saveWorkspace($pricing);
+            self::assertNotFalse($saved, CustomerReportLogic::getError());
+        }
+        $replayed = CustomerReportLogic::saveWorkspace($delivery);
+        self::assertNotFalse($replayed, CustomerReportLogic::getError());
+        self::assertTrue($replayed['save_result']['replayed']);
+
+        $deliveryRows = Db::name('fulfillment_delivery_item')->where('tenant_id', self::TENANT_ID)->where('report_id', $reportId)->select()->toArray();
+        self::assertCount(1, $deliveryRows);
+        self::assertSame((int)$deliveredItem['id'], (int)$deliveryRows[0]['report_item_id']);
+        self::assertSame('10.0000', $deliveryRows[0]['inventory_base_quantity']);
+        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($cancelledWarehouse, $cancelledSku));
+        $warehouses = Db::name('sales_order')->where('tenant_id', self::TENANT_ID)
+            ->where('source_type', 'customer_report')->where('source_id', $reportId)->column('warehouse_id');
+        self::assertSame([$fixture['warehouse']], array_map('intval', $warehouses));
+        self::assertSame(['partial_completed'], Db::name('fulfillment_delivery_event')->where('tenant_id', self::TENANT_ID)
+            ->where('report_id', $reportId)->column('delivery_outcome'));
+        self::assertSame('posted', $saved['sales_document']['accounting_status']);
+        self::assertSame('200.00', $saved['sales_document']['amount']);
+        self::assertSame([(int)$deliveredItem['id']], array_column($saved['sales_document']['lines'], 'report_item_id'));
+        self::assertSame($saved['sales_document']['finance_document_id'], $replayed['sales_document']['finance_document_id']);
+    }
+
+    public static function undeliveredMeasurementStates(): array
+    {
+        return ['cancelled unweighed with price' => [false], 'cancelled after weighing and price later' => [true]];
     }
 
     public function test_inline_manual_pricing_round_trips_reference_and_effective_values_without_changing_stock_facts(): void

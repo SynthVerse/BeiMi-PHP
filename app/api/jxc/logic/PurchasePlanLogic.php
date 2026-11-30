@@ -76,6 +76,9 @@ final class PurchasePlanLogic extends BaseLogic
         if (!$item) {
             throw new \DomainException('报货明细不存在');
         }
+        if ($item['status'] === 'submitted_pending_stock') {
+            throw new \DomainException('此商品待核库存，盘清后才能安排采购');
+        }
         $q = self::q('customer_report')->where('id', $item['report_id'])->whereNull('delete_time');
         $report = ($lock ? $q->lock(true) : $q)->find();
         if (!$report || in_array($report['status'], array_merge(['draft', 'cancelled'], CustomerReportSalesDocument::CLOSED_REPORT_STATUSES)) || (in_array($item['status'], ['cancelled', 'undelivered']) || in_array($item['fulfillment_status'] ?? '', ['delivered', 'partially_delivered_completed', 'undelivered', 'delivery_exception_completed']))) {
@@ -133,7 +136,7 @@ final class PurchasePlanLogic extends BaseLogic
         $lastVerification = $coverageRows[0] ?? null;
         $verifiedNow = $lastVerification && hash_equals((string)$lastVerification['stock_snapshot'], self::stockSnapshot($i));
         $stockVerification = !$verifiedNow && bccomp($remaining, '0', 4) > 0 && ((!$known && (bccomp($available, '0', 4) > 0 || bccomp($unverifiedOwn, '0', 4) > 0)) || ($known && bccomp($available, '0', 4) > 0));
-        $requirement = trim((string)($i['processing_requirement'] ?? ''));
+        $requirement = trim((string)($i['line_remark'] ?? ''));
         if ((int)($i['piece_weight_confirmed'] ?? 0) === 1) {
             $min = self::displayDecimal($i['piece_weight_min']);
             $max = self::displayDecimal($i['piece_weight_max']);
@@ -151,7 +154,7 @@ final class PurchasePlanLogic extends BaseLogic
     public static function demands(array $p): array|false
     {
         return self::run(static function() use($p) {
-            $q = self::q('customer_report_item')->whereNull('delete_time')->whereNotIn('status', ['cancelled', 'undelivered']);
+            $q = self::q('customer_report_item')->whereNull('delete_time')->whereNotIn('status', ['cancelled', 'undelivered', 'submitted_pending_stock']);
             if ((int)($p['warehouse_id'] ?? 0) > 0) {
                 $q->where('warehouse_id', (int)$p['warehouse_id']);
             }

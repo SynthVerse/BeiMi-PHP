@@ -267,6 +267,7 @@ final class FinanceBusinessLogic extends BaseLogic
             $accounts = Db::name('finance_account')->where('tenant_id', FinanceAccess::tenant())->where('is_enabled', 1)->order('id')->field('id,name,account_type')->select()->toArray();
             $subjectId = FinanceValue::id($params['subject_id'] ?? 0, true);
             $categories = $type === 'advance_allocate' && ($params['role'] ?? '') === 'fund' ? ['advance'] : $policy['sources'];
+            if ($type === 'repayment_allocate' && ($params['role'] ?? '') === 'fund') { $categories = ['unallocated_repayment']; }
             if ($type === 'supplier_advance_allocate' && ($params['role'] ?? '') === 'fund') { $categories = ['supplier_advance']; }
             if ($type === 'supplier_credit_allocate' && ($params['role'] ?? '') === 'fund') { $categories = ['supplier_refund']; }
             if ($type === 'customer_credit_allocate' && ($params['role'] ?? '') === 'fund') { $categories = ['customer_refund']; }
@@ -362,7 +363,7 @@ final class FinanceBusinessLogic extends BaseLogic
                 'supports_continue_later' => true,
                 'validation_rules' => FinanceBusinessValidation::rules($type, FinanceAccess::owner()),
                 'master_create_kinds' => FinanceAccess::owner() ? array_values(array_unique(array_filter([$masterSubject, $policy['direction'] !== 'none' || $type === 'expense' ? 'finance_account' : '', $type === 'purchase_arrival' ? 'goods' : '', $type === 'purchase_arrival' ? 'warehouse' : ''], static fn(string $kind): bool => in_array($kind, ['customer', 'vendor', 'employee', 'finance_account', 'goods', 'warehouse'], true)))) : [],
-                'active' => Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->value('status') === 'active',
+                'active' => FinanceIntegration::active(),
                 'can_confirm' => FinanceAccess::owner() || (!$policy['owner'] && FinanceAccess::has($policy['confirm'])),
                 'can_prepare' => FinanceAccess::has($policy['prepare']),
                 'can_return_receipt' => $type === 'receipt' && FinanceAccess::has('finance.refund.prepare'),
@@ -390,7 +391,7 @@ final class FinanceBusinessLogic extends BaseLogic
             catch (\DomainException) { continue; }
         }
         return ['tenant_id' => FinanceAccess::tenant(), 'types' => $types,
-            'active' => Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->value('status') === 'active'];
+            'active' => FinanceIntegration::active()];
     }
 
     public static function lists(array $params): array|false

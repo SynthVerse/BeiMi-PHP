@@ -17,7 +17,7 @@ final class FinanceLedger
     {
         Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->lock(true)->find();
         $book = Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->lock(true)->find();
-        if (!$book || $book['status'] !== 'active') { throw new \DomainException('请先完成财务期初启用，再确认正式财务业务'); }
+        if (!FinanceIntegration::bookOperating($book)) { throw new \DomainException('请先完成财务期初启用，再确认正式财务业务'); }
         return FinanceValue::decode($book['confirmed_snapshot']);
     }
 
@@ -96,6 +96,9 @@ final class FinanceLedger
         $opening = (string)(Db::name('finance_opening_source')->where('tenant_id', $this->tenantId)->where('category', 'account')->where('subject_id', $id)->sum('amount') ?: '0');
         $change = (string)(Db::name('finance_entry')->where('tenant_id', $this->tenantId)->where('metric', 'cash')->where('subject_id', $id)->sum('amount') ?: '0');
         $account['balance'] = bcadd($opening, $change, 2);
+        $account['known_net_change'] = bcadd($change,'0',2);
+        $account['opening_pending'] = FinanceIntegration::openingPending($this->tenantId,'account') && !Db::name('finance_opening_source')->where(['tenant_id'=>$this->tenantId,'category'=>'account','subject_id'=>$id])->count();
+        if ($account['opening_pending']) { $account['balance'] = null; }
         return $account;
     }
 

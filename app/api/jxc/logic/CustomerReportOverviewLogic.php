@@ -9,11 +9,11 @@ use think\facade\Db;
 /** 页面和 Word 共用的报货快照；数量只来自报货行，不累加工序任务。 */
 final class CustomerReportOverviewLogic extends BaseLogic
 {
-    private const PENDING = ['submitted_ready', 'submitted_shortage', 'submitted_pending_measurement', 'delivery_pending', 'partially_delivered_pending'];
+    private const PENDING = ['submitted_pending_stock', 'submitted_ready', 'submitted_shortage', 'submitted_pending_measurement', 'delivery_pending', 'partially_delivered_pending'];
     private const DELIVERED = ['delivered_pending_settlement', 'settled', 'completed'];
     private const CLOSED_EXCEPTIONS = ['partial_pending_settlement', 'undelivered', 'fulfilled_undelivered'];
     private const STATUS_LABELS = [
-        'submitted_ready' => '待交付', 'submitted_shortage' => '有缺货', 'submitted_pending_measurement' => '待称重',
+        'submitted_pending_stock' => '待核库存', 'submitted_ready' => '待交付', 'submitted_shortage' => '有缺货', 'submitted_pending_measurement' => '待称重',
         'delivery_pending' => '待交付', 'partially_delivered_pending' => '部分交付 · 待继续',
         'delivered_pending_settlement' => '已交付', 'settled' => '已交付', 'completed' => '已交付',
         'partial_pending_settlement' => '部分交付', 'undelivered' => '未送达', 'fulfilled_undelivered' => '未送达',
@@ -116,18 +116,6 @@ final class CustomerReportOverviewLogic extends BaseLogic
         $items = $ids === [] ? [] : Db::name('customer_report_item')->where('tenant_id', $tenantId)
             ->whereIn('report_id', $ids)->whereNull('delete_time')->order('sort asc,id asc')->limit(5001)->select()->toArray();
         if (count($items) > 5000) { throw new \DomainException('本次超过 5000 条报货明细，请按客户缩小范围后重试'); }
-        $groups = $ids === [] ? [] : Db::name('customer_report_processing_group')->where('tenant_id', $tenantId)
-            ->whereIn('report_id', $ids)->order('sort asc,id asc')->select()->toArray();
-        $groupIds = array_column($groups, 'id');
-        $processes = $groupIds === [] ? [] : Db::name('customer_report_processing_group_process')->where('tenant_id', $tenantId)
-            ->whereIn('processing_group_id', $groupIds)->order('step_no asc,id asc')->select()->toArray();
-        $steps = [];
-        foreach ($processes as $process) { $steps[$process['processing_group_id']][] = $process['process_name_snapshot']; }
-        $groupMap = [];
-        foreach ($groups as $group) {
-            $groupMap[$group['report_item_id']][] = ['name' => (string)$group['name'], 'quantity' => (string)$group['planned_qty'],
-                'processes' => $steps[$group['id']] ?? []];
-        }
         $itemMap = [];
         foreach ($items as $item) { $itemMap[$item['report_id']][] = $item; }
         $details = []; $deliveryOrder = []; $customers = []; $goods = []; $units = []; $mainIds = []; $lineCount = 0;
@@ -144,23 +132,14 @@ final class CustomerReportOverviewLogic extends BaseLogic
             $deliveryOrder[$reportId] = self::deliveryOrder($report, $arrangement);
             $lines = [];
             foreach ($reportItems as $item) {
-                $line = self::line($item, $groupMap[$item['id']] ?? []);
+                $line = self::line($item);
                 $lines[] = $line;
                 $goodsKey = json_encode([$item['goods_id'], $item['sku_id'], $item['unit_id'], $item['unit_name']]);
                 $goods[$goodsKey] ??= ['goods_id' => (int)$item['goods_id'], 'goods_name' => (string)$item['goods_name'],
                     'sku_id' => (int)$item['sku_id'], 'sku_name' => (string)$item['sku_name'], 'unit_name' => (string)$item['unit_name'],
-                    'quantity' => '0.0000', 'customer_keys' => [], 'processing_summary' => []];
+                    'quantity' => '0.0000', 'customer_keys' => []];
                 $goods[$goodsKey]['quantity'] = bcadd($goods[$goodsKey]['quantity'], $line['quantity'], 4);
                 $goods[$goodsKey]['customer_keys'][$receiverId] = true;
-                foreach ($line['processing_groups'] as $group) {
-                    // 同一物理分组的完整工序链只累计一次；多工序不拆成多份需求。
-                    $label = $group['processes'] ?: [$group['name']];
-                    $processingKey = json_encode($label, JSON_UNESCAPED_UNICODE);
-                    $goods[$goodsKey]['processing_summary'][$processingKey] ??= ['processes' => $label, 'quantity' => '0.0000'];
-                    $goods[$goodsKey]['processing_summary'][$processingKey]['quantity'] = bcadd(
-                        $goods[$goodsKey]['processing_summary'][$processingKey]['quantity'], $group['quantity'], 4
-                    );
-                }
                 $unitKey = $item['unit_name'];
                 $units[$unitKey] = bcadd($units[$unitKey] ?? '0', $line['quantity'], 4);
                 $lineCount++;
@@ -182,7 +161,6 @@ final class CustomerReportOverviewLogic extends BaseLogic
         }
         foreach ($goods as &$good) {
             $good['customer_count'] = count($good['customer_keys']);
-            $good['processing_summary'] = array_values($good['processing_summary']);
             unset($good['customer_keys']);
         } unset($good);
         $data = ['tenant_id' => $tenantId, 'store_name' => (string)(Db::name('tenant')->where('id', $tenantId)->value('name') ?: '当前门店'), 'query' => $filters,
@@ -290,12 +268,12 @@ final class CustomerReportOverviewLogic extends BaseLogic
         return array_keys($openReports);
     }
 
-    private static function line(array $item, array $groups): array
+    private static function line(array $item): array
     {
         $pending = ($item['estimate_status'] ?? '') === 'unknown';
-        $shortage = $pending ? null : (string)$item['shortage_base_qty'];
+        $pendingStock = ($item['status'] ?? '') === 'submitted_pending_stock';
+        $shortage = ($pending || $pendingStock) ? null : (string)$item['shortage_base_qty'];
         $requirementFields = [
-            '加工要求' => trim((string)$item['processing_requirement']),
             '品质' => (string)$item['quality_snapshot'],
             '规格' => (string)$item['specification_snapshot'],
         ];
@@ -308,7 +286,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
         $requirements = [];
         $requirementFields = array_filter($requirementFields, static fn(string $value): bool => trim($value) !== '');
         foreach ($requirementFields as $label => $value) {
-            $requirements[] = $label === '加工要求' ? $value : $label . ' ' . $value;
+            $requirements[] = $label . ' ' . $value;
         }
         return ['id' => (int)$item['id'], 'goods_id' => (int)$item['goods_id'], 'sku_id' => (int)$item['sku_id'],
             'unit_id' => (int)$item['unit_id'], 'spec_id' => (int)$item['spec_id'],
@@ -316,8 +294,8 @@ final class CustomerReportOverviewLogic extends BaseLogic
             'specification' => trim((string)$item['specification_snapshot']),
             'quantity' => (string)$item['order_qty'], 'unit_name' => (string)$item['unit_name'],
             'requirements' => implode('；', $requirements), 'requirement_fields' => $requirementFields,
-            'remark' => (string)$item['line_remark'], 'processing_groups' => $groups,
-            'pending_measurement' => $pending, 'shortage_quantity' => $shortage, 'base_unit_name' => (string)$item['base_unit_name'],
+            'remark' => (string)$item['line_remark'],
+            'pending_stock' => $pendingStock, 'pending_measurement' => $pending, 'shortage_quantity' => $shortage, 'base_unit_name' => (string)$item['base_unit_name'],
             'fulfillment_status' => (string)($item['fulfillment_status'] ?? ''),
             'undelivered_reason' => (string)($item['undelivered_reason'] ?? '')];
     }

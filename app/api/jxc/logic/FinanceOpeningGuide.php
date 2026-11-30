@@ -129,13 +129,18 @@ final class FinanceOpeningGuide
     public function settlementBlockers(): array
     {
         $errors = [];
+        $book = Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->find();
+        $reviews = FinanceValue::decode($book['reviews'] ?? '{}');
+        $date = (string)Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->value('activation_date');
         if (in_array('settlement_status', $this->columns()['sales_order'] ?? [], true)) {
             $query = Db::name('sales_order')->where('tenant_id', $this->tenantId)->whereIn('settlement_status', ['pending', 'pending_weight_review']);
+            if (isset($reviews['_operating_baseline'])) {
+                $query->where('id', '<=', (int)$reviews['_operating_baseline']['last_sale_id']);
+            }
             foreach ($query->order('id')->limit(21)->select()->toArray() as $row) {
                 $errors[] = ['code' => 'opening_legacy_settlement_unresolved', 'message' => '旧销售 #' . $row['id'] . ' 的结算数量或金额尚未核清', 'category' => 'receivable', 'entity_type' => 'sales_order', 'entity_id' => (int)$row['id'], 'entity_name' => $row['order_sn'] ?? null];
             }
         }
-        $date = (string)Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->value('activation_date');
         if ($date && isset($this->columns()['supply_order'])) {
             foreach (FinancePurchaseLegacySources::openingBlockers($this->tenantId, $date) as $detail) {
                 $errors[] = ['code' => $detail['code'], 'message' => '历史采购 ' . $detail['name'] . '：' . $detail['message'],
@@ -195,7 +200,14 @@ final class FinanceOpeningGuide
         $cacheKey = $date ?? '';
         if (array_key_exists($cacheKey, $this->candidateCache)) { return $this->candidateCache[$cacheKey]; }
         $result = [];
-        if (isset($this->columns()['finance_account'])) {
+        $reviews = FinanceValue::decode(Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->value('reviews') ?: '{}');
+        $baseline = $reviews['_operating_baseline'] ?? null;
+        if ($baseline !== null) { $result = $baseline['legacy_candidates']; }
+        if ($baseline !== null && isset($result['receivable'])) {
+            $result['receivable'] = array_values(array_filter($result['receivable'], static fn(array $row): bool =>
+                !isset($reviews['_customer_debts'][$row['subject_id']]) || bccomp($reviews['_customer_debts'][$row['subject_id']]['opening_amount'], '0', 2) !== 0));
+        }
+        if ($baseline === null && isset($this->columns()['finance_account'])) {
             foreach (Db::name('finance_account')->where('tenant_id', $this->tenantId)->order('id')->select()->toArray() as $row) {
                 $result['account'][] = ['entity_type' => 'opening_subject', 'entity_id' => (int)$row['id'], 'subject_id' => (int)$row['id'], 'entity_name' => $row['name'], 'amount' => null, 'source_reference' => '资金账户 #' . $row['id']];
             }
@@ -204,11 +216,12 @@ final class FinanceOpeningGuide
             $stocks = FinanceOpeningAssets::stockAtCutoff($this->tenantId, $date);
             $names = FinanceOpeningAssets::inventoryNames($this->tenantId, array_column($stocks, 'id'));
             foreach ($stocks as $row) {
-                if (bccomp((string)$row['cutoff_qty'], '0', 4) === 0 && bccomp((string)($row['reserved_qty'] ?? '0'), '0', 4) === 0) { continue; }
+                if (bccomp((string)$row['cutoff_qty'], '0', 4) === 0 && ($baseline !== null || bccomp((string)($row['reserved_qty'] ?? '0'), '0', 4) === 0)) { continue; }
                 $result['inventory'][] = ['entity_type' => 'opening_subject', 'entity_id' => (int)$row['id'], 'subject_id' => (int)$row['id'], 'entity_name' => $names[$row['id']] ?? ('库存 #' . $row['id']), 'amount' => null, 'quantity' => $row['cutoff_qty'], 'source_reference' => '截点库存 #' . $row['id']];
             }
         }
         foreach ([['customer', 'receivable', 'order_receivable', 'customer_name'], ['vendor', 'payable', 'order_payable', 'supplier_name'], ['goods', 'inventory', 'stock', 'name']] as [$table, $category, $field, $name]) {
+            if ($baseline !== null) { break; }
             if (!in_array($field, $this->columns()[$table] ?? [], true)) { continue; }
             $rows = Db::name($table)->where('tenant_id', $this->tenantId)->where($field, '<>', 0)->order('id')->select()->toArray();
             foreach ($rows as $row) {
@@ -217,6 +230,17 @@ final class FinanceOpeningGuide
             }
         }
         return $this->candidateCache[$cacheKey] = $result;
+    }
+
+    /** 开始经营时固定原系统账面依据；新业务引起的商品缓存和往来余额变化不属于旧账。 */
+    public function operatingBaseline(string $date): array
+    {
+        $candidates = $this->balanceCandidates($date);
+        $candidates['inventory'] = array_values(array_filter($candidates['inventory'] ?? [],
+            static fn(array $row): bool => $row['entity_type'] === 'legacy_inventory'));
+        return ['legacy_candidates' => $candidates,
+            'last_sale_id' => (int)Db::name('sales_order')->where('tenant_id', $this->tenantId)->max('id'),
+            'last_stock_flow_id' => (int)Db::name('stock_flow')->where('tenant_id', $this->tenantId)->max('id')];
     }
 
     private function businessTables(): array

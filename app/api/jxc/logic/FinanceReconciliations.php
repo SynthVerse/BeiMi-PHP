@@ -47,6 +47,10 @@ final class FinanceReconciliations
 
     public static function followup(int $account, string $month): array
     {
+        if (FinanceIntegration::openingPending(FinanceAccess::tenant(), 'account')) {
+            return ['book_balance' => null, 'frozen_book_balance' => null, 'post_close_adjustments' => '0.00',
+                'closed_period_followup' => false, 'latest' => null, 'state' => 'opening_pending'];
+        }
         $comparison = self::comparison($account, $month); $latest = self::latest($account, $month);
         $state = !$latest ? 'unreconciled' : (bccomp($latest['book_balance'], $comparison['book_balance'], 2) !== 0 ? 'needs_review' : (bccomp($latest['difference'], '0', 2) === 0 ? 'matched' : 'difference'));
         return $comparison + ['latest' => $latest, 'state' => $state];
@@ -56,6 +60,7 @@ final class FinanceReconciliations
     {
         $month = self::month($data['month'] ?? null); $tenant = FinanceAccess::tenant();
         $account = $ledger->account(FinanceValue::id($data['account_id'] ?? null), false);
+        if ($account['opening_pending']) { throw new \DomainException('请先核清账户的期初余额再确认月末对账'); }
         $comparison = self::comparison((int)$account['id'], $month);
         if (!$comparison['closed_period_followup'] && Db::name('finance_period')->where('tenant_id', $tenant)->where('month', $month)->find()) { throw new \DomainException('已结月份缺少该账户权威快照，不能补造历史核对'); }
         $cutoff = date('Y-m-t', strtotime($month . '-01')) . ' 23:59:59';
@@ -91,7 +96,7 @@ final class FinanceReconciliations
         foreach (Db::name('finance_account')->where('tenant_id', FinanceAccess::tenant())->order('id')->select()->toArray() as $account) {
             $current = self::followup((int)$account['id'], $month); $followupAllowed = $followupAllowed || $current['closed_period_followup'];
             $checks[] = ['account_id' => (int)$account['id'], 'account_name' => $account['name'], 'account_type' => $account['account_type'], 'is_enabled' => (bool)$account['is_enabled'],
-                'can_reconcile' => !$closed || $current['closed_period_followup']] + $current;
+                'can_reconcile' => $current['state'] !== 'opening_pending' && (!$closed || $current['closed_period_followup'])] + $current;
         }
         return ['month' => $month, 'actual_cutoff' => date('Y-m-t', strtotime($month . '-01')) . ' 23:59:59', 'closed' => $closed, 'closed_followup_allowed' => $followupAllowed, 'checks' => $checks, 'selected_reconciliation' => $selected];
     }

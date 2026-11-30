@@ -68,7 +68,7 @@ final class FinancePayments
         if ($type === 'receipt_return') { return (new FinanceReceiptReturns($this->tenantId, $this->ledger))->confirm($document, $data, $originalTransaction, $correctingDocument); }
         if (in_array($type, ['receivable_due', 'payable_due'], true)) { return FinanceDueDates::confirm($this->ledger, $document, $data); }
         if (in_array($type, ['bad_debt', 'recovery_termination'], true)) { return (new FinanceReceivableActions($this->tenantId, $this->ledger))->confirm($document, $data); }
-        if ($type === 'advance_allocate') { return $this->advance($document, $data); }
+        if (in_array($type, ['advance_allocate','repayment_allocate'], true)) { return $this->advance($document, $data); }
         $date = FinanceValue::date($data['actual_date'] ?? null);
         $month = $this->ledger->postingMonth($date);
         if ($correctingDocument) {
@@ -100,13 +100,21 @@ final class FinancePayments
             }
         }
         $total = $this->ledger->allocate((int)$document['id'], $lines, $policy['sources'], $subjectId, $date, $month);
-        $advance = '0.00';
+        $advance = $unallocated = '0.00';
         if ($type === 'receipt') {
             $advance = FinanceValue::money($data['advance_amount'] ?? '0', true);
-            if (bccomp(bcadd($total, $advance, 2), $amount, 2) !== 0) { throw new \DomainException('到账须等于所选欠款核销合计加明确转入的预收金额'); }
+            $unallocatedInput = $data['unallocated_amount'] ?? '0';
+            $unallocated = FinanceValue::money($unallocatedInput === '' ? '0' : $unallocatedInput, true);
+            if (bccomp(bcadd(bcadd($total,$unallocated,2), $advance, 2), $amount, 2) !== 0) { throw new \DomainException('到账须等于所选欠款核销合计加明确转入的预收金额及已知客户待分配还款'); }
         } elseif (bccomp($total, $amount, 2) !== 0) { throw new \DomainException('本次金额必须等于所选来源的处理合计，不能超付或转为预付款'); }
         $money = (new FinanceMoney($this->tenantId, $this->ledger))->record((int)$document['id'], $type, $data, $policy['direction'], $date, $amount, $month, $originalTransaction, $resolvedSourceCategories);
         $created = [];
+        $unallocatedSource = null;
+        if (bccomp($unallocated, '0', 2) > 0) {
+            $unallocatedSource = $this->ledger->createSource((int)$document['id'], 'unallocated_repayment', $subjectId, $unallocated, $date, null,
+                ['subject_name'=>$subject['name'],'reason'=>$reason,'transaction_id'=>$money['transaction_id']]);
+            $created[] = $unallocatedSource;
+        }
         if ($preservedAdvance) {
             FinanceAdvanceRevisions::append($this->ledger, (int)$document['id'], $preservedAdvance, $advance, $date, $month, $preservedAdvance['revision_reason'] ?? $reason);
             $created[] = $preservedAdvance['reference'];
@@ -120,14 +128,16 @@ final class FinancePayments
         }
         if ($type === 'recovery_receipt') { $this->ledger->add((int)$document['id'], 'recovery_income', $subjectId, $amount, $date, $month, 'bad_debt_recovery'); }
         return ['type' => $type, 'subject_id' => $subjectId, 'subject_name' => $subject['name'], 'reason' => $reason,
-            'allocated_amount' => $total, 'advance_amount' => $advance, 'created_sources' => $created, 'money' => $money] + ($returnContext ? ['return_context' => $returnContext] : []);
+            'allocated_amount' => $total, 'advance_amount' => $advance, 'unallocated_amount'=>$unallocated, 'unallocated_source'=>$unallocatedSource, 'created_sources' => $created, 'money' => $money] + ($returnContext ? ['return_context' => $returnContext] : []);
     }
 
     private function advance(array $document, array $data): array
     {
         $subjectId = FinanceValue::id($data['subject_id'] ?? 0);
-        $source = $this->ledger->source(FinanceValue::text($data['advance_source'] ?? '', 40));
-        if ($source['category'] !== 'advance' || $source['subject_id'] !== $subjectId) { throw new \DomainException('请选择本客户的合法预收来源'); }
+        $repayment = $document['type'] === 'repayment_allocate';
+        $key = $repayment ? 'source' : 'advance_source';
+        $source = $this->ledger->source(FinanceValue::text($data[$key] ?? '', 40));
+        if ($source['category'] !== ($repayment ? 'unallocated_repayment' : 'advance') || $source['subject_id'] !== $subjectId) { throw new \DomainException($repayment ? '请选择本客户的待分配还款来源' : '请选择本客户的合法预收来源'); }
         $reason = FinanceValue::text($data['reason'] ?? '', 1000);
         $lines = $data['allocations'] ?? [];
         if (!is_array($lines) || !$lines) { throw new \DomainException('请明确选择本次抵扣的应收与金额'); }
@@ -140,9 +150,9 @@ final class FinancePayments
             ->where('purpose', 'allocation')->order('id')->select()->toArray();
         foreach ($allocations as $allocation) {
             $this->ledger->add((int)$document['id'], 'balance', $subjectId, $allocation['amount'], $allocation['business_date'], $allocation['posting_month'],
-                'advance_use', $source['reference'], $allocation['effective_date'], ['reason' => $reason, 'allocation_entry_id' => (int)$allocation['id']]);
+                $repayment ? 'repayment_use' : 'advance_use', $source['reference'], $allocation['effective_date'], ['reason' => $reason, 'allocation_entry_id' => (int)$allocation['id']]);
         }
-        return ['type' => 'advance_allocate', 'subject_id' => $subjectId, 'subject_name' => $source['subject_name'],
-            'allocated_amount' => $total, 'advance_source' => $source['reference'], 'reason' => $reason, 'created_sources' => []];
+        return ['type' => $document['type'], 'subject_id' => $subjectId, 'subject_name' => $source['subject_name'],
+            'allocated_amount' => $total, $key => $source['reference'], 'reason' => $reason, 'created_sources' => []];
     }
 }

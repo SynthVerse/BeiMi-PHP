@@ -88,6 +88,28 @@ final class FinanceSetupLogic extends BaseLogic
         return self::guideAction('guide_card', $params);
     }
 
+    public static function startOperating(array $params): array|false
+    {
+        if (!self::authorize(true)) { return false; }
+        return self::guideAction('operate', $params);
+    }
+
+    public static function customerOpeningPreview(array $params): array|false
+    {
+        if (!self::authorize(false)) { return false; }
+        try { return Db::transaction(static fn() => FinanceCustomerOpening::preview(self::tenantId(), $params)); }
+        catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
+    }
+
+    public static function customerOpeningConfirm(array $params): array|false
+    {
+        if (!self::authorize(true)) { return false; }
+        $data = $params;
+        unset($data['expected_tenant_id'], $data['expected_version'], $data['idempotency_key']);
+        try { return self::mutate('opening.customer.confirm', $params, $data, static fn(int $version) => FinanceCustomerOpening::confirm(self::tenantId(), self::actor(), $data, $version)); }
+        catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
+    }
+
     /** 仅保存事项说明；结论、核清依据、未完成输入与引导位置均由原操作负责。 */
     public static function saveGuideEvidence(array $params): array|false
     {
@@ -104,6 +126,7 @@ final class FinanceSetupLogic extends BaseLogic
                 if ($book['status'] !== 'draft') { throw new \DomainException('期初正在等待确认，请先退回草稿再修改'); }
                 $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
                 if (($reviews['_guide']['mode'] ?? '') !== 'carryover') { throw new \DomainException('请先选择接续已有经营并保存启用日期'); }
+                if (!empty($reviews['_guide']['published_categories'][$data['category']])) { throw new \DomainException('这项期初核对依据已经正式确认，不能覆盖'); }
                 $service = new FinanceOpeningService(self::tenantId(), self::actor());
                 $before = $service->snapshot();
                 $reviews[$data['category']] = array_merge($reviews[$data['category']] ?? ['state' => 'unknown'], ['evidence' => $data['evidence']]);
@@ -143,6 +166,8 @@ final class FinanceSetupLogic extends BaseLogic
         $guide = new FinanceOpeningGuide(self::tenantId());
         $total = count(FinanceOpeningGuide::CARDS) - (self::isUserIdentity() ? 2 : 0);
         $result = ['tenant_id' => self::tenantId(), 'operator_id' => self::operatorId(), 'actor_type' => self::actor()['type'], 'mode' => $mode,
+            'operating_started' => $opening['status'] === 'active' || !empty($opening['guide']['operating_started_at']),
+            'operating_date' => $opening['status'] === 'active' || !empty($opening['guide']['operating_started_at']) ? $opening['activation_date'] : null,
             'legacy_operating_allowed' => $opening['status'] !== 'active' && $guide->legacyOperatingAllowed(),
             'activation_available' => $opening['activation_available'],
             'capabilities' => ['prepare_opening' => $prepare, 'confirm_opening' => $owner],
@@ -345,6 +370,11 @@ final class FinanceSetupLogic extends BaseLogic
     /** 在门店锁内校验原对象和旧幂等操作；不能用伪造类别或权限撤销后的重放绕过工资权限。 */
     private static function authorizeOpeningSalary(string $action, array $data, ?array $existing): void
     {
+        if ($action === 'guide_card' && is_array($data['categories'] ?? null)) {
+            foreach ($data['categories'] as $category) {
+                self::authorizeOpeningSalary($action, ['category' => $category], $existing);
+            }
+        }
         if (!in_array($action, ['item', 'editor', 'remove', 'review', 'guide_card', 'guide_evidence'], true)) { return; }
         $category = is_string($data['category'] ?? null) ? trim($data['category']) : '';
         if (self::isUserIdentity() && FinanceOpeningCategory::isEmployeeCategory($category)) {
@@ -406,7 +436,9 @@ final class FinanceSetupLogic extends BaseLogic
                 return json_decode($existing['result_data'], true, 512, JSON_THROW_ON_ERROR);
             }
             if ($action === 'preparation.save') {
-                $status = Db::name('finance_opening_book')->where('tenant_id', self::tenantId())->value('status');
+                $book = Db::name('finance_opening_book')->where('tenant_id', self::tenantId())->find();
+                $status = $book['status'] ?? null;
+                if (!empty(json_decode($book['reviews'] ?? '{}', true)['_guide']['operating_started_at'])) { throw new \DomainException('已经开始经营，起始日期不能更换'); }
                 if ($status === 'active') { throw new \DomainException('财务已启用，不能覆盖启用日期和期初准备历史'); }
                 if ($status === 'pending') { throw new \DomainException('期初正在等待确认，请先退回草稿再修改'); }
             }

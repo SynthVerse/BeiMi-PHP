@@ -451,12 +451,12 @@ final class TodoFinanceSourceProvider
         if (!FinanceAccess::owner()) { return; }
         $month = date('Y-m', strtotime('first day of last month'));
         $activation = (string)Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->value('activation_date');
-        if (Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->value('status') !== 'active'
+        if (!FinanceIntegration::active()
             || $activation === '' || substr($activation, 0, 7) > $month) { return; }
         self::chunks('finance_account', static fn($query) => $query->where('is_enabled', 1),
             static function (array $row) use ($buffer, $month): void {
                 $state = FinanceReconciliations::followup((int)$row['id'], $month);
-                if ($state['state'] === 'matched') { return; }
+                if (in_array($state['state'], ['matched','opening_pending'], true)) { return; }
                 $buffer->add(self::item('account-reconcile:' . $row['id'] . ':' . $month, 'finance_account', (int)$row['id'],
                     $month . ' 账户余额待核对', (string)$row['name'], $month . '-01', date('Y-m-t', strtotime($month . '-01')),
                     '核对状态：' . (string)$state['state'], '核对账户', 'fund_reconciliation', ['account_id' => (int)$row['id'], 'month' => $month]));
@@ -505,15 +505,16 @@ final class TodoFinanceSourceProvider
         $book = Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->find();
         if ($book && (string)$book['status'] === 'active') { return; }
         $status = (string)($book['status'] ?? 'draft');
+        $operating = FinanceIntegration::bookOperating($book);
         $buffer->add(self::item('finance-activation:' . FinanceAccess::tenant(), 'finance_opening_book', FinanceAccess::tenant(),
-            '财务账套尚未启用', '当前门店财务启用', null, null, '当前阶段：' . $status,
-            '继续财务启用', 'finance_activation', ['status' => $status]));
+            $operating ? '旧账起点待核对' : '财务账套尚未启用', '当前门店记账准备', null, null, '当前阶段：' . $status,
+            $operating ? '继续核对' : '继续财务启用', 'finance_activation', ['status' => $status]));
     }
 
     private static function periods(TodoItemBuffer $buffer): void
     {
         if (!FinanceAccess::owner()) { return; }
-        if (Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->value('status') !== 'active') { return; }
+        if (!FinanceIntegration::active()) { return; }
         $activation = (string)Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->value('activation_date');
         $month = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $activation) ? substr($activation, 0, 7) : '';
         $closed = array_fill_keys(Db::name('finance_period')->where('tenant_id', FinanceAccess::tenant())->column('month'), true);

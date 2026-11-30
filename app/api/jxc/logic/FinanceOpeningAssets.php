@@ -118,7 +118,10 @@ final class FinanceOpeningAssets
     {
         $category = $item['category']; $details = $item['details']; $amount = $item['amount'];
         $errors = [];
-        if ($category === 'inventory' && (int)$item['subject_id'] === 0 && FinanceOpeningInventory::isFirst($details) && ($details['quantity'] ?? '') !== '' && bccomp($details['quantity'], '0', 4) <= 0) { $errors[] = '首次实物数量须大于零；没有实物请移除这笔草稿并核对没有库存'; }
+        if ($category === 'inventory' && (int)$item['subject_id'] === 0 && FinanceOpeningInventory::isFirst($details)
+            && empty($details['_capture']['checked_stock_pair']) && ($details['quantity'] ?? '') !== '' && bccomp($details['quantity'], '0', 4) <= 0) {
+            $errors[] = '首次实物数量须大于零；没有实物请移除这笔草稿并核对没有库存';
+        }
         if (($details['_capture']['contract'] ?? null) === 2) {
             if (in_array($category, ['expense_payable', 'reimbursement', 'customer_refund', 'supplier_refund', 'expense_refund', 'equipment_refund'], true) && ($details['business_description'] ?? '') === '') { $errors[] = '请填写具体事项及必要期间，方便后续结清'; }
             if (in_array($category, ['customer_refund', 'supplier_refund', 'expense_refund', 'equipment_refund'], true) && ($details['refund_confirmed'] ?? '') !== 'confirmed') { $errors[] = '退款义务和金额尚未确认，请保留待核实'; }

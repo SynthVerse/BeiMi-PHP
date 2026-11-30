@@ -48,6 +48,53 @@ final class CustomerReportRecognitionTest extends TestCase
         self::assertSame([null, 2, null, 2, 6], array_map(static fn(array $row) => $row['segment_id'] ?? null, $report['lines']));
     }
 
+    public function test_first_customer_title_does_not_require_a_later_product_with_a_known_unit(): void
+    {
+        $main = $this->createCustomer('江南总店');
+        $child = $this->createCustomer('城西分店', $main);
+        $bass = $this->createCustomerReportGoods('鲈鱼', 'FIRST-TITLE-BASS', '斤');
+
+        $report = CustomerReportCandidateLogic::recognize("城西分店\n鲈鱼10");
+
+        self::assertSame($child, $report['header']['customer']['selected']['id']);
+        self::assertSame($main, $report['header']['customer']['selected']['main_customer']['id']);
+        self::assertSame(['鲈鱼10'], array_column($report['lines'], 'source_text'));
+        self::assertSame($bass, $report['lines'][0]['goods']['selected']['id']);
+        self::assertSame($child, $report['lines'][0]['customer']['selected']['id']);
+        self::assertContains('quantity', $report['lines'][0]['missing_fields']);
+
+        $otherMain = $this->createCustomer('湖滨总店');
+        $this->createCustomer('城西分店', $otherMain);
+        $ambiguous = CustomerReportCandidateLogic::recognize("城西分店\n鲈鱼");
+        self::assertSame('ambiguous', $ambiguous['header']['customer']['status']);
+        self::assertNull($ambiguous['lines'][0]['customer']['selected']);
+    }
+
+    public function test_first_customer_and_goods_collision_retains_both_choices_at_the_original_position(): void
+    {
+        $customer = $this->createCustomer('桂鱼');
+        $goods = $this->createCustomerReportGoods('桂鱼', 'FIRST-TITLE-OVERLAP', '斤');
+        $this->createCustomerReportGoods('鲈鱼', 'FIRST-TITLE-BASS', '斤');
+
+        $report = CustomerReportCandidateLogic::recognize("桂鱼\n鲈鱼10斤");
+
+        self::assertNull($report['header']);
+        self::assertSame(['鲈鱼10斤'], array_column($report['lines'], 'source_text'));
+        self::assertSame(0, $report['lines'][0]['segment_id']);
+        self::assertNull($report['lines'][0]['customer']['selected']);
+        [$segment] = $report['segments'];
+        self::assertSame(0, $segment['id']);
+        self::assertSame('桂鱼', $segment['source_text']);
+        self::assertSame('undecided', $segment['kind']);
+        self::assertSame([$customer], array_column($segment['customer']['candidates'], 'id'));
+        self::assertSame($goods, $segment['product_line']['goods']['selected']['id']);
+
+        $quantityFirst = CustomerReportCandidateLogic::recognize("桂鱼 10 斤\n鲈鱼 20 斤");
+        self::assertNull($quantityFirst['header']);
+        self::assertSame([], $quantityFirst['segments']);
+        self::assertSame(['桂鱼 10 斤', '鲈鱼 20 斤'], array_column($quantityFirst['lines'], 'source_text'));
+    }
+
     public function test_unknown_labels_and_customer_goods_collisions_preserve_both_interpretations(): void
     {
         $main = $this->createCustomer('总店');

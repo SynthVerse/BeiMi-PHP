@@ -23,17 +23,6 @@ final class FulfillmentTaskLogic extends BaseLogic
         if (in_array((string)$report['status'], ['cancelled', 'fulfilled_undelivered'], true)) {
             return;
         }
-        $processes = Db::name('work_process')->where('tenant_id', $tenantId)->where('is_enabled', 1)->whereNull('delete_time')
-            ->order(['sort' => 'asc', 'id' => 'asc'])->select()->toArray();
-        $purchaseProcess = null;
-        $deliveryProcess = null;
-        foreach ($processes as $process) {
-            if ((string)$process['trigger_type'] === 'inventory_shortage') {
-                $purchaseProcess ??= $process;
-            } elseif ((string)$process['trigger_type'] === 'all_processing_completed') {
-                $deliveryProcess ??= $process;
-            }
-        }
         $now = time();
         $deliveryDate = self::date((string)($report['delivery_date'] ?? ''));
         $deliverySnapshot = [
@@ -61,156 +50,6 @@ final class FulfillmentTaskLogic extends BaseLogic
             ]));
         }
 
-        $desired = [];
-        $items = Db::name('customer_report_item')->where('tenant_id', $tenantId)->where('report_id', $reportId)
-            ->whereNull('delete_time')->order(['sort' => 'asc', 'id' => 'asc'])->select()->toArray();
-        foreach ($items as $item) {
-            if ((string)($item['fulfillment_status'] ?? '') === 'undelivered'
-                || (string)($item['status'] ?? '') === 'undelivered') {
-                continue;
-            }
-            $itemId = (int)$item['id'];
-            $requirement = trim((string)$item['processing_requirement']);
-            $shortageTaskId = 0;
-            if (bccomp((string)$item['shortage_base_qty'], '0.00', 2) > 0 && $purchaseProcess !== null) {
-                $key = 'item:' . $itemId . ':shortage';
-                $desired[] = $key;
-                $shortageTaskId = self::upsertTask($report, $item, $groupId, $purchaseProcess, $key, [
-                    'status' => 'printable',
-                    'is_settlement_task' => 0,
-                    'requirement' => '缺货 ' . self::decimal((string)$item['shortage_base_qty']) . (string)$item['base_unit_name'],
-                    'planned_qty' => self::decimal((string)$item['shortage_base_qty']),
-                ]);
-            } elseif (bccomp((string)$item['shortage_base_qty'], '0.00', 2) > 0) {
-                $key = 'item:' . $itemId . ':exception:missing_inventory_shortage_process';
-                $desired[] = $key;
-                self::upsertTask($report, $item, $groupId, null, $key, [
-                    'task_type' => 'exception',
-                    'exception_code' => 'missing_inventory_shortage_process',
-                    'status' => 'exception',
-                    'is_settlement_task' => 0,
-                    'requirement' => '店铺尚未配置“库存不足自动产生”的执行工序',
-                ]);
-            }
-            $specificationShortageTaskId = 0;
-            if ((string)($item['specification_verification_status'] ?? '') === 'failed' && $purchaseProcess !== null) {
-                $specificationShortagePrefix = 'item:' . $itemId . ':specification_shortage';
-                $activeSpecificationShortage = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                    ->where('report_id', (int)$report['id'])->whereLike('source_key', $specificationShortagePrefix . '%')
-                    ->whereNotIn('status', array_merge(self::FINISHED, ['cancelled']))->order('id desc')->find();
-                $key = (string)($activeSpecificationShortage['source_key'] ?? '');
-                if ($key === '') {
-                    $round = (int)Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                        ->where('report_id', (int)$report['id'])->whereLike('source_key', $specificationShortagePrefix . '%')->count() + 1;
-                    $key = $specificationShortagePrefix . ':' . $round;
-                }
-                $desired[] = $key;
-                $specificationShortageTaskId = self::upsertTask($report, $item, $groupId, $purchaseProcess, $key, [
-                    'status' => 'printable',
-                    'is_settlement_task' => 0,
-                    'requirement' => '规格缺货：单条 ' . self::decimal((string)$item['piece_weight_min'])
-                        . '～' . self::decimal((string)$item['piece_weight_max']) . '斤；'
-                        . trim((string)($item['specification_verification_note'] ?? '')),
-                    'planned_qty' => self::decimal((string)$item['expected_base_qty']),
-                ]);
-            }
-            $blockingPurchaseTaskId = $shortageTaskId > 0 ? $shortageTaskId : $specificationShortageTaskId;
-
-            $processingGroups = Db::name('customer_report_processing_group')->where('tenant_id', $tenantId)
-                ->where('report_item_id', $itemId)->order(['sort' => 'asc', 'id' => 'asc'])->select()->toArray();
-            if ($processingGroups !== []) {
-                foreach ($processingGroups as $processingGroup) {
-                    $steps = Db::name('customer_report_processing_group_process')->where('tenant_id', $tenantId)
-                        ->where('processing_group_id', (int)$processingGroup['id'])
-                        ->order(['step_no' => 'asc', 'id' => 'asc'])->select()->toArray();
-                    $previousTaskId = $blockingPurchaseTaskId;
-                    foreach ($steps as $step) {
-                        $process = [
-                            'id' => (int)$step['process_id'],
-                            'name' => (string)$step['process_name_snapshot'],
-                            'sort' => (int)$step['process_sort_snapshot'],
-                        ];
-                        $key = 'item:' . $itemId . ':group:' . (int)$processingGroup['id'] . ':process:' . (int)$step['process_id'];
-                        $desired[] = $key;
-                        $taskId = self::upsertTask($report, $item, $groupId, $process, $key, [
-                            'processing_group_id' => (int)$processingGroup['id'],
-                            'depends_on_task_id' => $previousTaskId,
-                            'status' => 'printable',
-                            'planned_qty' => self::decimal((string)$processingGroup['planned_qty']),
-                            'unit_name' => (string)$item['unit_name'],
-                            'requirement' => (string)$processingGroup['name'],
-                            'is_settlement_task' => 0,
-                        ]);
-                        $previousTaskId = $taskId;
-                    }
-                }
-            } else {
-                $matched = [];
-                if ($requirement !== '' && $matched === []) {
-                    $manual = Db::name('fulfillment_task')->alias('t')
-                        ->join('work_process p', 'p.id=t.process_id AND p.tenant_id=t.tenant_id')
-                        ->where('t.tenant_id', $tenantId)->where('t.report_item_id', $itemId)
-                        ->whereLike('t.source_key', 'item:' . $itemId . ':process:%')
-                        ->where('p.is_enabled', 1)->whereNull('p.delete_time')
-                        ->field('p.*')->find();
-                    if ($manual) {
-                        $matched[(int)$manual['id']] = $manual;
-                    }
-                }
-                if ($requirement === '' || $matched === []) {
-                    $code = $requirement === '' ? 'missing_remark' : 'unrecognized_remark';
-                    $key = 'item:' . $itemId . ':exception:' . $code;
-                    $desired[] = $key;
-                    self::upsertTask($report, $item, $groupId, null, $key, [
-                        'task_type' => 'exception',
-                        'exception_code' => $code,
-                        'status' => 'exception',
-                        'is_settlement_task' => 0,
-                        'requirement' => $requirement,
-                    ]);
-                } else {
-                    $matched = array_values($matched);
-                    usort($matched, static fn(array $left, array $right): int => [(int)$left['sort'], (int)$left['id']] <=> [(int)$right['sort'], (int)$right['id']]);
-                    foreach ($matched as $process) {
-                        $key = 'item:' . $itemId . ':process:' . $process['code'];
-                        $desired[] = $key;
-                        self::upsertTask($report, $item, $groupId, $process, $key, [
-                            'depends_on_task_id' => $blockingPurchaseTaskId,
-                            'status' => 'printable',
-                            'is_settlement_task' => 0,
-                            'requirement' => $requirement,
-                        ]);
-                    }
-                }
-            }
-        }
-
-        if ($deliveryProcess !== null) {
-            $key = 'report:' . $reportId . ':delivery';
-            $desired[] = $key;
-            self::upsertTask($report, null, $groupId, $deliveryProcess, $key, [
-                'status' => 'printable',
-                'is_settlement_task' => 0,
-                'requirement' => '全部加工完成后送货',
-            ]);
-        } else {
-            $key = 'report:' . $reportId . ':exception:missing_delivery_process';
-            $desired[] = $key;
-            self::upsertTask($report, null, $groupId, null, $key, [
-                'task_type' => 'exception',
-                'exception_code' => 'missing_delivery_process',
-                'status' => 'exception',
-                'is_settlement_task' => 0,
-                'requirement' => '店铺尚未配置“全部加工完成后自动产生”的执行工序',
-            ]);
-        }
-
-        if ($desired !== []) {
-            Db::name('fulfillment_task')->where('tenant_id', $tenantId)->where('report_id', $reportId)
-                ->whereNotIn('source_key', $desired)->whereIn('status', ['unassigned', 'blocked', 'printable', 'print_failed', 'exception'])
-                ->update(['status' => 'cancelled', 'update_time' => $now]);
-        }
-        self::refreshGroupStates($groupId);
     }
 
     public static function cancelReport(int $reportId): void
@@ -253,70 +92,22 @@ final class FulfillmentTaskLogic extends BaseLogic
             return false;
         }
         $deliveryDate = self::date((string)($params['delivery_date'] ?? ''));
-        $groupIds = Db::name('fulfillment_task_group')->where('tenant_id', self::tenantId())->where('delivery_date', $deliveryDate)
-            ->where('status', '<>', 'cancelled')->column('id');
-        $tasks = $groupIds === [] ? [] : Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-            ->whereIn('group_id', $groupIds)->where('status', '<>', 'cancelled')->order(['process_id' => 'asc', 'id' => 'asc'])->select()->toArray();
-        // 报货取消后，未收回的旧纸票仍必须可处理，不能随取消任务从看板消失。
-        $voidTaskIds = Db::name('fulfillment_ticket_control')->alias('c')
-            ->join('fulfillment_task t', 't.id=c.task_id AND t.tenant_id=c.tenant_id')
-            ->join('fulfillment_task_group g', 'g.id=t.group_id AND g.tenant_id=t.tenant_id')
-            ->where('c.tenant_id', self::tenantId())->where('c.status', '<>', 'closed')
-            ->where('t.status', 'cancelled')->where('g.delivery_date', $deliveryDate)->column('t.id');
-        if ($voidTaskIds !== []) {
-            $tasks = array_merge($tasks, Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                ->whereIn('id', array_unique($voidTaskIds))->order('id')->select()->toArray());
+        $overview = CustomerReportOverviewLogic::overview(['delivery_date' => $deliveryDate, 'status' => 'all']);
+        if ($overview === false) {
+            self::setError(CustomerReportOverviewLogic::getError());
+            return false;
         }
-        $tasks = self::hydrateTasks($tasks);
-        $exceptions = [];
-        $groups = [];
-        foreach ($tasks as $task) {
-            if (in_array($task['status'], ['exception', 'print_failed', 'unassigned'], true)
-                || ($task['status'] === 'blocked' && (int)$task['depends_on_task_id'] > 0)) {
-                $task['action'] = self::exceptionAction($task);
-                $exceptions[] = $task;
-                continue;
-            }
-            $groups[$task['process_name'] ?: '待确认'][] = $task;
-        }
-        $exceptions = self::sortTasksByDeliverySchedule($exceptions);
-        $processGroups = [];
-        foreach ($groups as $name => $processTasks) {
-            $processTasks = self::sortTasksByDeliverySchedule($processTasks);
-            $processGroups[] = [
-                'name' => $name,
-                'process_id' => (int)($processTasks[0]['process_id'] ?? 0),
-                'tasks' => $processTasks,
-            ];
-        }
-        $counts = ['printable' => 0, 'working' => 0, 'recovered' => 0];
-        foreach ($tasks as $task) {
-            if (in_array($task['status'], ['printable', 'print_failed'], true)) {
-                $counts['printable']++;
-            } elseif (in_array($task['status'], ['printed', 'in_progress'], true)) {
-                $counts['working']++;
-            } elseif (in_array($task['status'], ['recovered', 'ready_to_bill', 'completed'], true)) {
-                $counts['recovered']++;
-            }
-        }
-        $customerCount = $groupIds === [] ? 0 : (int)Db::name('fulfillment_task_group')->alias('g')
-            ->join('customer_report r', 'r.id=g.report_id AND r.tenant_id=g.tenant_id')
-            ->where('g.tenant_id', self::tenantId())->whereIn('g.id', $groupIds)->whereNull('r.delete_time')
-            ->count('DISTINCT r.main_customer_id');
         $negativeTodos = [];
         if (WorkforceLogic::hasPermission('inventory.negative.manage')) {
             $negativeResult = NegativeInventoryLogic::todos(['status' => 'open']);
             $negativeTodos = $negativeResult === false ? [] : $negativeResult['lists'];
         }
         return [
-            'batch' => ['delivery_date' => $deliveryDate, 'customer_count' => $customerCount, 'task_group_count' => count($groupIds)],
+            'batch' => ['delivery_date' => $deliveryDate, 'customer_count' => $overview['summary']['customer_count']],
+            'reports' => $overview['reports'],
             'printer' => ['name' => 'XP-N160II', 'paper_width_mm' => 80, 'transport' => 'bluetooth'],
-            'exceptions' => array_slice($exceptions, 0, 20),
-            'exception_count' => count($exceptions) + count($negativeTodos),
-            'negative_inventory_todos' => array_slice($negativeTodos, 0, 20),
+            'exception_count' => count($negativeTodos), 'negative_inventory_todos' => array_slice($negativeTodos, 0, 20),
             'negative_inventory_count' => count($negativeTodos),
-            'tabs' => $counts,
-            'process_groups' => $processGroups,
         ];
     }
 
@@ -393,11 +184,11 @@ final class FulfillmentTaskLogic extends BaseLogic
         if (!WorkforceLogic::requirePermission('task.control')) {
             return false;
         }
-        $taskId = (int)($params['id'] ?? 0);
+        $reportId = (int)($params['report_id'] ?? 0);
         $version = (int)($params['version'] ?? 0);
         $reason = mb_substr(trim((string)($params['reason'] ?? '')), 0, 500);
-        if ($taskId <= 0 || $version <= 0) {
-            self::setError('任务和报货单版本不能为空');
+        if ($reportId <= 0 || $version <= 0) {
+            self::setError('报货单和版本不能为空');
             return false;
         }
         if ($reason === '') {
@@ -412,14 +203,7 @@ final class FulfillmentTaskLogic extends BaseLogic
         }
 
         try {
-            return Db::transaction(static function () use ($params, $taskId, $version, $reason, $deliveryDate) {
-                $taskRef = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                    ->where('id', $taskId)->field('id,report_id,group_id')->find();
-                if (!$taskRef) {
-                    self::setError('任务不存在');
-                    return false;
-                }
-                $reportId = (int)$taskRef['report_id'];
+            return Db::transaction(static function () use ($params, $reportId, $version, $reason, $deliveryDate) {
                 $report = Db::name('customer_report')->where('tenant_id', self::tenantId())
                     ->where('id', $reportId)->whereNull('delete_time')->lock(true)->find();
                 if (!$report) {
@@ -441,19 +225,6 @@ final class FulfillmentTaskLogic extends BaseLogic
                     self::setError('当前没有可变更安排的未交付余量');
                     return false;
                 }
-                $group = Db::name('fulfillment_task_group')->where('tenant_id', self::tenantId())
-                    ->where('id', (int)$taskRef['group_id'])->where('report_id', $reportId)->lock(true)->find();
-                if (!$group) {
-                    self::setError('报货任务组不存在');
-                    return false;
-                }
-                $openControl = Db::name('fulfillment_ticket_control')->where('tenant_id', self::tenantId())
-                    ->where('report_id', $reportId)->where('status', '<>', 'closed')->lock(true)->find();
-                if ($openControl) {
-                    self::setError('请先完成当前报货单已有的纸票控制');
-                    return false;
-                }
-
                 $deliveryCustomerId = (int)($report['delivery_customer_id'] ?? 0);
                 if ($deliveryCustomerId <= 0) {
                     $deliveryCustomerId = (int)Db::name('customer_report_item')->where('tenant_id', self::tenantId())
@@ -476,22 +247,6 @@ final class FulfillmentTaskLogic extends BaseLogic
                     return false;
                 }
 
-                $tasks = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                    ->where('report_id', $reportId)->where('status', '<>', 'cancelled')->order('id')->lock(true)->select()->toArray();
-                $beforeTickets = [];
-                foreach ($tasks as &$task) {
-                    $task = self::ensureContentIdentity($task);
-                    $beforeTickets[(int)$task['id']] = self::ticketSnapshot($task);
-                }
-                unset($task);
-                $taskIds = array_map(static fn(array $row): int => (int)$row['id'], $tasks);
-                if ($taskIds && Db::name('fulfillment_paper_copy')->where('tenant_id', self::tenantId())
-                    ->whereIn('task_id', $taskIds)->where('print_type', 'task')
-                    ->where('paper_status', 'not_issued')->lock(true)->find()) {
-                    self::setError('任务纸票正在等待打印回执，请确认打印结果后再变更送货安排');
-                    return false;
-                }
-
                 $now = time();
                 $updated = Db::name('customer_report')->where('tenant_id', self::tenantId())->where('id', $reportId)
                     ->where('version', $version)->update(array_merge($normalized['storage'], [
@@ -503,84 +258,7 @@ final class FulfillmentTaskLogic extends BaseLogic
                     self::setError('报货单版本已变化，请刷新后重试');
                     return false;
                 }
-                Db::name('fulfillment_task_group')->where('tenant_id', self::tenantId())->where('id', (int)$group['id'])
-                    ->update(array_merge($normalized['storage'], [
-                        'delivery_date' => $deliveryDate,
-                        'update_time' => $now,
-                    ]));
-
-                $controls = [];
-                foreach ($tasks as $task) {
-                    $taskRow = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                        ->where('id', (int)$task['id'])->lock(true)->find();
-                    if (!$taskRow) {
-                        continue;
-                    }
-                    $oldVersion = max(1, (int)($taskRow['content_version'] ?? 1));
-                    $copies = Db::name('fulfillment_paper_copy')->where('tenant_id', self::tenantId())
-                        ->where('task_id', (int)$taskRow['id'])->where('print_type', 'task')
-                        ->where('content_version', $oldVersion)->where('paper_status', '<>', 'print_failed')
-                        ->order('id')->lock(true)->select()->toArray();
-                    $nextVersion = $oldVersion + 1;
-                    Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('id', (int)$taskRow['id'])->update([
-                        'content_version' => $nextVersion,
-                        'content_hash' => '',
-                        'update_time' => $now,
-                    ]);
-                    $taskRow['content_version'] = $nextVersion;
-                    $taskRow['content_hash'] = '';
-                    $afterTicket = self::ticketSnapshot($taskRow);
-                    $contentHash = hash('sha256', (string)json_encode(
-                        $afterTicket,
-                        JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
-                    ));
-                    Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('id', (int)$taskRow['id'])
-                        ->update(['content_hash' => $contentHash, 'update_time' => $now]);
-
-                    foreach ($copies as $copy) {
-                        $paperStatus = (string)$copy['paper_status'];
-                        if ($paperStatus === 'not_issued') {
-                            Db::name('fulfillment_print_log')->where('tenant_id', self::tenantId())
-                                ->where('id', (int)$copy['print_log_id'])->where('status', 'pending')
-                                ->update(['status' => 'superseded', 'error_message' => 'delivery_arrangement_changed', 'update_time' => $now]);
-                            Db::name('fulfillment_paper_copy')->where('tenant_id', self::tenantId())->where('id', (int)$copy['id'])
-                                ->update(['paper_status' => 'print_failed', 'update_time' => $now]);
-                            continue;
-                        }
-                        if (in_array($paperStatus, ['recovered', 'void_recovered', 'void_notice_printed', 'notice_printed'], true)) {
-                            continue;
-                        }
-                        $exceptionAccounted = in_array($paperStatus, ['lost', 'damaged', 'illegible'], true);
-                        Db::name('fulfillment_paper_copy')->where('tenant_id', self::tenantId())->where('id', (int)$copy['id'])
-                            ->update(['paper_status' => 'void_required', 'update_time' => $now]);
-                        $controlKey = 'delivery-arrangement:' . $reportId . ':v' . ($version + 1) . ':paper:' . (int)$copy['id'];
-                        $controlId = (int)Db::name('fulfillment_ticket_control')->insertGetId([
-                            'tenant_id' => self::tenantId(),
-                            'report_id' => $reportId,
-                            'report_item_id' => (int)$taskRow['report_item_id'],
-                            'item_change_id' => 0,
-                            'task_id' => (int)$taskRow['id'],
-                            'print_log_id' => (int)$copy['print_log_id'],
-                            'action_type' => 'change',
-                            'action_key' => $controlKey,
-                            'reason' => $reason,
-                            'before_snapshot' => json_encode($beforeTickets[(int)$taskRow['id']] ?? [], JSON_UNESCAPED_UNICODE),
-                            'after_snapshot' => json_encode($afterTicket, JSON_UNESCAPED_UNICODE),
-                            'status' => $exceptionAccounted ? 'notice_required' : 'pending_recovery',
-                            'resolution' => $exceptionAccounted ? 'unrecoverable' : '',
-                            'resolution_note' => $exceptionAccounted
-                                ? ((string)$copy['account_note'] !== '' ? (string)$copy['account_note'] : $reason) : '',
-                            'resolved_by' => $exceptionAccounted
-                                ? ((int)$copy['accounted_by'] > 0 ? (int)$copy['accounted_by'] : self::operatorId()) : 0,
-                            'resolved_time' => $exceptionAccounted
-                                ? ((int)$copy['accounted_time'] > 0 ? (int)$copy['accounted_time'] : $now) : 0,
-                            'create_time' => $now,
-                            'update_time' => $now,
-                        ]);
-                        $controls[] = Db::name('fulfillment_ticket_control')->where('id', $controlId)->find();
-                    }
-                }
-
+                self::syncForReport($reportId);
                 $beforeAudit = [
                     'version' => $version,
                     'delivery_arrangement' => $beforeArrangement,
@@ -600,7 +278,6 @@ final class FulfillmentTaskLogic extends BaseLogic
                     $afterAudit,
                     $reason
                 );
-                self::refreshGroupStates((int)$group['id']);
 
                 $freshReport = Db::name('customer_report')->where('tenant_id', self::tenantId())->where('id', $reportId)->find();
                 return [
@@ -612,7 +289,6 @@ final class FulfillmentTaskLogic extends BaseLogic
                         'delivery_arrangement' => CustomerReportDeliveryArrangementService::fromRow($freshReport),
                     ],
                     'task_group' => self::groupForReport($reportId),
-                    'paper_controls' => $controls,
                 ];
             });
         } catch (\Throwable) {
@@ -2186,11 +1862,15 @@ final class FulfillmentTaskLogic extends BaseLogic
     {
         $items = Db::name('customer_report_item')->where('tenant_id', self::tenantId())
             ->where('report_id', $reportId)->whereNull('delete_time')
-            ->field('expected_base_qty,final_actual_weight,fulfilled_base_qty,delivery_loss_total_qty,undelivered_total_qty,fulfillment_status')
+            ->field('order_qty,estimate_status,expected_base_qty,final_actual_weight,fulfilled_base_qty,delivery_loss_total_qty,undelivered_total_qty,fulfillment_status')
             ->lock(true)->select()->toArray();
         foreach ($items as $item) {
             if ((string)($item['fulfillment_status'] ?? '') === 'undelivered') {
                 continue;
+            }
+            if ($item['fulfillment_status'] === 'pending' && $item['estimate_status'] === 'unknown'
+                && bccomp((string)$item['order_qty'], '0', 4) > 0) {
+                return true;
             }
             $finalWeight = (string)($item['final_actual_weight'] ?? '0');
             $basis = bccomp($finalWeight, '0', 4) > 0

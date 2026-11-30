@@ -7160,6 +7160,77 @@ final class FinanceBusinessWorkflowTest extends TestCase
         return ['order_id' => $order, 'line_id' => $line, 'unit_id' => $unit, 'event_id' => $event];
     }
 
+    public function test_carryover_operates_reconciles_customer_and_allocates_repayment_once(): void
+    {
+        $date = date('Y-m-d');
+        $customer = $this->createCustomer('半月核对客户');
+        $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name'=>'经营现金','account_type'=>'cash']);
+        $guide = FinanceSetupLogic::startOpening($this->command(0) + ['mode'=>'carryover','activation_date'=>$date]);
+        self::assertNotFalse($guide, FinanceSetupLogic::getError());
+        $operation = $this->command($guide['opening']['version']);
+        $started = FinanceSetupLogic::startOperating($operation);
+        self::assertNotFalse($started, FinanceSetupLogic::getError());
+        self::assertTrue($started['operating_started']);
+        self::assertTrue(FinanceSetupLogic::startOperating($operation)['operating_started']);
+        $version = $started['opening']['version'];
+        self::assertFalse(FinanceSetupLogic::openingAction('guide_card', $this->command($version) +
+            ['choice'=>'none', 'categories'=>['advance', 'account']]));
+        self::assertSame($version, FinanceSetupLogic::opening()['version']);
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $sale = $ledger->createSource(1,'receivable',$customer,'800.00',$date,null,['subject_name'=>'半月核对客户']);
+        $receiptCommand = $this->command(0) + ['type'=>'receipt','payload'=>['subject_id'=>$customer,'account_id'=>$account['id'],'amount'=>'550',
+            'advance_amount'=>'50','unallocated_amount'=>'500','allocations'=>[],'actual_date'=>$date,'reason'=>'货款500、订金50']];
+        $receipt = FinanceBusinessLogic::action('record',$receiptCommand);
+        self::assertNotFalse($receipt,FinanceBusinessLogic::getError());
+        self::assertSame($receipt,FinanceBusinessLogic::action('record',$receiptCommand));
+        $before = \app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$customer]);
+        self::assertNull($before['opening_debt']['total_due']);
+        self::assertNull($ledger->account((int)$account['id'])['balance']);
+        self::assertSame('550.00', $ledger->account((int)$account['id'])['known_net_change']);
+        self::assertSame($receipt['confirmed_result']['unallocated_source'], $before['unallocated_sources'][0]['reference']);
+        $frozen = \app\api\jxc\logic\FinanceStatementSnapshot::capture($customer, $date, $date);
+        self::assertTrue($frozen['opening_debt_pending']);
+        self::assertNull($frozen['net_reference']);
+        $params = ['subject_id'=>$customer,'mode'=>'total','as_of'=>$date,'period_complete'=>1,'amount'=>'500'];
+        self::assertFalse(FinanceSetupLogic::customerOpeningPreview(array_replace($params, ['period_complete'=>0]))['can_confirm']);
+        self::assertFalse(FinanceSetupLogic::customerOpeningPreview(array_replace($params, ['amount'=>'1']))['can_confirm']);
+        $preview = FinanceSetupLogic::customerOpeningPreview($params);
+        self::assertNotFalse($preview,FinanceSetupLogic::getError());
+        self::assertTrue($preview['can_confirm'],$preview['reason']);
+        self::assertSame('300.00',$preview['period_net']);
+        self::assertSame('200.00',$preview['opening_amount']);
+        self::assertFalse(FinanceSetupLogic::customerOpeningConfirm($params + $this->command($preview['expected_version']) + ['basis'=>'outdated']));
+        $ledger->createSource(1,'receivable',$customer,'25.00',$date,null,['subject_name'=>'半月核对客户']);
+        self::assertFalse(FinanceSetupLogic::customerOpeningConfirm($params + $this->command($preview['expected_version']) + ['basis'=>$preview['basis']]));
+        $params['amount'] = '525';
+        $preview = FinanceSetupLogic::customerOpeningPreview($params);
+        $command = $params + $this->command($preview['expected_version']) + ['basis'=>$preview['basis']];
+        $confirmed = FinanceSetupLogic::customerOpeningConfirm($command);
+        self::assertNotFalse($confirmed,FinanceSetupLogic::getError());
+        self::assertSame($confirmed,FinanceSetupLogic::customerOpeningConfirm($command));
+        $fund = $ledger->sources('unallocated_repayment',$customer)[0];
+        $allocation = FinanceBusinessLogic::action('record',$this->command(0) + ['type'=>'repayment_allocate','payload'=>[
+            'subject_id'=>$customer,'source'=>$fund['reference'],'allocations'=>[['source'=>$sale,'amount'=>'500']],'reason'=>'核对后分配到销售单']]);
+        self::assertNotFalse($allocation,FinanceBusinessLogic::getError());
+        $result = \app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$customer]);
+        self::assertSame('525.00',$result['opening_debt']['total_due']);
+        self::assertSame('0.00',$result['opening_debt']['unallocated_amount']);
+        self::assertSame('50.00',$result['balances']['advance']);
+        self::assertSame(1,Db::name('finance_money_transaction')->where('tenant_id',self::TENANT_ID)->count());
+        $refund = FinanceBusinessLogic::action('record', $this->command(0) + ['type'=>'receipt_return','payload'=>[
+            'receipt_id'=>$receipt['id'],'subject_id'=>$customer,'account_id'=>$account['id'],'actual_date'=>$date,'amount'=>'70',
+            'allocations'=>[['source'=>$sale,'amount'=>'70']],'reason'=>'已分配还款发生真实退回']]);
+        self::assertNotFalse($refund, FinanceBusinessLogic::getError());
+        self::assertFalse(FinanceBusinessLogic::action('reverse', $this->command($allocation['version']) +
+            ['id'=>$allocation['id'],'correction_reason'=>'退回后尝试撤销分单']));
+        self::assertStringContainsString('已有真实到账退回', FinanceBusinessLogic::getError());
+        self::assertSame('595.00', \app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$customer])['opening_debt']['total_due']);
+        self::assertSame('480.00', $ledger->account((int)$account['id'])['known_net_change']);
+        $this->opening('guide_card', ['category'=>'receivable','choice'=>'complete']);
+        $new = $this->createCustomer('后来录入的主客户');
+        self::assertNull(\app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$new])['opening_debt']['total_due']);
+    }
+
     private function activate(string $accountType = 'cash', ?string $activationDate = null): void
     {
         $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '经营账户', 'account_type' => $accountType]);

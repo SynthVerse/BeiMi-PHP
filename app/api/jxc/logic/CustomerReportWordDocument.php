@@ -298,6 +298,9 @@ final class CustomerReportWordDocument
     private static function lineDetails(array $line): array
     {
         $details = [];
+        if (!empty($line['pending_stock'])) {
+            $details[] = ['库存状态', '待核库存'];
+        }
         if ($line['pending_measurement']) {
             $details[] = ['称重状态', '待称重'];
         } elseif (bccomp($line['shortage_quantity'] ?? '0', '0', 4) > 0) {
@@ -307,27 +310,7 @@ final class CustomerReportWordDocument
             $details[] = ['未送达原因', $line['undelivered_reason'] ?: '原因待核对'];
         }
         $remarks = [];
-        foreach ($line['processing_groups'] as $group) {
-            $split = count($line['processing_groups']) > 1 || bccomp($group['quantity'], $line['quantity'], 4) !== 0;
-            $processes = implode('→', $group['processes']);
-            $name = trim($group['name']);
-            if ($name === $processes || preg_match('/^第\s*\d+\s*组$/u', $name)) {
-                $name = '';
-            }
-            $mode = !$split && $processes === '直接备货' ? '' : $processes;
-            $mode = $mode !== '' && $name !== '' ? $mode . '（' . $name . '）' : $mode . $name;
-            if ($split) {
-                $mode = self::amount($group['quantity'], $line['unit_name']) . ' ' . ($mode ?: $group['name']);
-            }
-            if ($mode !== '') {
-                $remarks[] = $mode;
-            }
-        }
         $requirements = $line['requirement_fields'];
-        $process = trim($requirements['加工要求'] ?? '');
-        if ($process !== '' && !in_array($process, $remarks, true)) {
-            $remarks[] = $process;
-        }
         $weight = trim($requirements['单体重量'] ?? '');
         if ($weight !== '') {
             $remarks[] = $weight;

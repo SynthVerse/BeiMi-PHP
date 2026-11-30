@@ -38,7 +38,7 @@ final class CustomerReportWorkspace
             'ticket_goods_names' => array_filter($ticketNames, static fn($name): bool => is_string($name) && $name !== ''),
             'missing_fields' => $state === 'incomplete' ? array_values(array_filter(FinanceValue::decode($latest['missing_fields']), static fn($field) => str_starts_with($field['path'], 'sales.') ? $canSales : $canQuantities)) : [],
             'pending_notes' => ($canSales || FinanceAccess::has('settlement.view')) ? CustomerReportSalesNotes::pending($reportId) : [],
-            'can_save_quantities' => $canQuantities && in_array($report['status'], ['submitted_ready','submitted_shortage','submitted_pending_measurement','partially_delivered_pending'], true),
+            'can_save_quantities' => $canQuantities && in_array($report['status'], ['submitted_ready','submitted_shortage','submitted_pending_measurement','submitted_pending_stock','partially_delivered_pending'], true),
             'can_deliver' => WorkforceLogic::hasPermission('delivery.confirm'),
             'can_save_sales' => $canSales && $report['status'] !== 'cancelled' && (!$document || !empty($document['can_revise']))];
     }
@@ -69,7 +69,7 @@ final class CustomerReportWorkspace
                 return FinanceValue::decode($replay['result']) + ['replayed' => true];
             }
             if ($report['status'] === 'cancelled') { throw new \DomainException('已取消报货不能继续保存'); }
-            if ($hasQuantities && !in_array($report['status'], ['submitted_ready','submitted_shortage','submitted_pending_measurement','partially_delivered_pending'], true)) { throw new \DomainException('当前报货已交付，不能修改数量事实'); }
+            if ($hasQuantities && !in_array($report['status'], ['submitted_ready','submitted_shortage','submitted_pending_measurement','submitted_pending_stock','partially_delivered_pending'], true)) { throw new \DomainException('当前报货已交付，不能修改数量事实'); }
             $latest = self::latest($reportId, true);
             if ((int)$report['version'] !== $version || (int)($latest['version'] ?? 0) !== $workspaceVersion) { throw new \DomainException('报货或已保存输入已变化，请保留输入并核对最新版本'); }
             $document = Db::name('customer_report_sales_document')->where('tenant_id', $tenant)->where('report_id', $reportId)->lock(true)->find();
@@ -114,6 +114,9 @@ final class CustomerReportWorkspace
                 }
             }
             if ($intent === 'save_and_deliver') {
+                if ($missing) {
+                    $missing = self::withoutUndeliveredQuantityMissing($reportId, $input['quantities']['groups'] ?? [], $missing);
+                }
                 if (array_filter($missing, static fn($field) => str_starts_with($field['path'], 'quantities.'))) { throw new \DomainException('实际数量尚未完善，请先保存待完善'); }
                 self::deliverWholeReport($report, $params['delivery'] ?? [], $key);
                 $report = Db::name('customer_report')->where('tenant_id', $tenant)->where('id', $reportId)->find();
@@ -160,6 +163,24 @@ final class CustomerReportWorkspace
         return $result;
     }
 
+    private static function withoutUndeliveredQuantityMissing(int $reportId, array $groups, array $missing): array
+    {
+        $undeliveredGroupIds = Db::name('customer_report_processing_group')->alias('g')
+            ->join('customer_report_item i', 'i.id = g.report_item_id AND i.tenant_id = g.tenant_id AND i.report_id = g.report_id')
+            ->where('g.tenant_id', FinanceAccess::tenant())->where('g.report_id', $reportId)
+            ->whereNull('i.delete_time')->where('i.fulfillment_status', 'undelivered')->column('g.id');
+        $undeliveredGroups = array_fill_keys($undeliveredGroupIds, true);
+
+        return array_values(array_filter($missing, static function (array $field) use ($groups, $undeliveredGroups): bool {
+            if (!preg_match('/^quantities\.groups\.(\d+)\./', $field['path'], $matches)) {
+                return true;
+            }
+            $entry = $groups[(int)$matches[1]] ?? [];
+            $groupId = (int)($entry['id'] ?? 0) ?: (int)($entry['append_to_group_id'] ?? 0);
+            return !isset($undeliveredGroups[$groupId]);
+        }));
+    }
+
     private static function deliverWholeReport(array $report, array $delivery, string $key): void
     {
         $tenant = FinanceAccess::tenant(); $id = (int)$report['id'];
@@ -174,6 +195,7 @@ final class CustomerReportWorkspace
         $items = Db::name('customer_report_item')->where('tenant_id', $tenant)->where('report_id', $id)->whereNull('delete_time')->lock(true)->select()->toArray();
         $rows = [];
         foreach ($items as $item) {
+            if ($item['fulfillment_status'] === 'undelivered') { continue; }
             $groups = Db::name('customer_report_processing_group')->where('tenant_id', $tenant)->where('report_item_id', $item['id'])->lock(true)->select()->toArray();
             if (!$groups) { throw new \DomainException('本单缺少实际数量分组'); }
             foreach ($groups as $group) {
@@ -181,8 +203,8 @@ final class CustomerReportWorkspace
             }
             $rows[] = ['report_item_id' => $item['id'], 'delivery_group_ids' => array_column($groups, 'id'), 'facts_version' => (int)TradeQuantityService::snapshot($groups[0])['version'], 'remaining_action' => 'none'];
         }
-        $taskId = Db::name('fulfillment_task')->where('tenant_id', $tenant)->where('source_key', 'report:' . $id . ':delivery')->value('id');
-        DeliveryVariantLogic::confirmWithinTransaction(array_merge($delivery, ['task_id' => (int)$taskId, 'event_type' => $event,
+        if (!$rows) { throw new \DomainException('本单没有可交付的商品'); }
+        DeliveryVariantLogic::confirmWithinTransaction(array_merge($delivery, ['report_id' => $id, 'task_id' => 0, 'event_type' => $event,
             'idempotency_key' => 'ws-delivery:' . hash('sha1', $key), 'items' => $rows]), $method, $event);
     }
 
@@ -272,6 +294,7 @@ final class CustomerReportWorkspace
             if (!isset($known[$sourceId], $items[$known[$sourceId]['report_item_id']]) || ($id && isset($seen[$id]))) { throw new \DomainException('数量分组不属于本单或重复'); }
             if ($id) { $seen[$id] = true; }
             $item = $items[$known[$sourceId]['report_item_id']];
+            if ($item['fulfillment_status'] === 'undelivered') { throw new \DomainException('该商品已明确未交货，不能修改实际数量'); }
             $item['pricing_unit_id'] = $pricingUnits[(int)$item['id']] ?? CustomerReportQuantityRequirements::pricingUnit($item);
             $units = TradeQuantityService::boundUnits($item);
             $path = 'quantities.groups.' . $position;

@@ -49,6 +49,7 @@ final class DeliveryVariantLogic extends BaseLogic
         }
         $hasActualDelivery = bccomp($requestedDelivered, '0.0000', self::SCALE) > 0;
         $taskId = (int)($params['task_id'] ?? 0);
+        $directReportId = !$ownsTransaction && $deliveryMethod !== 'fixed_line_vehicle' ? (int)($params['report_id'] ?? 0) : 0;
         $tripReportId = $deliveryMethod === 'fixed_line_vehicle' ? (int)($params['trip_report_id'] ?? 0) : 0;
         $driverId = $deliveryMethod === 'third_party' ? (int)($params['driver_id'] ?? 0) : 0;
         $eventType = $hasActualDelivery
@@ -94,7 +95,7 @@ final class DeliveryVariantLogic extends BaseLogic
             self::setError('实际交接时间不能晚于当前时间');
             return false;
         }
-        if ($taskId <= 0 || $idempotencyKey === '' || mb_strlen($idempotencyKey) > 96) {
+        if (($taskId <= 0 && $directReportId <= 0) || $idempotencyKey === '' || mb_strlen($idempotencyKey) > 96) {
             self::setError('送货任务和交付幂等键不能为空');
             return false;
         }
@@ -107,7 +108,7 @@ final class DeliveryVariantLogic extends BaseLogic
             return false;
         }
         $fingerprint = hash('sha256', json_encode([
-            'task_id' => $taskId,
+            'task_id' => $taskId, 'report_id' => $directReportId,
             'trip_report_id' => $tripReportId,
             'driver_id' => $driverId,
             'delivery_method' => $deliveryMethod,
@@ -130,7 +131,7 @@ final class DeliveryVariantLogic extends BaseLogic
         for ($attempt = 0; $attempt < 3; $attempt++) {
             try {
                 $operation = static function () use (
-                    $taskId, $tripReportId, $driverId, $deliveryMethod, $eventType, $actualPackages,
+                    $taskId, $directReportId, $tripReportId, $driverId, $deliveryMethod, $eventType, $actualPackages,
                     $handoffTime, $handoffNote, $exceptionReason, $secondConfirmed,
                     $earlyDeliveryReason, $earlyDeliveryConfirmed,
                     $idempotencyKey, $fingerprint, $items, $hasActualDelivery
@@ -170,20 +171,23 @@ final class DeliveryVariantLogic extends BaseLogic
                     }
 
                     $resolvedTaskId = $tripReport ? (int)$tripReport['delivery_task_id'] : $taskId;
-                    $taskRef = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                        ->where('id', $resolvedTaskId)->field('id,report_id')->find();
-                    if (!$taskRef) {
-                        self::setError('送货任务不存在');
+                    $reportId = $directReportId ?: (int)Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
+                        ->where('id', $resolvedTaskId)->value('report_id');
+                    if (!$reportId) {
+                        self::setError('关联报货单不存在');
                         return false;
                     }
-                    if ($deliveryMethod !== 'fixed_line_vehicle'
-                        && !self::lockAlternateDeliveryAssignment((int)$taskRef['report_id'])) {
+                    if ($deliveryMethod !== 'fixed_line_vehicle' && !self::lockAlternateDeliveryAssignment($reportId)) {
                         return false;
                     }
                     $report = Db::name('customer_report')->where('tenant_id', self::tenantId())
-                        ->where('id', (int)$taskRef['report_id'])->whereNull('delete_time')->lock(true)->find();
+                        ->where('id', $reportId)->whereNull('delete_time')->lock(true)->find();
                     if (!$report) {
                         self::setError('关联报货单不存在');
+                        return false;
+                    }
+                    if (in_array($report['status'], ['cancelled', 'draft'], true) || CustomerReportSalesDocument::closed($report)) {
+                        self::setError('当前报货不能交付');
                         return false;
                     }
                     $arrangement = CustomerReportDeliveryArrangementService::fromRow($report);
@@ -235,34 +239,32 @@ final class DeliveryVariantLogic extends BaseLogic
                         ->where('report_id', (int)$report['id'])->whereNull('delete_time')
                         ->order(['sku_id' => 'asc', 'goods_id' => 'asc', 'warehouse_id' => 'asc', 'id' => 'asc'])
                         ->lock(true)->select()->toArray();
-                    $task = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
-                        ->where('id', $resolvedTaskId)->lock(true)->find();
-                    if (!$task || (string)$task['source_key'] !== 'report:' . (int)$report['id'] . ':delivery') {
-                        self::setError('送货任务不存在');
-                        return false;
+                    if (!$directReportId) {
+                        $task = Db::name('fulfillment_task')->where('tenant_id', self::tenantId())
+                            ->where('id', $resolvedTaskId)->lock(true)->find();
+                        if (!$task || $task['source_key'] !== 'report:' . $reportId . ':delivery' || in_array($task['status'], ['blocked', 'cancelled', 'completed'], true)) {
+                            self::setError('送货任务当前不能确认交付');
+                            return false;
+                        }
                     }
                     $replayed = Db::name('fulfillment_delivery_event')->where('tenant_id', self::tenantId())
                         ->where('idempotency_key', $idempotencyKey)->find();
                     if ($replayed) {
                         return self::replay($replayed, $fingerprint);
                     }
-                    if ((string)$task['status'] === 'blocked') {
-                        self::setError('前置工序尚未完成，不能确认交付');
-                        return false;
-                    }
-                    if (in_array((string)$task['status'], ['cancelled', 'completed'], true)) {
-                        self::setError('送货任务当前不能确认交付');
-                        return false;
-                    }
-
-                    if (count(array_filter($allItems, static fn($item) => (int)($item['quantity_contract_version'] ?? 1) === 2)) > 0) {
-                        if (count($items) !== count($allItems) || array_filter($items, static fn($item) => $item['remaining_action'] !== 'none')) {
+                    $usesQuantityFacts = array_filter($allItems, static fn($item) => (int)($item['quantity_contract_version'] ?? 1) === 2) !== [];
+                    if ($usesQuantityFacts) {
+                        $deliverableItems = array_filter($allItems, static fn($item) => $item['fulfillment_status'] !== 'undelivered');
+                        if (count($items) !== count($deliverableItems) || array_filter($items, static fn($item) => $item['remaining_action'] !== 'none')) {
                             throw new \DomainException('第一版一单一次交完，请在报货详情保存并交付；分次送货请分别建单');
                         }
                         if (Db::name('fulfillment_delivery_event')->where('tenant_id', self::tenantId())->where('report_id', $report['id'])->count()) {
                             throw new \DomainException('本单已经交付，不能再次出库');
                         }
-                        foreach ($allItems as $item) {
+                        foreach ($deliverableItems as $item) {
+                            if ($item['status'] === 'submitted_pending_stock') {
+                                throw new \DomainException('请先核实本单商品库存再交付');
+                            }
                             $requested = array_values(array_filter($items, static fn($row) => (int)$row['report_item_id'] === (int)$item['id']));
                             $groupCount = Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())->where('report_item_id', $item['id'])->count();
                             if (!$requested || count($requested[0]['delivery_group_ids']) !== $groupCount) { throw new \DomainException('请一次交付本单全部有效分组'); }
@@ -522,7 +524,7 @@ final class DeliveryVariantLogic extends BaseLogic
                         if (CustomerReportQuantityRequirements::continuing($fresh)) $unresolved = true;
                         $quantitySnapshot = TradeQuantityService::snapshot($fresh);
                         $weightOnly = CustomerReportQuantityRequirements::present($fresh)['weight_only_fulfillment'];
-                        if ($quantitySnapshot && (!empty($quantitySnapshot['has_unmeasured_groups']))) { $unresolved = true; }
+                        if ($fresh['fulfillment_status'] !== 'undelivered' && $quantitySnapshot && !empty($quantitySnapshot['has_unmeasured_groups'])) { $unresolved = true; }
                         $totalDelivered = bcadd($totalDelivered, (string)$fresh['fulfilled_base_qty'], self::SCALE);
                         $totalLoss = bcadd($totalLoss, (string)($fresh['delivery_loss_total_qty'] ?? '0'), self::SCALE);
                         $remaining = bcsub(
@@ -544,17 +546,19 @@ final class DeliveryVariantLogic extends BaseLogic
                     $outcome = !$hasActualDelivery
                         ? 'handled_without_delivery'
                         : ($unresolved ? 'partial' : ($hasPartial ? 'partial_completed' : 'complete'));
-                    if ($unresolved && count(array_filter($allItems, static fn($item) => (int)($item['quantity_contract_version'] ?? 1) === 2)) > 0) {
+                    if ($unresolved && $usesQuantityFacts) {
                         throw new \DomainException('请核实全部实际数量后整单交付；分次送货请分别建单');
                     }
                     Db::name('fulfillment_delivery_event')->where('tenant_id', self::tenantId())->where('id', $eventId)
                         ->update(['delivery_outcome' => $outcome, 'update_time' => $now]);
-                    Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('id', $resolvedTaskId)->update([
-                        'status' => $unresolved ? 'printable' : 'recovered',
-                        'actual_weight' => $totalDelivered, 'process_weight' => $totalDelivered,
-                        'recovery_note' => $handoffNote, 'recovered_by' => $unresolved ? 0 : self::operatorId(),
-                        'recovered_time' => $unresolved ? 0 : $now, 'update_time' => $now,
-                    ]);
+                    if ($resolvedTaskId > 0) {
+                        Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('id', $resolvedTaskId)->update([
+                            'status' => $unresolved ? 'printable' : 'recovered',
+                            'actual_weight' => $totalDelivered, 'process_weight' => $totalDelivered,
+                            'recovery_note' => $handoffNote, 'recovered_by' => $unresolved ? 0 : self::operatorId(),
+                            'recovered_time' => $unresolved ? 0 : $now, 'update_time' => $now,
+                        ]);
+                    }
                     $activeReserved = self::decimal((string)Db::name('customer_report_item')
                         ->where('tenant_id', self::tenantId())->where('report_id', (int)$report['id'])
                         ->whereNull('delete_time')->sum('reserved_base_qty'));
@@ -566,7 +570,7 @@ final class DeliveryVariantLogic extends BaseLogic
                                 ->where('report_id', (int)$report['id'])->count() > 0;
                         $reportStatus = $hasRecordedLoss ? 'delivery_exception_completed' : 'undelivered';
                     } else {
-                        $reportStatus = $hasPartial ? 'partial_pending_settlement' : 'delivered_pending_settlement';
+                        $reportStatus = $hasPartial && !$usesQuantityFacts ? 'partial_pending_settlement' : 'delivered_pending_settlement';
                     }
                     Db::name('customer_report')->where('tenant_id', self::tenantId())->where('id', (int)$report['id'])->update([
                         'status' => $reportStatus,

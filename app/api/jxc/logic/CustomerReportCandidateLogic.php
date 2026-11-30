@@ -306,7 +306,7 @@ class CustomerReportCandidateLogic extends BaseLogic
     /** A quantity or an explicit inline addressee makes this a product row. */
     private static function sectionTitle(string $source, int $sourceIndex, array $goods, int $mainId, ?string $unitPattern): ?array
     {
-        if ($sourceIndex === 0 || self::hasQuantityBoundary($source, $unitPattern)) {
+        if (($sourceIndex === 0 && $goods['candidates'] === []) || self::hasQuantityBoundary($source, $unitPattern)) {
             return null;
         }
         $customer = self::customerCandidatesForNeedle($source, $mainId);
@@ -341,21 +341,22 @@ class CustomerReportCandidateLogic extends BaseLogic
             return null;
         }
 
-        $hasQuantityLine = false;
-        foreach (array_slice($sourceLines, 1) as $line) {
-            if (self::hasQuantityBoundary($line, $context['unit_pattern'])) {
-                $hasQuantityLine = true;
-                break;
-            }
-        }
         $boundary = self::recognitionBoundary($source, $context['unit_pattern']);
-        if (!$hasQuantityLine
-            || (self::goodsCandidates($source, $boundary, $context)['status'] ?? '') !== 'none'
-        ) {
+        if (self::goodsCandidates($source, $boundary, $context)['candidates'] !== []) {
             return null;
         }
-
         $customers = self::customerCandidatesForNeedle($source);
+        if ($customers['candidates'] === []) {
+            // An unknown leading label needs evidence that the text after it is an order.
+            $hasQuantityLine = false;
+            foreach (array_slice($sourceLines, 1) as $line) {
+                if (self::hasQuantityBoundary($line, $context['unit_pattern'])) {
+                    $hasQuantityLine = true;
+                    break;
+                }
+            }
+            if (!$hasQuantityLine) return null;
+        }
         $status = (string)($customers['status'] ?? 'none');
         return [
             'type' => 'customer_header', 'index' => 0, 'source_text' => $source,

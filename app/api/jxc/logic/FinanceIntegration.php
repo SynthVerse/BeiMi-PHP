@@ -11,7 +11,34 @@ final class FinanceIntegration
 {
     public static function active(): bool
     {
-        return self::installed() && Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->value('status') === 'active';
+        return self::installed() && self::bookOperating(Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->find());
+    }
+
+    public static function bookOperating(?array $book): bool
+    {
+        return ($book['status'] ?? '') === 'active' || !empty(json_decode($book['reviews'] ?? '{}', true)['_guide']['operating_started_at']);
+    }
+
+    public static function openingPending(int $tenant, string $category, ?string $through = null): bool
+    {
+        $book = Db::name('finance_opening_book')->where('tenant_id',$tenant)->field('status,reviews')->find();
+        if (!self::bookOperating($book)) { return false; }
+        $reviews = FinanceValue::decode($book['reviews']);
+        if ($category === 'receivable' && FinanceCustomerOpening::tradingAfterReview($tenant, $reviews, $through ?? date('Y-m-d'))) { return true; }
+        return $book['status'] !== 'active' && empty($reviews['_guide']['published_categories'][$category]);
+    }
+
+    public static function inventoryReady(int $warehouseId, int $skuId): bool
+    {
+        if (!self::installed()) { return true; }
+        $tenant = FinanceAccess::tenant();
+        $book = Db::name('finance_opening_book')->where('tenant_id', $tenant)->lock(true)->find();
+        $reviews = json_decode($book['reviews'] ?? '{}', true);
+        if (($book['status'] ?? '') === 'active' || empty($reviews['_guide']['operating_started_at'])) { return true; }
+        if (!empty($reviews['_guide']['published_categories']['inventory'])) { return true; }
+        if (!empty($reviews['_guide']['stock_checked'][$warehouseId . ':' . $skuId])) { return true; }
+        $subject = Db::name('warehouse_sku_balance')->where(['tenant_id'=>$tenant,'warehouse_id'=>$warehouseId,'sku_id'=>$skuId])->lock(true)->find();
+        return $subject && (bool)Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'inventory','subject_id'=>$subject['id']])->lock(true)->find();
     }
 
     public static function lock(): bool
@@ -20,7 +47,7 @@ final class FinanceIntegration
         Db::name('finance_preparation')->duplicate(['tenant_id'])->insert(['tenant_id' => FinanceAccess::tenant()]);
         Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->lock(true)->find();
         $book = Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->lock(true)->find();
-        if (($book['status'] ?? '') === 'active') { return true; }
+        if (self::bookOperating($book)) { return true; }
         // 存量门店在承接期间继续原经营；真正空白门店须先明确记账起点。
         // 同一准备行锁保证检查、业务写入与期初确认不会并行跨过启用边界。
         if (!(new FinanceOpeningGuide(FinanceAccess::tenant()))->legacyOperatingAllowed()) {

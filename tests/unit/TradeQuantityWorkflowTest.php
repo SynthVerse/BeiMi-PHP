@@ -107,21 +107,18 @@ final class TradeQuantityWorkflowTest extends TestCase
         self::assertSame('cancelled', CustomerReportLogic::detail(['id' => $report['id']])['status']);
     }
 
-    public function test_quantity_v2_requires_an_explicit_selected_process(): void
+    public function test_quantity_v2_accepts_report_without_process_configuration(): void
     {
         $f = $this->fixture();
+        Db::name('work_process')->where('tenant_id', self::TENANT_ID)->delete();
         $payload = $f['payload'];
-        $payload['idempotency_key'] = 'v2-missing-processing-groups';
+        $payload['idempotency_key'] = 'v2-without-process';
         unset($payload['items'][0]['processing_groups']);
-        self::assertFalse(CustomerReportLogic::submit($payload));
-        self::assertSame('每条报货明细必须至少添加一个分批处理组', CustomerReportLogic::getError());
-
-        $payload['idempotency_key'] = 'v2-missing-selected-process';
-        $payload['items'][0]['processing_groups'] = [[
-            'group_key' => 'all', 'name' => '全部数量', 'planned_qty' => '5', 'process_ids' => [],
-        ]];
-        self::assertFalse(CustomerReportLogic::submit($payload));
-        self::assertSame('每个分批处理组必须选择至少一个执行工序', CustomerReportLogic::getError());
+        $report = CustomerReportLogic::submit($payload);
+        self::assertNotFalse($report, CustomerReportLogic::getError());
+        self::assertCount(1, $report['items'][0]['processing_groups']);
+        self::assertSame([], $report['items'][0]['processing_groups'][0]['processes']);
+        self::assertSame([], $report['task_group']['tasks']);
     }
 
     /** @dataProvider sizeConfirmationCases */
@@ -192,6 +189,29 @@ final class TradeQuantityWorkflowTest extends TestCase
         ];
 
         self::assertNotFalse(CustomerReportLogic::submit($payload), CustomerReportLogic::getError());
+    }
+
+    public function test_unmeasured_order_can_be_cancelled_with_reason_without_creating_weight_or_stock_movements(): void
+    {
+        $fixture = $this->fixture();
+        $report = $fixture['report'];
+        $line = $report['items'][0];
+        self::assertNull($line['expected_base_qty']);
+        self::assertFalse($line['fulfillment_actions']['reduce_item']['allowed']);
+        self::assertTrue($line['fulfillment_actions']['mark_undelivered']['allowed']);
+        $moved = FulfillmentTaskLogic::changeDeliveryArrangement([
+            'report_id' => $report['id'], 'version' => $report['version'], 'delivery_date' => '2026-12-02',
+            'delivery_arrangement' => ['delivery_method' => 'self_delivery'], 'reason' => '客户要求改期',
+        ]);
+        self::assertNotFalse($moved, FulfillmentTaskLogic::getError());
+        $request = ['report_item_id' => $line['id'], 'reason_code' => 'customer_cancel',
+            'reason' => '客户取消，尚未称重', 'idempotency_key' => 'unmeasured-not-delivered'];
+        $result = \app\api\jxc\logic\FulfillmentChangeLogic::markUndelivered($request);
+        self::assertNotFalse($result, \app\api\jxc\logic\FulfillmentChangeLogic::getError());
+        self::assertSame('undelivered', $result['item']['fulfillment_status']);
+        self::assertSame('fulfilled_undelivered', CustomerReportLogic::detail(['id' => $report['id']])['status']);
+        self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($fixture['warehouse'], $fixture['sku']));
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 
     public function test_unknown_estimate_saves_demand_then_measured_delivery_uses_real_stock_and_replays(): void

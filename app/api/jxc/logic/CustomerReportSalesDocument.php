@@ -37,7 +37,7 @@ final class CustomerReportSalesDocument
                 // 与真实交付沿用同一销售身份，但不向 order_goods 写入尚未交付的数量。
                 $orders=[];
                 foreach($items as $item) {
-                    if(isset($orders[$item['warehouse_id']])) continue;
+                    if($item['fulfillment_status']==='undelivered' || isset($orders[$item['warehouse_id']])) continue;
                     $order=SalesOrderLogic::ensurePendingDeliveryOrderWithinTransaction($report,(int)$item['warehouse_id']);
                     if($order===false) throw new \DomainException(SalesOrderLogic::getError());
                     $orders[$item['warehouse_id']]=$order;

@@ -139,7 +139,33 @@ final class FinanceOpeningService
         }
         $before = $this->snapshot();
         $auditBefore = $before;
+        $operating = !empty($before['guide']['operating_started_at']);
+        $stockPair = null;
+        $confirmStock = $action === 'item' && in_array($data['confirm_stock'] ?? 0, [1,'1'], true);
+        if ($confirmStock && (!$operating || ($data['category'] ?? null) !== 'inventory' || !FinanceAccess::owner())) { throw new \DomainException('仅负责人可在开始经营后核清本仓库存起点'); }
+        if ($operating && $action === 'start') { throw new \DomainException('已经开始经营，不能更换起始日期或模式'); }
+        if ($operating && in_array($action, ['item','remove','editor','review','guide_card'], true)) {
+            $rowId = (int)($data['id'] ?? $data['form']['id'] ?? 0);
+            if ($rowId && Db::name('finance_opening_source')->where(['tenant_id'=>$this->tenantId,'opening_item_id'=>$rowId])->count()) {
+                throw new \DomainException('已确认的期初来源不能覆盖或移除');
+            }
+            $category = $data['category'] ?? null;
+            if ($category && !empty($before['guide']['published_categories'][$category])) { throw new \DomainException('这一项已正式确认，请查看原起点记录'); }
+            $customer = (int)($data['subject_id'] ?? $data['form']['subject_id'] ?? 0);
+            $reviews = FinanceValue::decode($book['reviews']);
+            if ($category === 'receivable' && isset($reviews['_customer_debts'][$customer])) { throw new \DomainException('该客户的旧欠已经核清，请查看原起点记录'); }
+        }
         switch ($action) {
+            case 'operate':
+                if ($operating || ($before['guide']['mode'] ?? '') !== 'carryover' || !$before['activation_date'] || !$before['activation_available']) {
+                    throw new \DomainException('请核实当前门店的接续日期及启用状态');
+                }
+                $reviews = json_decode($book['reviews'], true, flags: JSON_THROW_ON_ERROR);
+                $reviews['_operating_baseline'] = (new FinanceOpeningGuide($this->tenantId))->operatingBaseline($before['activation_date']);
+                $reviews['_guide']['operating_started_at'] = time();
+                $reviews['_guide']['operating_date'] = $before['activation_date'];
+                $book['reviews'] = self::json($reviews);
+                break;
             case 'start':
                 \app\common\service\jxc\DefaultDataInitService::repairMissingForTenant($this->tenantId);
                 $mode = self::text($data['mode'] ?? '', 16);
@@ -169,11 +195,33 @@ final class FinanceOpeningService
                 $book['reviews'] = self::json($reviews);
                 break;
             case 'guide_card':
-                $book['reviews'] = self::json($this->saveGuideCard($data, $before, $book));
+                if (isset($data['categories'])) {
+                    $selected = $data['categories'];
+                    if (!is_array($selected) || !array_is_list($selected) || !$selected || count($selected) > count(self::CATEGORIES) || ($data['choice'] ?? '') !== 'none') {
+                        throw new \DomainException('请选择已核对没有余额的具体事项');
+                    }
+                    foreach ($selected as $category) {
+                        if (!is_string($category) || !$this->categoryAvailable($category) || !empty($before['guide']['published_categories'][$category])) { throw new \DomainException('所选事项不可更改，请重新核对'); }
+                        $book['reviews'] = self::json($this->saveGuideCard(['category'=>$category,'choice'=>'none'], $before, $book));
+                    }
+                } else { $book['reviews'] = self::json($this->saveGuideCard($data, $before, $book)); }
                 break;
             case 'item':
-                $this->saveItem($data);
+                $itemId = $this->saveItem($data);
                 $reviews = json_decode($book['reviews'], true);
+                if ($confirmStock) {
+                    $this->lockStock = true;
+                    $fresh = $this->snapshot();
+                    $item = array_column($fresh['items'],null,'id')[$itemId];
+                    foreach ($fresh['blocker_details'] as $detail) {
+                        if (($detail['entity_type'] ?? '') === 'opening_item' && (int)$detail['entity_id'] === $itemId) { throw new \DomainException($detail['message']); }
+                    }
+                    $subject = $item['subject_snapshot'];
+                    $stockPair = [(int)$subject['warehouse_id'],(int)$subject['sku_id']];
+                    if (FinanceIntegration::inventoryReady(...$stockPair)) { throw new \DomainException('本仓此规格已经核清'); }
+                    $this->publishItem($item,$before['activation_date']);
+                    $reviews['_guide']['stock_checked'][implode(':',$stockPair)] = $itemId;
+                }
                 unset($reviews[self::text($data['category'], 32)]);
                 unset($reviews['_editors'][$this->actor['type'] . ':' . $this->actor['id']][$data['category']]);
                 $book['reviews'] = self::json($reviews);
@@ -243,7 +291,7 @@ final class FinanceOpeningService
                 $this->requireReady($before);
                 $book['status'] = 'pending';
                 $book['submitted_hash'] = $this->basisHash($before);
-                if (($before['guide']['mode'] ?? '') === 'carryover') {
+                if (($before['guide']['mode'] ?? '') === 'carryover' && !$operating) {
                     $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
                     $reviews['_guide']['submitted_business_basis'] = (new FinanceOpeningGuide($this->tenantId))->businessBasis();
                     $book['reviews'] = self::json($reviews);
@@ -262,9 +310,10 @@ final class FinanceOpeningService
                 }
                 if (($before['guide']['mode'] ?? '') === 'carryover') {
                     $this->requireGuideReady($before);
-                    if (!hash_equals((string)($before['guide']['submitted_business_basis'] ?? ''), (new FinanceOpeningGuide($this->tenantId))->businessBasis())) { throw new \DomainException('准备期间经营资料已变化，请退回草稿重新核对后再启用'); }
+                    if (!$operating && !hash_equals((string)($before['guide']['submitted_business_basis'] ?? ''), (new FinanceOpeningGuide($this->tenantId))->businessBasis())) { throw new \DomainException('准备期间经营资料已变化，请退回草稿重新核对后再启用'); }
                 }
                 foreach ($before['items'] as &$item) {
+                    if ($operating && Db::name('finance_opening_source')->where(['tenant_id'=>$this->tenantId,'opening_item_id'=>$item['id']])->count()) { continue; }
                     if ($item['category'] === 'inventory' && (int)$item['subject_id'] === 0 && FinanceOpeningInventory::isFirst($item['details'])) { $item = FinanceOpeningInventory::confirm($this->tenantId, $item); }
                     Db::name('finance_opening_source')->insert([
                         'tenant_id' => $this->tenantId, 'opening_item_id' => $item['id'], 'category' => $item['category'],
@@ -279,6 +328,23 @@ final class FinanceOpeningService
             default: throw new \DomainException('不支持的期初操作');
         }
         $book['version'] = $version + 1;
+        $reconcileStock = false;
+        if (($operating || $action === 'operate') && in_array($action, ['operate','guide_card','review'], true)) {
+            $reviews = json_decode($book['reviews'], true, flags: JSON_THROW_ON_ERROR);
+            foreach (array_keys(self::CATEGORIES) as $key) {
+                if (!empty($reviews['_guide']['published_categories'][$key]) || !in_array($reviews[$key]['state'] ?? '', ['complete','none'], true)) { continue; }
+                if ($action === 'operate' && array_filter($before['blocker_details'], static fn(array $row): bool => $row['category'] === $key)) { continue; }
+                if ($action !== 'operate' && !in_array($key, $data['categories'] ?? [$data['category'] ?? null], true)) { continue; }
+                $categoryItems = array_filter($before['items'], static fn($item) => $item['category'] === $key);
+                foreach ($categoryItems as $item) { $this->publishItem($item, $before['activation_date']); }
+                $reviews['_guide']['published_categories'][$key] = true;
+                if ($key === 'receivable') {
+                    $reviews['_receivable_customer_limit'] = (int)Db::name('customer')->where('tenant_id', $this->tenantId)->max('id');
+                }
+                if ($key === 'inventory') { $reconcileStock = true; }
+            }
+            $book['reviews'] = self::json($reviews);
+        }
         $book['update_time'] = time();
         $book['last_modified_by'] = self::json($this->actor);
         if (!$book['create_time']) { $book['create_time'] = time(); $book['created_by'] = self::json($this->actor); }
@@ -299,11 +365,28 @@ final class FinanceOpeningService
         if ($version > 0 || Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->count()) {
             Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->update($book);
         } else { Db::name('finance_opening_book')->insert($book); }
-        if ($action === 'confirm' || ($action === 'start' && $book['status'] === 'active')) {
+        if (($action === 'confirm' && !$operating) || ($action === 'start' && $book['status'] === 'active')) {
             $confirmed['cost_bootstrap'] = FinanceCostBootstrap::withinTransaction($this->tenantId, $before['activation_date']);
             Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->update(['confirmed_snapshot' => self::json($confirmed)]);
         }
+        if ($reconcileStock || $stockPair) {
+            $reviews = FinanceValue::decode($book['reviews']);
+            FinanceCostBootstrap::withinTransaction($this->tenantId, $before['activation_date'],
+                $reviews['_operating_baseline']['last_stock_flow_id'], $stockPair);
+            CustomerReportLogic::reconcilePendingStock(...($stockPair ?? []));
+        }
         return [$auditBefore, $this->snapshot()];
+    }
+
+    private function publishItem(array $item, string $date): void
+    {
+        $key = ['tenant_id'=>$this->tenantId, 'opening_item_id'=>$item['id']];
+        if (Db::name('finance_opening_source')->where($key)->count()) { return; }
+        if ($item['category'] === 'inventory' && !(int)$item['subject_id'] && FinanceOpeningInventory::isFirst($item['details']) && bccomp($item['details']['quantity'],'0',4) > 0) {
+            $item = FinanceOpeningInventory::confirm($this->tenantId, $item);
+        }
+        Db::name('finance_opening_source')->insert($key + ['category'=>$item['category'],'subject_id'=>$item['subject_id'],
+            'amount'=>$item['amount'],'activation_date'=>$date,'source_snapshot'=>self::json($item),'create_time'=>time()]);
     }
 
     /** 调用方已取得门店准备锁；独立日期入口也必须使旧期初编辑版本失效。 */
@@ -350,6 +433,13 @@ final class FinanceOpeningService
             throw new \DomainException('本项还有未完成输入，请先保存为准备资料或明确放弃');
         }
         if ($choice === 'none' && ($candidates || $rows || !empty($reviews[$key]['declared_has']))) { throw new \DomainException('这项已有资料或已声明存在，不能标记没有；请核对并保留真实来源'); }
+        if ($choice === 'none' && !empty($reviews['_guide']['operating_started_at'])) {
+            foreach ($snapshot['blocker_details'] as $detail) {
+                if ($detail['category'] === $key && !in_array($detail['code'], ['opening_category_review_required','opening_guide_candidate_changed'], true)) {
+                    throw new \DomainException($detail['message']);
+                }
+            }
+        }
         if ($choice === 'complete') {
             if (!FinanceOpeningCategory::supported($key)) { throw new \DomainException('该事项的后续处理能力尚未开放，须保留待补充，不能启用'); }
             if (!$rows) { throw new \DomainException('请先录入并核对该事项的真实余额或来源'); }
@@ -380,8 +470,10 @@ final class FinanceOpeningService
     private function requireCandidateCoverage(string $key, array $candidates, array $rows): void
     {
         $subjects = array_map('intval', array_column($rows, 'subject_id'));
+        $reviews = FinanceValue::decode($this->book()['reviews']);
         foreach ($candidates as $candidate) {
             if ($candidate['entity_type'] === 'opening_item') { continue; }
+            if ($key === 'receivable' && isset($reviews['_customer_debts'][(int)$candidate['subject_id']])) { continue; }
             if ($candidate['entity_type'] === 'legacy_inventory') {
                 $stocks = Db::name('warehouse_sku_balance')->where('tenant_id', $this->tenantId)->where('goods_id', $candidate['entity_id'])->column('id');
                 if (!array_intersect(array_map('intval', $stocks), $subjects)) { throw new \DomainException('原系统商品库存尚未对应到核算仓库和规格，请先核实库存来源'); }
@@ -398,13 +490,14 @@ final class FinanceOpeningService
             if (!$this->categoryAvailable($key)) { continue; }
             $review = $reviews[$key] ?? [];
             if (!in_array($review['state'] ?? '', ['none', 'complete'], true)) { throw new \DomainException($title . '尚未核清，请返回这项继续补充'); }
+            if (!empty($snapshot['guide']['published_categories'][$key])) { continue; }
             if ($review['state'] === 'none' && ($candidates[$key] ?? [])) { throw new \DomainException($title . '已有待核对资料，不能按没有启用'); }
             if (!hash_equals((string)($review['candidate_basis'] ?? ''), $guide->candidateBasis($snapshot, $key))) { throw new \DomainException($title . '的候选资料已变化，请重新核对'); }
             if ($review['state'] === 'complete') { $this->requireCandidateCoverage($key, $candidates[$key] ?? [], array_values(array_filter($snapshot['items'], static fn(array $item): bool => $item['category'] === $key))); }
         }
     }
 
-    private function saveItem(array $data): void
+    private function saveItem(array $data): int
     {
         $category = self::text($data['category'] ?? '', 32);
         if (!FinanceOpeningCategory::supported($category)) { throw new \DomainException('该类别的非零期初承接尚未开放，请记录为待解决事项'); }
@@ -454,6 +547,9 @@ final class FinanceOpeningService
             // 记录录入方式，不代替老板宣称已查账；稳定身份随原记录及幂等结果保留。
             $reference = $existing['source_reference'] ?? ($reference !== '' ? $reference : '首次手填-' . bin2hex(random_bytes(12)));
             $details['_capture'] = $previousDetails['_capture'] ?? ['contract' => 2, 'origin' => 'owner_manual', 'actor' => $this->actor, 'captured_at' => time()];
+            if ($category === 'inventory' && in_array($data['confirm_stock'] ?? 0, [1, '1'], true)) {
+                $details['_capture']['checked_stock_pair'] = true;
+            }
         }
         if ($existing && in_array($category, self::SOURCE_BINDING_CATEGORIES, true)) { $this->assertBoundSourceIdentity($existing, $subjectId, $reference); }
         if (!$ownerEntry && (!array_key_exists('historical_date', $data) || !array_key_exists('due_date', $data))) {
@@ -491,6 +587,7 @@ final class FinanceOpeningService
         if ($details) {
             Db::name('finance_opening_item_detail')->insert(['tenant_id' => $this->tenantId, 'opening_item_id' => $id, 'details' => self::json($details)]);
         }
+        return $id;
     }
 
     /** 暂存沿用服务器原基线；只有显式核对当前版本后才允许重新建立基线。 */
@@ -532,6 +629,7 @@ final class FinanceOpeningService
             if ($state === 'complete' && $category['count'] === 0) { $details[] = $this->blocker('opening_category_complete_without_items', $category['title'] . '尚未录入明细，无余额请明确核对', $category['key'], 'opening_category'); }
         }
         foreach ($items as $item) {
+            if (!empty($item['published'])) { continue; }
             $label = self::CATEGORIES[$item['category']] . ' #' . $item['id'];
             if ($item['amount'] === null) { $details[] = $this->blocker('opening_item_amount_unresolved', $label . '金额尚未核实', $item['category'], 'opening_item', (int)$item['id']); }
             if (!$item['subject_name']) { $details[] = $this->blocker('opening_item_subject_missing', $label . '对象已失效', $item['category'], 'opening_item', (int)$item['id']); }
@@ -549,7 +647,11 @@ final class FinanceOpeningService
             foreach (FinanceOpeningAssets::blockers($this->tenantId, $item, $date) as $error) { $details[] = $this->blocker('opening_item_composition_invalid', $label . $error, $item['category'], 'opening_item', (int)$item['id']); }
         }
         $accountIds = array_column(array_filter($items, static fn(array $item): bool => $item['category'] === 'account'), 'subject_id');
-        foreach (Db::name('finance_account')->where('tenant_id', $this->tenantId)->column('id') as $id) {
+        $book = $this->book();
+        $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
+        $accountCandidates = isset($reviews['_operating_baseline']) ? array_column($reviews['_operating_baseline']['legacy_candidates']['account'] ?? [], 'subject_id')
+            : Db::name('finance_account')->where('tenant_id', $this->tenantId)->column('id');
+        foreach ($accountCandidates as $id) {
             if (!in_array((int)$id, array_map('intval', $accountIds), true)) { $details[] = $this->blocker('opening_account_subject_missing', '资金账户 #' . $id . '缺少核实余额，零余额也须录入', 'account', 'opening_category'); }
         }
         $stockIds = array_map('intval', array_column(array_filter($items, static fn(array $item): bool => $item['category'] === 'inventory'), 'subject_id'));
@@ -563,14 +665,12 @@ final class FinanceOpeningService
         foreach (FinanceOpeningAssets::payableBlockers($items) as $error) {
             $details[] = $this->blocker('opening_cross_category_composition_invalid', $error, 'deferred', 'opening_category');
         }
-        $book = $this->book();
-        $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
         if (($reviews['_guide']['mode'] ?? '') === 'carryover') {
             $guide = new FinanceOpeningGuide($this->tenantId);
             $basisSnapshot = ['activation_date' => $date, 'items' => $items];
             foreach ($categories as $category) {
                 $review = $category['review'];
-                if (in_array($review['state'], ['none', 'complete'], true) && !hash_equals((string)($review['candidate_basis'] ?? ''), $guide->candidateBasis($basisSnapshot, $category['key']))) { $details[] = $this->blocker('opening_guide_candidate_changed', FinanceOpeningGuide::CARDS[$category['key']][0] . '资料已变化，请重新核对', $category['key'], 'opening_category'); }
+                if (empty($reviews['_guide']['published_categories'][$category['key']]) && in_array($review['state'], ['none', 'complete'], true) && !hash_equals((string)($review['candidate_basis'] ?? ''), $guide->candidateBasis($basisSnapshot, $category['key']))) { $details[] = $this->blocker('opening_guide_candidate_changed', FinanceOpeningGuide::CARDS[$category['key']][0] . '资料已变化，请重新核对', $category['key'], 'opening_category'); }
             }
             $details = array_merge($details, $guide->settlementBlockers());
         }
@@ -601,12 +701,18 @@ final class FinanceOpeningService
     /** 只认本门店实际来源行；人工凭据文本不是关联。关系矛盾显式为未知。 */
     private function withSourceBindings(array $items): array
     {
-        $ids = array_column(array_filter($items, static fn(array $item): bool => in_array($item['category'], self::SOURCE_BINDING_CATEGORIES, true)), 'id');
+        $ids = array_column($items, 'id');
         if (!$ids) { return $items; }
         $sources = Db::name('finance_opening_source')->where('tenant_id', $this->tenantId)
             ->whereIn('opening_item_id', $ids)->select()->toArray();
         $sources = array_column($sources, null, 'opening_item_id');
         foreach ($items as &$item) {
+            $item['published'] = isset($sources[(int)$item['id']]);
+            if ($item['published'] && $item['category'] === 'inventory') {
+                $snapshot = FinanceValue::decode($sources[(int)$item['id']]['source_snapshot']);
+                $item['subject_snapshot'] = $snapshot['subject_snapshot'];
+                $item['subject_name'] = $snapshot['subject_name'];
+            }
             if (!in_array($item['category'], self::SOURCE_BINDING_CATEGORIES, true)) { continue; }
             $itemId = self::sourceBindingId($item['id'] ?? null);
             $subjectId = self::sourceBindingId($item['subject_id'] ?? null);

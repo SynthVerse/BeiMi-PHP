@@ -694,33 +694,23 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertStringContainsString('权限', CustomerReportOverviewLogic::getError());
     }
 
-    public function test_ten_customers_and_multiple_processing_steps_do_not_inflate_totals(): void
+    public function test_each_customer_keeps_original_order_notes_when_quantities_are_totalled(): void
     {
         for ($i = 1; $i <= 10; $i++) {
             $id = $this->report('客户' . $i, '客户' . $i, '5', '条');
             $itemId = (int)Db::name('customer_report_item')->where('report_id', $id)->value('id');
-            Db::name('customer_report_item')->where('id', $itemId)->update(['acceptable_base_qty_min' => '8', 'acceptable_base_qty_max' => '10']);
-            foreach (['a' => '2', 'b' => '3'] as $key => $quantity) {
-                $group = (int)Db::name('customer_report_processing_group')->insertGetId([
-                    'tenant_id' => self::TENANT_ID, 'report_id' => $id, 'report_item_id' => $itemId,
-                    'group_key' => $key, 'name' => '分组' . $key, 'planned_qty' => $quantity,
-                ]);
-                foreach (['去鳞', '去内脏'] as $step => $process) {
-                    Db::name('customer_report_processing_group_process')->insert(['tenant_id' => self::TENANT_ID,
-                        'processing_group_id' => $group, 'process_id' => $step + 1, 'step_no' => $step + 1, 'process_name_snapshot' => $process]);
-                }
-            }
+            Db::name('customer_report_item')->where('id', $itemId)->update([
+                'acceptable_base_qty_min' => '8', 'acceptable_base_qty_max' => '10', 'line_remark' => '第' . $i . '单去鳞',
+            ]);
         }
         $result = CustomerReportOverviewLogic::overview(['delivery_date' => '2026-10-10']);
         self::assertSame(10, $result['summary']['customer_count']);
         self::assertSame('50.0000', $result['goods_summary'][0]['quantity']);
         self::assertSame(10, $result['goods_summary'][0]['customer_count']);
         $line = $result['reports'][0]['items'][0];
-        self::assertCount(2, $line['processing_groups']);
-        self::assertSame(['去鳞', '去内脏'], $line['processing_groups'][0]['processes']);
+        self::assertSame('第1单去鳞', $line['remark']);
         self::assertStringContainsString('总重范围', $line['requirements']);
-        self::assertSame('50.0000', $result['goods_summary'][0]['processing_summary'][0]['quantity']);
-        self::assertSame(['去鳞', '去内脏'], $result['goods_summary'][0]['processing_summary'][0]['processes']);
+        self::assertArrayNotHasKey('processing_summary', $result['goods_summary'][0]);
     }
 
     private function report(string $main, string $receiver, string $quantity, string $unit, array $overrides = []): int

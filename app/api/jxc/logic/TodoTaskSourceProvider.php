@@ -148,6 +148,7 @@ final class TodoTaskSourceProvider
             foreach (TodoQueryBudget::candidates($rows) as $row) {
                 $last = (int)$row['id'];
                 $reason = match (true) {
+                    $row['status'] === 'submitted_pending_stock' => '待核库存',
                     (int)($row['delivered_count'] ?? 0) > 0 || (string)$row['status'] === 'partially_delivered_pending' => '部分交付',
                     (int)($row['item_count'] ?? 0) === 0 || (int)($row['unmeasured_count'] ?? 0) > 0
                         || (string)$row['status'] === 'submitted_pending_measurement' => '待称重',

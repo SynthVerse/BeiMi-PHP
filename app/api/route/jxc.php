@@ -40,6 +40,9 @@ Route::group('', function () {
     Route::get('finance/preparation', 'jxc.FinanceSetup/preparation');
     Route::get('finance/opening/guide', 'jxc.FinanceSetup/openingGuide');
     Route::post('finance/opening/start', 'jxc.FinanceSetup/startOpening');
+    Route::post('finance/opening/operate', 'jxc.FinanceSetup/startOperating');
+    Route::get('finance/opening/customer/preview', 'jxc.FinanceSetup/customerOpeningPreview');
+    Route::post('finance/opening/customer/confirm', 'jxc.FinanceSetup/customerOpeningConfirm');
     Route::post('finance/opening/guide/card/save', 'jxc.FinanceSetup/saveGuideCard');
     Route::post('finance/opening/guide/evidence/save', 'jxc.FinanceSetup/saveGuideEvidence');
     Route::get('master-data/creation/result', 'jxc.MasterCreation/result');
@@ -310,11 +313,6 @@ Route::group('', function () {
     Route::get('jxc/line_vehicle/loading_manifest', 'jxc.LineVehicle/manifest');
 
     Route::get('jxc/workforce/me/permissions', 'jxc.Workforce/currentPermissions');
-    Route::get('jxc/workforce/processes', 'jxc.Workforce/processes');
-    Route::post('jxc/workforce/process/save', 'jxc.Workforce/saveProcess');
-    Route::post('jxc/workforce/process/status', 'jxc.Workforce/statusProcess');
-    Route::post('jxc/workforce/process/reorder', 'jxc.Workforce/reorderProcesses');
-    Route::post('jxc/workforce/process/delete', 'jxc.Workforce/deleteProcess');
 
     // === 审计日志 ===
     Route::get('audit/lists', 'jxc.Audit/lists');

@@ -20,6 +20,12 @@ final class FinancePeriodChecklist
         FinanceValue::date($month . '-01');
         if ($month < substr($activation, 0, 7) || $month > date('Y-m')) { throw new \DomainException('结账检查月份须在启用月与当前月之间'); }
         $cutoff = date('Y-m-t', strtotime($month . '-01')); $items = [];
+        foreach (['account','inventory','receivable','payable'] as $category) {
+            if (FinanceIntegration::openingPending($tenant, $category, $cutoff)) {
+                $items[] = self::item('opening_pending', $category, FinanceOpeningGuide::CARDS[$category][0] . '期初仍待核实', 'hard',
+                    ['category' => $category, 'route' => '/sub-finance/preparation/index']);
+            }
+        }
         if ($month >= date('Y-m')) { $items[] = self::item('month_not_ended', $month, '本自然月尚未结束', 'hard'); }
         if (isset($closed[$month])) { $items[] = self::item('month_closed', $month, '本月已经结账，历史快照保持不变', 'hard'); }
         elseif ($month !== $next) { $items[] = self::item('month_order', $next, '请先完成 ' . $next . ' 月结账，不能跳月', 'hard'); }
