@@ -10,7 +10,7 @@ final class CustomerReportSalesDocument
 {
     public const CLOSED_REPORT_STATUSES = ['delivered_pending_settlement','partial_pending_settlement','undelivered','fulfilled_undelivered','completed','settled'];
     private const TICKET_GOODS_NAME_LIMIT = 200;
-    /** 与工作区数量保存共享事务；自动入账必须在外层提交后执行。 */
+    /** 与报货详情的交付事务共用销售单和已确认价格。 */
     public static function issueWithinTransaction(array $params): void
     {
         FinanceDocumentPolicy::authorize('sales_batch', true);
@@ -55,14 +55,14 @@ final class CustomerReportSalesDocument
                 'reason'=>$reason,'actor'=>FinanceValue::json(FinanceAccess::actor()),'operation_key'=>$key,'fingerprint'=>$fingerprint,'create_time'=>$now]);
     }
 
-    public static function inspectWorkspace(array $report, array $params, array $draftFacts = []): array
+    public static function inspectWorkspace(array $report, array $params, bool $defaultToDeliveredWeight = false): array
     {
         $items = Db::name('customer_report_item')->where('tenant_id', FinanceAccess::tenant())->where('report_id', $report['id'])
             ->whereNull('delete_time')->order('sort,id')->lock(true)->select()->toArray();
-        return self::snapshot($report, $items, $params, true, $draftFacts);
+        return self::snapshot($report, $items, $params, true, $defaultToDeliveredWeight);
     }
 
-    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false,array $draftFacts=[]): array
+    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false,bool $defaultToDeliveredWeight=false): array
     {
         $requests=$params['lines']??null;
         if(!is_array($requests)||!array_is_list($requests)||count($requests)>200) throw new \DomainException('请核对商品计价明细');
@@ -95,7 +95,7 @@ final class CustomerReportSalesDocument
             $groups=Db::name('customer_report_processing_group')->where('tenant_id',FinanceAccess::tenant())->where('report_item_id',$id)->order('id')->select()->toArray();
             $facts=[]; $coverage=[]; $factCount=count($groups); $actual='0.0000'; $base='0.0000'; $hasWeight=true; $hasAllFacts=true;
             foreach($groups as $group) {
-                $fact=$draftFacts[(int)$group['id']] ?? FinanceValue::decode($group['quantity_facts_snapshot']?:'{}');
+                $fact=FinanceValue::decode($group['quantity_facts_snapshot']?:'{}');
                 if(!isset($fact['inventory_base_quantity']) || bccomp((string)$fact['inventory_base_quantity'],'0',4)<=0) { if(self::closed($report)) continue; $hasAllFacts=false; continue; }
                 $actual=$fact['actual_delivery_weight']===null?$actual:bcadd($actual,$fact['actual_delivery_weight'],4);
                 if($fact['actual_delivery_weight']===null) $hasWeight=false;
@@ -125,6 +125,9 @@ final class CustomerReportSalesDocument
             };
             $packed = $physicalQuantity($referenceUnit);
             $expected = $unitId === $referenceUnitId ? $packed : $physicalQuantity($unit);
+            if ($defaultToDeliveredWeight && $quantity === null) {
+                $quantity = $expected;
+            }
             $normalizedInput['lines'][$positions[$id]] = array_merge($input, ['quantity_mode' => 'manual', 'reference_price_unit_id' => $referenceUnitId,
                 'ticket_goods_name' => $ticketName,
                 'reference_price' => $referencePriceInput, 'price_unit_id' => $unitId,
@@ -186,12 +189,28 @@ final class CustomerReportSalesDocument
 
     public static function pricingUnits(array $item): array
     {
-        $result=[];
+        $units = [];
         foreach(Db::name('goods_units_binding')->where('tenant_id',FinanceAccess::tenant())->where('goods_id',$item['goods_id'])->where('status',1)->order('sort,id')->select()->toArray() as $binding) {
             $unit=TradeQuantityService::unit((int)$binding['unit_id']); if(!$unit) continue;
-            $result[]=['id'=>(int)$binding['unit_id'],'name'=>$unit['unit_name'],'precision'=>(int)$unit['quantity_precision'],'measure_type'=>$unit['measure_type']];
+            $units[$unit['unit_id']] = $unit;
         }
-        return $result;
+        if ($jin = TradeQuantityService::jinUnit()) {
+            $units[$jin['unit_id']] = $jin;
+        }
+        return array_values(array_map(static fn(array $unit): array => [
+            'id' => $unit['unit_id'], 'name' => $unit['unit_name'],
+            'precision' => $unit['quantity_precision'], 'measure_type' => $unit['measure_type'],
+        ], $units));
+    }
+
+    /** 新交货命令的销售单已在当前事务签发，任何入账拒绝直接回滚全部变更。 */
+    public static function postNewDeliveryWithinTransaction(array $doc, array $report): void
+    {
+        if (!self::closed($report) || $doc['status'] !== 'issued' || $doc['accounting_status'] !== 'pending_posting') {
+            throw new \DomainException('本单尚不能入账，请核对报货状态');
+        }
+        self::assertApprovalStillValid($doc);
+        self::post($doc, FinanceValue::decode($doc['snapshot']), $report);
     }
 
     private static function exceptionFingerprint(array $item): string

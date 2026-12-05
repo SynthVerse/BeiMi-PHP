@@ -6,6 +6,14 @@ use think\facade\Db;
 /** Reuses the existing unit directory and goods bindings. */
 final class TradeQuantityService
 {
+    public static function jinUnit(): ?array
+    {
+        $id = (int)Db::name('goods_unit')->where('tenant_id', (int)request()->tenantId)
+            ->where('status', 1)->where('name', '斤')->order('id')->value('id');
+        $unit = $id ? self::unit($id) : null;
+        return ($unit['measure_type'] ?? '') === 'weight' ? $unit : null;
+    }
+
     public static function unit(int $id): ?array
     {
         $unit = Db::name('goods_unit')->where('tenant_id', (int)request()->tenantId)->where('id', $id)->where('status', 1)->find();

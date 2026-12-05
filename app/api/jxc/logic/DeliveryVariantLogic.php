@@ -19,9 +19,11 @@ final class DeliveryVariantLogic extends BaseLogic
     }
 
     /** 调用者持有事务；任何拒绝都必须回滚外层保存。 */
-    public static function confirmWithinTransaction(array $params, string $method, string $event): array
+    public static function confirmReportWithinTransaction(array $params): array
     {
-        $result = self::execute($params, $method, $event, false);
+        $method = CustomerReportDeliveryArrangementService::REPORT_HANDOFF;
+        $params['event_type'] = $method;
+        $result = self::execute($params, $method, $method, false);
         if ($result === false) { throw new \DomainException(self::getError() ?: '交付失败'); }
         return $result;
     }
@@ -190,11 +192,16 @@ final class DeliveryVariantLogic extends BaseLogic
                         return false;
                     }
                     $arrangement = CustomerReportDeliveryArrangementService::fromRow($report);
-                    if ((string)$arrangement['delivery_method'] === '') {
+                    $reportHandoff = CustomerReportDeliveryArrangementService::REPORT_HANDOFF;
+                    if ($deliveryMethod !== $reportHandoff && $arrangement['delivery_method'] === $reportHandoff) {
+                        self::setError('请从报货详情保存订单及交货');
+                        return false;
+                    }
+                    if ($deliveryMethod !== $reportHandoff && (string)$arrangement['delivery_method'] === '') {
                         self::setError('本次送货安排缺失，请先明确送货安排');
                         return false;
                     }
-                    if ($deliveryMethod !== 'fixed_line_vehicle'
+                    if (!in_array($deliveryMethod, ['fixed_line_vehicle', $reportHandoff], true)
                         && (string)$arrangement['delivery_method'] !== $deliveryMethod) {
                         $methodLabel = match ($deliveryMethod) {
                             'counter_pickup' => '当场提货',

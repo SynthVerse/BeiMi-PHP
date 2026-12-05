@@ -185,12 +185,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
     private static function deliveryOrder(array $report, array $arrangement): array
     {
         $time = trim($arrangement['earliest_delivery_time']);
-        $priority = match ($arrangement['delivery_method']) {
-            'customer_vehicle' => $time !== '' ? 0 : 1,
-            'self_delivery', 'third_party', 'counter_pickup' => 2,
-            default => 1,
-        };
-        return [$priority, $priority === 0 ? $time : '', (int)$report['submitted_time'], (int)$report['id']];
+        return [$time === '', $time, (int)$report['submitted_time'], (int)$report['id']];
     }
 
     private static function settlementNotices(int $tenantId, array $reports): array

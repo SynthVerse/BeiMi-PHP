@@ -19,8 +19,14 @@ final class TradeQuantityWorkflowTest extends TestCase
     protected function setUp(): void
     {
         $this->prepareCustomerReportRequestContext(); $this->ensureCustomerReportTables(); $this->cleanCustomerReportData();
+        Db::name('tenant_admin')->insert(['id' => self::ADMIN_ID, 'tenant_id' => self::TENANT_ID, 'root' => 1,
+            'name' => '报货计量测试管理员', 'account' => 'trade-quantity-test', 'password' => 'not-loginable', 'create_time' => time()]);
     }
-    protected function tearDown(): void { $this->cleanCustomerReportData(); }
+    protected function tearDown(): void
+    {
+        Db::name('tenant_admin')->where('tenant_id', self::TENANT_ID)->where('account', 'trade-quantity-test')->delete();
+        $this->cleanCustomerReportData();
+    }
 
     private function fixture(string $baseName = '斤', string $opening = '100', string $method = 'self_delivery', bool $countPricing = false): array
     {
@@ -47,7 +53,12 @@ final class TradeQuantityWorkflowTest extends TestCase
     private function deliveryCommand(array $report, string $key): array
     {
         return ['id' => $report['id'], 'version' => $report['version'], 'workspace_version' => $report['workspace']['version'] ?? 0,
-            'intent' => 'save_and_deliver', 'idempotency_key' => $key];
+            'intent' => 'save_and_deliver', 'idempotency_key' => $key,
+            'sales' => ['lines' => array_map(static fn(array $item) => [
+                'report_item_id' => $item['id'],
+                'price_unit_id' => array_column($item['pricing_units'], 'id', 'name')['斤'],
+                'price' => '15',
+            ], $report['items'])]];
     }
 
     private function deliverMeasuredReport(array $report, string $key): array
@@ -271,7 +282,7 @@ final class TradeQuantityWorkflowTest extends TestCase
         self::assertSame('submitted_pending_measurement', $report['status']); self::assertNull($report['items'][0]['expected_base_qty']);
         self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($f['warehouse'], $f['sku']));
         self::assertFalse(CustomerReportLogic::saveWorkspace($this->deliveryCommand($report, 'unmeasured-delivery')));
-        self::assertStringContainsString('实际数量', CustomerReportLogic::getError());
+        self::assertStringContainsString('实际打包数量', CustomerReportLogic::getError());
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
         $save = ['id' => $report['id'], 'version' => $report['version'], 'idempotency_key' => 'weight-v2', 'groups' => [[
             'id' => $report['items'][0]['processing_groups'][0]['id'], 'quantity_facts' => [['unit_id' => $f['count'], 'quantity' => '5']],
@@ -291,16 +302,16 @@ final class TradeQuantityWorkflowTest extends TestCase
         self::assertSame('91.3000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_bottles_deliver_without_inventing_weight(): void
+    public function test_bottles_do_not_deliver_until_real_jin_weight_is_recorded(): void
     {
+        $this->createCustomerReportUnit('斤');
         $f = $this->fixture('瓶'); $report = $f['report'];
         $weighted = CustomerReportLogic::saveProcessingWeights(['id' => $report['id'], 'version' => $report['version'], 'idempotency_key' => 'bottle-weight', 'groups' => [[
             'id' => $report['items'][0]['processing_groups'][0]['id'], 'quantity_facts' => [['unit_id' => $f['count'], 'quantity' => '3']]]]]);
         self::assertNotFalse($weighted, CustomerReportLogic::getError()); self::assertNull($weighted['items'][0]['actual_delivery_weight']);
-        $event = $this->deliverMeasuredReport($weighted, 'bottle-delivery');
-        self::assertNull($event['items'][0]['actual_delivery_weight']);
-        self::assertSame('97.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
-        self::assertSame('delivered', Db::name('customer_report_item')->where('id', $report['items'][0]['id'])->value('fulfillment_status'));
+        self::assertFalse(CustomerReportLogic::saveWorkspace($this->deliveryCommand($weighted, 'bottle-delivery')));
+        self::assertSame('sales.lines.0.actual_quantity', CustomerReportLogic::getReturnData()['field_errors'][0]['field']);
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
     public function test_processing_records_loss_immediately_and_delivery_does_not_consume_raw_twice(): void
@@ -338,16 +349,19 @@ final class TradeQuantityWorkflowTest extends TestCase
         self::assertSame('0.0000', Db::name('goods_packaging_source')->where('id', $source)->value('remaining_package_quantity'));
     }
 
-    public function test_counter_pickup_records_real_delivery_without_fabricating_vehicle(): void
+    public function test_report_records_real_delivery_without_fabricating_vehicle(): void
     {
-        $f = $this->fixture('瓶', '100', 'counter_pickup'); $report = $f['report'];
+        $this->createCustomerReportUnit('斤');
+        $f = $this->fixture('瓶'); $report = $f['report'];
         self::assertSame('ready', $report['delivery_arrangement']['status']);
         self::assertSame('', $report['delivery_arrangement']['plate_number']);
         $weighted = CustomerReportLogic::saveProcessingWeights(['id' => $report['id'], 'version' => $report['version'], 'idempotency_key' => 'counter-facts',
-            'groups' => [['id' => $report['items'][0]['processing_groups'][0]['id'], 'quantity_facts' => [['unit_id' => $f['count'], 'quantity' => '5']]]]]);
+            'groups' => [['id' => $report['items'][0]['processing_groups'][0]['id'],
+                'net_weight_input' => ['value' => '8', 'unit' => '斤'],
+                'quantity_facts' => [['unit_id' => $f['count'], 'quantity' => '5']]]]]);
         self::assertNotFalse($weighted, CustomerReportLogic::getError());
         $event = $this->deliverMeasuredReport($weighted, 'counter-delivery');
-        self::assertSame('counter_pickup', $event['delivery_method']);
+        self::assertSame('report_handoff', $event['event_type']);
         self::assertSame('95.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 

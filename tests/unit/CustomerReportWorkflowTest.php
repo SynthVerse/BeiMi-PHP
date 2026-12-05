@@ -614,13 +614,13 @@ final class CustomerReportWorkflowTest extends TestCase
     public function test_customer_vehicle_arrangement_is_snapshotted_for_report_detail_and_task_group(): void
     {
         $customerId = $this->createCustomer('车辆快照客户');
-        $goodsId = $this->createCustomerReportGoods('车辆快照桂鱼', 'CR-DELIVERY-SNAPSHOT');
+        $goodsId = $this->createVehicleReportGoods('车辆快照桂鱼', 'CR-DELIVERY-SNAPSHOT');
         $warehouseId = $this->createCustomerReportWarehouse('车辆快照仓');
         $now = time();
         $vehicleId = (int)Db::name('customer_delivery_vehicle')->insertGetId([
             'tenant_id' => self::TENANT_ID,
             'customer_id' => $customerId,
-            'earliest_delivery_time' => '05:30',
+            'earliest_delivery_time' => '06:00',
             'plate_number' => '辽A12345',
             'vehicle_location' => '东门停车区',
             'driver_phone' => '13800000001',
@@ -633,31 +633,40 @@ final class CustomerReportWorkflowTest extends TestCase
             'delete_time' => null,
         ]);
 
-        $payload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-snapshot', '1', '');
-        $payload['delivery_arrangement'] = [
-            'delivery_method' => 'customer_vehicle',
-            'source_vehicle_id' => $vehicleId,
-        ];
+        $earlierVehicleId = (int)Db::name('customer_delivery_vehicle')->insertGetId([
+            'tenant_id' => self::TENANT_ID,
+            'customer_id' => $customerId,
+            'earliest_delivery_time' => '05:00',
+            'plate_number' => '辽A23456',
+            'sort' => 20,
+            'is_enabled' => 1,
+            'version' => 1,
+        ]);
+        $payload = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'delivery-snapshot');
         $submitted = CustomerReportLogic::submit($payload);
         self::assertNotFalse($submitted, CustomerReportLogic::getError());
         self::assertSame([
-            'delivery_method' => 'customer_vehicle',
+            'delivery_method' => 'report_handoff',
             'status' => 'ready',
             'delivery_date' => '2026-08-10',
             'delivery_customer_id' => $customerId,
             'source_vehicle_id' => $vehicleId,
             'source_vehicle_version' => 1,
-            'earliest_delivery_time' => '05:30',
+            'earliest_delivery_time' => '06:00',
+            'vehicle_sort_time' => '06:00',
+            'sort_time_override' => '',
             'plate_number' => '辽A12345',
-            'vehicle_location' => '东门停车区',
-            'driver_phone' => '13800000001',
+            'vehicle_location' => '',
+            'driver_phone' => '',
             'missing_fields' => [],
         ], $submitted['delivery_arrangement']);
         self::assertSame($submitted['delivery_arrangement'], $submitted['task_group']['delivery_arrangement']);
-        self::assertSame(
-            $submitted['delivery_arrangement'],
-            $submitted['task_group']['tasks'][0]['delivery_arrangement']
-        );
+        $switched = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'delivery-switch');
+        $switched['delivery_arrangement'] = ['source_vehicle_id' => $earlierVehicleId];
+        $other = CustomerReportLogic::submit($switched);
+        self::assertNotFalse($other, CustomerReportLogic::getError());
+        self::assertSame('05:00', $other['delivery_arrangement']['earliest_delivery_time']);
+        self::assertSame('辽A23456', $other['delivery_arrangement']['plate_number']);
 
         Db::name('customer_delivery_vehicle')->where('tenant_id', self::TENANT_ID)->where('id', $vehicleId)->update([
             'earliest_delivery_time' => '08:00',
@@ -669,17 +678,15 @@ final class CustomerReportWorkflowTest extends TestCase
         ]);
         $detail = CustomerReportLogic::detail(['id' => (int)$submitted['id']]);
         self::assertNotFalse($detail, CustomerReportLogic::getError());
-        self::assertSame('05:30', $detail['delivery_arrangement']['earliest_delivery_time']);
+        self::assertSame('06:00', $detail['delivery_arrangement']['earliest_delivery_time']);
         self::assertSame('辽A12345', $detail['delivery_arrangement']['plate_number']);
-        self::assertSame('东门停车区', $detail['delivery_arrangement']['vehicle_location']);
-        self::assertSame('13800000001', $detail['delivery_arrangement']['driver_phone']);
     }
 
     public function test_customer_vehicle_arrangement_allows_one_time_override_and_rejects_another_customer_vehicle(): void
     {
         $customerId = $this->createCustomer('临时安排客户');
         $otherCustomerId = $this->createCustomer('其他车辆客户');
-        $goodsId = $this->createCustomerReportGoods('临时安排鲈鱼', 'CR-DELIVERY-OVERRIDE');
+        $goodsId = $this->createVehicleReportGoods('临时安排鲈鱼', 'CR-DELIVERY-OVERRIDE');
         $warehouseId = $this->createCustomerReportWarehouse('临时安排仓');
         $now = time();
         $vehicleId = (int)Db::name('customer_delivery_vehicle')->insertGetId([
@@ -713,11 +720,10 @@ final class CustomerReportWorkflowTest extends TestCase
             'delete_time' => null,
         ]);
 
-        $payload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-override', '1', '');
+        $payload = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'delivery-override');
         $payload['delivery_arrangement'] = [
-            'delivery_method' => 'customer_vehicle',
             'source_vehicle_id' => $vehicleId,
-            'earliest_delivery_time' => '04:45',
+            'sort_time_override' => '04:45',
             'plate_number' => '辽B临时01',
             'vehicle_location' => '本次临时交接点',
             'driver_phone' => '13900000002',
@@ -725,11 +731,12 @@ final class CustomerReportWorkflowTest extends TestCase
         $submitted = CustomerReportLogic::submit($payload);
         self::assertNotFalse($submitted, CustomerReportLogic::getError());
         self::assertSame('04:45', $submitted['delivery_arrangement']['earliest_delivery_time']);
-        self::assertSame('辽B临时01', $submitted['delivery_arrangement']['plate_number']);
-        self::assertSame('本次临时交接点', $submitted['delivery_arrangement']['vehicle_location']);
-        self::assertSame('13900000002', $submitted['delivery_arrangement']['driver_phone']);
+        self::assertSame('05:00', $submitted['delivery_arrangement']['vehicle_sort_time']);
+        self::assertSame('辽B11111', $submitted['delivery_arrangement']['plate_number']);
+        self::assertSame('', $submitted['delivery_arrangement']['vehicle_location']);
+        self::assertSame('', $submitted['delivery_arrangement']['driver_phone']);
 
-        $invalid = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-wrong-customer', '1', '');
+        $invalid = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'delivery-wrong-customer');
         $invalid['delivery_arrangement'] = [
             'delivery_method' => 'customer_vehicle',
             'source_vehicle_id' => $otherVehicleId,
@@ -738,46 +745,64 @@ final class CustomerReportWorkflowTest extends TestCase
         self::assertSame('所选客户候选车辆不属于本次实际收货客户', CustomerReportLogic::getError());
     }
 
-    public function test_delivery_arrangement_supports_all_methods_and_explicit_incomplete_or_legacy_missing_states(): void
+    public function test_report_can_be_submitted_without_vehicle_or_with_only_a_sort_time(): void
     {
         $customerId = $this->createCustomer('配送方式客户');
-        $goodsId = $this->createCustomerReportGoods('配送方式多宝鱼', 'CR-DELIVERY-METHODS');
+        $goodsId = $this->createVehicleReportGoods('排序时间多宝鱼', 'CR-DELIVERY-TIME');
         $warehouseId = $this->createCustomerReportWarehouse('配送方式仓');
 
-        $missingDate = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-date-required', '1', '');
+        $missingDate = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'delivery-date-required');
         unset($missingDate['delivery_date']);
         self::assertFalse(CustomerReportLogic::submit($missingDate));
         self::assertSame('请选择明确的送货日期', CustomerReportLogic::getError());
 
-        foreach (['third_party', 'self_delivery'] as $method) {
-            $payload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-' . $method, '1', '');
-            $payload['delivery_arrangement'] = ['delivery_method' => $method];
+        foreach (['', '05:30'] as $override) {
+            $payload = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'optional-vehicle-' . $override);
+            $payload['delivery_arrangement'] = ['source_vehicle_id' => 0, 'sort_time_override' => $override];
             $report = CustomerReportLogic::submit($payload);
             self::assertNotFalse($report, CustomerReportLogic::getError());
-            self::assertSame($method, $report['delivery_arrangement']['delivery_method']);
             self::assertSame('ready', $report['delivery_arrangement']['status']);
+            self::assertSame([], $report['delivery_arrangement']['missing_fields']);
+            self::assertSame(0, $report['delivery_arrangement']['source_vehicle_id']);
+            self::assertSame('', $report['delivery_arrangement']['plate_number']);
+            self::assertSame($override, $report['delivery_arrangement']['earliest_delivery_time']);
         }
 
-        $pendingPayload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, 'delivery-pending', '1', '');
-        $pendingPayload['delivery_arrangement'] = ['delivery_method' => 'customer_vehicle'];
-        $pending = CustomerReportLogic::submit($pendingPayload);
-        self::assertNotFalse($pending, CustomerReportLogic::getError());
-        self::assertSame('pending_completion', $pending['delivery_arrangement']['status']);
-        self::assertSame(['earliest_delivery_time', 'plate_number', 'vehicle_location'], $pending['delivery_arrangement']['missing_fields']);
-        self::assertSame('pending_completion', $pending['task_group']['delivery_arrangement']['status']);
+        $invalid = $this->vehicleReportPayload($customerId, $goodsId, $warehouseId, 'invalid-sort-time');
+        $invalid['delivery_arrangement'] = ['sort_time_override' => '24:01'];
+        self::assertFalse(CustomerReportLogic::submit($invalid));
+        self::assertSame('排序时间格式应为 HH:MM', CustomerReportLogic::getError());
+    }
 
-        Db::name('customer_report')->where('tenant_id', self::TENANT_ID)->where('id', (int)$pending['id'])->update([
-            'delivery_method' => '',
-            'delivery_arrangement_status' => '',
-            'delivery_customer_id' => 0,
-            'earliest_delivery_time' => '',
-            'delivery_arrangement_snapshot' => null,
+    private function createVehicleReportGoods(string $name, string $code): int
+    {
+        $goodsId = $this->createCustomerReportGoods($name, $code);
+        $unitId = (int)Db::name('goods_unit')->where(['tenant_id' => self::TENANT_ID, 'name' => '件'])->value('id');
+        Db::name('goods')->where('id', $goodsId)->update(['unit_id' => $unitId]);
+        Db::name('goods_sku')->where('id', $this->customerReportSkuId($goodsId))->update(['base_unit_id' => $unitId]);
+        Db::name('goods_units_binding')->insert([
+            'tenant_id' => self::TENANT_ID, 'goods_id' => $goodsId, 'unit_id' => $unitId,
+            'unit_name' => '件', 'is_base_unit' => 1, 'status' => 1,
         ]);
-        $legacy = CustomerReportLogic::detail(['id' => (int)$pending['id']]);
-        self::assertNotFalse($legacy, CustomerReportLogic::getError());
-        self::assertSame('', $legacy['delivery_arrangement']['delivery_method']);
-        self::assertSame('missing', $legacy['delivery_arrangement']['status']);
-        self::assertContains('delivery_method', $legacy['delivery_arrangement']['missing_fields']);
+        return $goodsId;
+    }
+
+    private function vehicleReportPayload(int $customerId, int $goodsId, int $warehouseId, string $key): array
+    {
+        return [
+            'main_customer_id' => $customerId,
+            'delivery_date' => '2026-08-10',
+            'idempotency_key' => $key,
+            'items' => [[
+                'goods_id' => $goodsId,
+                'sku_id' => $this->customerReportSkuId($goodsId),
+                'warehouse_id' => $warehouseId,
+                'unit_id' => (int)Db::name('goods')->where('id', $goodsId)->value('unit_id'),
+                'unit_name' => '件',
+                'order_qty' => '1',
+                'price_status' => 'unpriced',
+            ]],
+        ];
     }
 
     public function test_submission_rejects_mixed_actual_receiving_customers_without_side_effects(): void

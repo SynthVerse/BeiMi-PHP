@@ -68,11 +68,8 @@ final class DeliveryArrangementChangeTest extends TestCase
             'version' => $fixture['version'],
             'delivery_date' => '2026-08-11',
             'delivery_arrangement' => [
-                'delivery_method' => 'customer_vehicle',
-                'earliest_delivery_time' => '07:15',
-                'plate_number' => '粤B67890',
-                'vehicle_location' => '南门二号位',
-                'driver_phone' => '13900000002',
+                'source_vehicle_id' => $fixture['alternate_vehicle_id'],
+                'sort_time_override' => '07:15',
             ],
             'reason' => '原车临时故障，剩余六件改由备用车配送',
         ]);
@@ -81,6 +78,8 @@ final class DeliveryArrangementChangeTest extends TestCase
         self::assertSame($fixture['version'] + 1, (int)$result['report']['version']);
         self::assertSame('2026-08-11', $result['report']['delivery_arrangement']['delivery_date']);
         self::assertSame('粤B67890', $result['report']['delivery_arrangement']['plate_number']);
+        self::assertSame('07:15', $result['report']['delivery_arrangement']['earliest_delivery_time']);
+        self::assertSame('06:30', $result['report']['delivery_arrangement']['vehicle_sort_time']);
 
         $eventSnapshot = json_decode((string)Db::name('fulfillment_delivery_event')
             ->where('id', $eventId)->value('delivery_arrangement_snapshot'), true);
@@ -113,9 +112,10 @@ final class DeliveryArrangementChangeTest extends TestCase
             'version' => $fixture['version'],
             'delivery_date' => '2026-08-10',
             'delivery_arrangement' => [
-                'delivery_method' => 'self_delivery',
+                'source_vehicle_id' => $fixture['original_vehicle_id'],
+                'sort_time_override' => '07:00',
             ],
-            'reason' => '客户改为门店自配送',
+            'reason' => '本单改为七点排序',
         ]);
         self::assertNotFalse($changed, FulfillmentTaskLogic::getError());
         $auditCount = Db::name('audit_log')->where('tenant_id', self::TENANT_ID)
@@ -125,7 +125,7 @@ final class DeliveryArrangementChangeTest extends TestCase
             'report_id' => $fixture['report_id'],
             'version' => $fixture['version'],
             'delivery_date' => '2026-08-10',
-            'delivery_arrangement' => ['delivery_method' => 'third_party'],
+            'delivery_arrangement' => ['source_vehicle_id' => $fixture['alternate_vehicle_id']],
             'reason' => '并发旧版本',
         ]));
         self::assertSame('报货单版本已变化，请刷新后重试', FulfillmentTaskLogic::getError());
@@ -134,7 +134,9 @@ final class DeliveryArrangementChangeTest extends TestCase
             'report_id' => $fixture['report_id'],
             'version' => $fixture['version'] + 1,
             'delivery_date' => '2026-08-10',
-            'delivery_arrangement' => ['delivery_method' => 'self_delivery'],
+            'delivery_arrangement' => [
+                'source_vehicle_id' => $fixture['original_vehicle_id'], 'sort_time_override' => '07:00',
+            ],
             'reason' => '没有实际变化',
         ]));
         self::assertSame('送货安排没有实际变化', FulfillmentTaskLogic::getError());
@@ -143,12 +145,25 @@ final class DeliveryArrangementChangeTest extends TestCase
             'report_id' => $fixture['report_id'],
             'version' => $fixture['version'] + 1,
             'delivery_date' => '2026-08-11',
-            'delivery_arrangement' => ['delivery_method' => 'third_party'],
+            'delivery_arrangement' => ['source_vehicle_id' => $fixture['alternate_vehicle_id']],
             'reason' => '   ',
         ]));
         self::assertSame('请填写本次送货安排变更原因', FulfillmentTaskLogic::getError());
         self::assertSame($auditCount, Db::name('audit_log')->where('tenant_id', self::TENANT_ID)
             ->where('module', 'customer_report')->where('action', 'delivery_arrangement_change')->count());
+
+        Db::name('customer_delivery_vehicle')->where('id', $fixture['original_vehicle_id'])
+            ->update(['earliest_delivery_time' => '08:30', 'plate_number' => '粤A33333']);
+        $cleared = FulfillmentTaskLogic::changeDeliveryArrangement([
+            'report_id' => $fixture['report_id'],
+            'version' => $fixture['version'] + 1,
+            'delivery_date' => '2026-08-10',
+            'delivery_arrangement' => ['source_vehicle_id' => $fixture['original_vehicle_id'], 'sort_time_override' => ''],
+            'reason' => '恢复本单原有车辆时间',
+        ]);
+        self::assertNotFalse($cleared, FulfillmentTaskLogic::getError());
+        self::assertSame('05:30', $cleared['report']['delivery_arrangement']['earliest_delivery_time']);
+        self::assertSame('粤A12345', $cleared['report']['delivery_arrangement']['plate_number']);
     }
 
     public function test_change_requires_control_permission_and_rejects_completed_or_cancelled_facts(): void
@@ -208,7 +223,7 @@ final class DeliveryArrangementChangeTest extends TestCase
 
         $snapshot = json_decode((string)Db::name('fulfillment_delivery_event')
             ->where('id', $eventId)->value('delivery_arrangement_snapshot'), true);
-        self::assertSame('customer_vehicle', $snapshot['delivery_method']);
+        self::assertSame('report_handoff', $snapshot['delivery_method']);
         self::assertSame('2026-08-10', $snapshot['delivery_date']);
         self::assertSame('粤A12345', $snapshot['plate_number']);
     }
@@ -234,6 +249,14 @@ final class DeliveryArrangementChangeTest extends TestCase
     private function arrangementFixture(): array
     {
         $customerId = $this->createCustomer('换车测试客户');
+        $originalVehicleId = (int)Db::name('customer_delivery_vehicle')->insertGetId([
+            'tenant_id' => self::TENANT_ID, 'customer_id' => $customerId,
+            'earliest_delivery_time' => '05:30', 'plate_number' => '粤A12345',
+        ]);
+        $alternateVehicleId = (int)Db::name('customer_delivery_vehicle')->insertGetId([
+            'tenant_id' => self::TENANT_ID, 'customer_id' => $customerId,
+            'earliest_delivery_time' => '06:30', 'plate_number' => '粤B67890',
+        ]);
         $goodsId = $this->createCustomerReportGoods('换车测试鱼', 'ARRANGE-CHANGE');
         $warehouseId = $this->createCustomerReportWarehouse('换车测试仓');
         $unitId = (int)Db::name('goods_unit')->where(['tenant_id' => self::TENANT_ID, 'name' => '件'])->value('id');
@@ -252,13 +275,7 @@ final class DeliveryArrangementChangeTest extends TestCase
                 'goods_id' => $goodsId, 'sku_id' => $skuId, 'warehouse_id' => $warehouseId,
                 'unit_id' => $unitId, 'unit_name' => '件', 'order_qty' => '10', 'price_status' => 'unpriced',
             ]],
-            'delivery_arrangement' => [
-                'delivery_method' => 'customer_vehicle',
-                'earliest_delivery_time' => '05:30',
-                'plate_number' => '粤A12345',
-                'vehicle_location' => '北门一号位',
-                'driver_phone' => '13800000001',
-            ],
+            'delivery_arrangement' => ['source_vehicle_id' => $originalVehicleId],
         ];
         $report = CustomerReportLogic::submit($payload);
         self::assertNotFalse($report, CustomerReportLogic::getError());
@@ -266,6 +283,8 @@ final class DeliveryArrangementChangeTest extends TestCase
             ->where('report_id', (int)$report['id'])->count());
         return [
             'report' => $report,
+            'original_vehicle_id' => $originalVehicleId,
+            'alternate_vehicle_id' => $alternateVehicleId,
             'report_id' => (int)$report['id'],
             'item_id' => (int)$report['items'][0]['id'],
             'version' => (int)$report['version'],
@@ -279,7 +298,7 @@ final class DeliveryArrangementChangeTest extends TestCase
             'report_id' => (int)$fixture['report_id'],
             'version' => (int)$fixture['version'],
             'delivery_date' => '2026-08-11',
-            'delivery_arrangement' => ['delivery_method' => 'third_party'],
+            'delivery_arrangement' => ['source_vehicle_id' => $fixture['alternate_vehicle_id']],
             'reason' => '测试不可变边界',
         ];
     }

@@ -86,22 +86,23 @@ final class CustomerDeliveryVehicleLogic extends BaseLogic
         $query = self::bindingQuery($tenantId)
             ->where('binding.customer_id', $customerId);
         if ((int)($params['enabled_only'] ?? 0) === 1) {
-            $query->where('binding.is_enabled', 1)
-                ->where(function ($builder) {
-                    $builder->whereNull('vehicle.id')->whereOr('vehicle.is_enabled', 1);
-                });
+            self::onlyEnabledBindings($query);
         }
 
-        $rows = $query->field(self::bindingFields())
-            ->order([
-                'binding.sort' => 'asc',
-                'binding.earliest_delivery_time' => 'asc',
-                'binding.id' => 'asc',
-            ])
-            ->select()
-            ->toArray();
+        $rows = self::orderedBindings($query)->select()->toArray();
 
         return array_map([self::class, 'formatBindingItem'], $rows);
+    }
+
+    public static function reportBinding(int $tenantId, int $customerId, ?int $bindingId): ?array
+    {
+        $query = self::bindingQuery($tenantId)->where('binding.customer_id', $customerId);
+        self::onlyEnabledBindings($query);
+        if ($bindingId !== null) {
+            $query->where('binding.id', $bindingId);
+        }
+        $row = self::orderedBindings($query)->lock(true)->find();
+        return $row ? self::formatBindingItem($row) : null;
     }
 
     /** @return array{data:array<int,array<string,mixed>>,total:int,page:int,pagesize:int} */
@@ -542,6 +543,22 @@ final class CustomerDeliveryVehicleLogic extends BaseLogic
             )
             ->where('binding.tenant_id', $tenantId)
             ->whereNull('binding.delete_time');
+    }
+
+    private static function onlyEnabledBindings($query): void
+    {
+        $query->where('binding.is_enabled', 1)->where(function ($builder) {
+            $builder->where('binding.vehicle_id', 0)->whereOr('vehicle.is_enabled', 1);
+        });
+    }
+
+    private static function orderedBindings($query)
+    {
+        return $query->field(self::bindingFields())->order([
+            'binding.sort' => 'asc',
+            'binding.earliest_delivery_time' => 'asc',
+            'binding.id' => 'asc',
+        ]);
     }
 
     /** @return array<int|string,string> */

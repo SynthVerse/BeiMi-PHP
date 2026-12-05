@@ -26,12 +26,14 @@ final class CustomerReportQuantityRequirements
     {
         $baseId = (int)$item['base_unit_id']; $orderId = (int)$item['unit_id'];
         $pricingId ??= (int)(($item['pricing_unit_id'] ?? 0) ?: $baseId);
-        $weightOnly = ($units[$baseId]['measure_type'] ?? '') === 'weight' && ($units[$pricingId]['measure_type'] ?? '') === 'weight';
+        $pricing = $units[$pricingId] ?? TradeQuantityService::unit($pricingId);
+        $baseIsWeight = ($units[$baseId]['measure_type'] ?? '') === 'weight';
+        $priceIsWeight = ($pricing['measure_type'] ?? '') === 'weight';
         $required = [];
         foreach (array_unique([$baseId, $pricingId, ...((int)($item['piece_weight_confirmed'] ?? 0) === 1 ? [$orderId] : [])]) as $id) {
             if (($units[$id]['measure_type'] ?? '') === 'count') $required[] = ['id' => $id, 'name' => $units[$id]['unit_name']];
         }
-        return ['weight_only_fulfillment' => $weightOnly, 'net_weight_required' => ($units[$baseId]['measure_type'] ?? '') === 'weight' || ($units[$pricingId]['measure_type'] ?? '') === 'weight',
+        return ['weight_only_fulfillment' => $baseIsWeight && $priceIsWeight, 'net_weight_required' => $baseIsWeight || $priceIsWeight,
             'required_count_units' => $required, 'pricing_unit_id' => $pricingId];
     }
 

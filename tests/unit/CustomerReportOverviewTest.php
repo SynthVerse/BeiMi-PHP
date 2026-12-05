@@ -293,7 +293,7 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertStringContainsString('甲分', $header->textContent);
         $lines = $this->wordLines($doc);
         self::assertContains('客户：1. 甲<&总店 / 甲分店', $lines);
-        self::assertContains('送货：客户自提', $lines);
+        self::assertNotContains('送货：客户自提', $lines);
         self::assertContains('□ 商品：① 鲈鱼', $lines);
         self::assertContains('报货数量：5 斤', $lines);
         self::assertContains('缺货数量：1 斤', $lines);
@@ -314,7 +314,7 @@ final class CustomerReportOverviewTest extends TestCase
         $this->prepareCustomerReportRequestContext();
     }
 
-    public function test_word_prints_the_vehicle_handoff_together_and_checks_each_report_separately(): void
+    public function test_word_prints_the_vehicle_and_sort_time_together_and_checks_each_report_separately(): void
     {
         $vehicle = [
             'delivery_method' => 'customer_vehicle',
@@ -341,14 +341,14 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertSame([
             '客户：1. 渔港甲',
             '报货次序：第 1 单',
-            '送货：客户车辆　车牌：测A2794　最早：04:00',
+            '车牌：测A2794　排序时间：04:00',
             '客户：2. 桥东乙',
-            '送货：客户车辆　车牌：测A2794　最早：05:00',
+            '车牌：测A2794　排序时间：05:00',
             '客户：1. 渔港甲',
             '报货次序：第 2 单',
-            '送货：客户车辆　车牌：测A2794　最早：08:00',
-        ], array_values(preg_grep('/^(客户|报货次序|送货)：/u', $customerLines)));
-        self::assertContains('交接地点：验收装车位', $customerLines);
+            '车牌：测A2794　排序时间：08:00',
+        ], array_values(preg_grep('/^(客户|报货次序|车牌)：/u', $customerLines)));
+        self::assertNotContains('交接地点：验收装车位', $customerLines);
         self::assertContains('□ 商品：① 桂鱼 中号', $customerLines);
         self::assertContains('□ 商品：② 桂鱼 中号', $customerLines);
         self::assertContains('报货数量：1 件', $customerLines);
@@ -363,20 +363,20 @@ final class CustomerReportOverviewTest extends TestCase
             '客户合计：2 件',
             '□ 报货次序：第 1 单',
             '本单分货量：1 件',
-            '最早送货时间：04:00',
+            '排序时间：04:00',
             '□ 报货次序：第 2 单',
             '本单分货量：1 件',
-            '最早送货时间：08:00',
+            '排序时间：08:00',
             '客户：2. 桥东乙',
             '□ 本单分货量：1 件',
-            '最早送货时间：05:00',
-        ], array_values(preg_grep('/^(?:□ )?(总报货量|客户|客户合计|报货次序|本单分货量|最早送货时间)：/u', $goodsLines)));
+            '排序时间：05:00',
+        ], array_values(preg_grep('/^(?:□ )?(总报货量|客户|客户合计|报货次序|本单分货量|排序时间)：/u', $goodsLines)));
         self::assertSame(3, substr_count(implode("\n", $goodsLines), '□'));
 
         foreach ([[$customers, $customerDocument, ['客户：2. 桥东乙', '客户：1. 渔港甲']],
             [$goods, $goodsDocument, ['客户：2. 桥东乙']]] as [$file, $document, $separators]) {
             $lines = $this->wordLines($document);
-            self::assertEqualsCanonicalizing(['备注：去鳞，1–1 斤', '备注：1–1 斤', '备注：去鳞'],
+            self::assertEqualsCanonicalizing(['备注：1–1 斤', '备注：1–1 斤'],
                 array_values(preg_grep('/^备注：/u', $lines)));
 
             $xpath = new \DOMXPath($document);
@@ -398,13 +398,14 @@ final class CustomerReportOverviewTest extends TestCase
         }
     }
 
-    public function test_overview_orders_customer_vehicle_times_before_pending_times_and_pickup(): void
+    public function test_overview_and_word_order_by_saved_time_even_if_there_is_no_vehicle(): void
     {
-        $pickup = $this->report('自提客户', '自提客户', '1', '条', [
-            'delivery_method' => 'counter_pickup', 'submitted_time' => 1,
+        $withoutVehicle = $this->report('无车客户', '无车客户', '1', '条', [
+            'delivery_method' => '', 'earliest_delivery_time' => '05:30', 'submitted_time' => 1,
         ]);
         $vehicle = ['delivery_method' => 'customer_vehicle'];
         $missing = $this->report('缺时客户', '缺时客户', '1', '条', $vehicle + ['submitted_time' => 2]);
+        $missingLast = $this->report('缺时晚提交', '缺时晚提交', '1', '条', ['submitted_time' => 3]);
         $laterSubmission = $this->report('同时间晚提交', '同时间晚提交', '1', '条', $vehicle + [
             'earliest_delivery_time' => '05:00', 'submitted_time' => 5,
         ]);
@@ -420,7 +421,7 @@ final class CustomerReportOverviewTest extends TestCase
         $query = ['delivery_date' => '2026-10-10', 'expected_tenant_id' => self::TENANT_ID];
         $snapshot = CustomerReportOverviewLogic::overview($query);
         self::assertSame(
-            [$midnight, $sameTimeFirst, $sameTimeNext, $laterSubmission, $missing, $pickup],
+            [$midnight, $sameTimeFirst, $sameTimeNext, $laterSubmission, $withoutVehicle, $missing, $missingLast],
             array_column($snapshot['reports'], 'id')
         );
         self::assertSame(0, $snapshot['reports'][0]['delivery_arrangement']['source_vehicle_id']);
@@ -430,8 +431,12 @@ final class CustomerReportOverviewTest extends TestCase
         ]);
         self::assertNotFalse($word, CustomerReportOverviewLogic::getError());
         $lines = $this->wordLines($this->wordPart($word, 'document'));
-        self::assertContains('送货：客户车辆　车牌：待补　最早：00:00', $lines);
-        self::assertContains('送货：客户车辆　车牌：待补　最早：待补', $lines);
+        self::assertContains('排序时间：00:00', $lines);
+        self::assertContains('排序时间：05:30', $lines);
+        self::assertSame([
+            '客户：1. 零点客户', '客户：2. 同时间先提交', '客户：3. 同时间同提交', '客户：4. 同时间晚提交',
+            '客户：5. 无车客户', '客户：6. 缺时客户', '客户：7. 缺时晚提交',
+        ], array_values(preg_grep('/^客户：/u', $lines)));
 
         Db::name('customer_report')->where('id', $missing)->update(['earliest_delivery_time' => '04:30']);
         self::assertFalse(CustomerReportOverviewLogic::exportWord($query + [
@@ -439,7 +444,7 @@ final class CustomerReportOverviewTest extends TestCase
         ]));
         self::assertStringContainsString('刷新', CustomerReportOverviewLogic::getError());
         self::assertSame(
-            [$midnight, $missing, $sameTimeFirst, $sameTimeNext, $laterSubmission, $pickup],
+            [$midnight, $missing, $sameTimeFirst, $sameTimeNext, $laterSubmission, $withoutVehicle, $missingLast],
             array_column(CustomerReportOverviewLogic::overview($query)['reports'], 'id')
         );
     }
@@ -503,16 +508,18 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertNotFalse($customers, CustomerReportOverviewLogic::getError());
         $customerDocument = $this->wordPart($customers, 'document');
         $customerText = $this->paperText($customerDocument);
-        foreach (['整单备注：交给后厨', '补报', '送货：第三方配送', '整单备注：补报单独装',
-            '送货：客户车辆　车牌：辽A12345　最早：05:10', '交接地点：东门二号位', '司机电话：19900000000',
-            '车牌：待补', '交接地点：待补', '待称重', '5 条 去鳞→去内脏', '3 条 打包（留头）',
-            '客户：3. 海味饭店', '客户：1. 渔家坊 / 老街分店', '商品：③ 鲈鱼', '商品：④ 鲈鱼',
-            '商品：① 鲍鱼 7头', '商品：② 鲍鱼 8头', '报货数量：8 条', '报货数量：4.5 斤'] as $expected) {
+        foreach (['整单备注：交给后厨', '补报', '整单备注：补报单独装',
+            '车牌：辽A12345　排序时间：05:10', '排序时间：06:00', '待称重',
+            '客户：3. 海味饭店', '客户：1. 渔家坊 / 老街分店', '商品：① 鲈鱼', '商品：② 鲈鱼',
+            '商品：③ 鲍鱼 7头', '商品：④ 鲍鱼 8头', '报货数量：8 条', '报货数量：4.5 斤'] as $expected) {
             self::assertStringContainsString($expected, $customerText);
         }
         self::assertSame(1, substr_count($customerText, '交给后厨'));
         self::assertSame(1, substr_count($customerText, '补报单独装'));
         self::assertStringContainsString("2 箱\u{FFFD}装", $customerText);
+        foreach (['第三方配送', '交接地点', '司机电话', '车牌：待补'] as $removedLabel) {
+            self::assertStringNotContainsString($removedLabel, $customerText);
+        }
 
         $goods = CustomerReportOverviewLogic::exportWord($command + ['document_type' => 'goods']);
         self::assertNotFalse($goods, CustomerReportOverviewLogic::getError());
@@ -525,7 +532,7 @@ final class CustomerReportOverviewTest extends TestCase
         foreach (['商品：① 鲈鱼', '总报货量：13 条', '客户：3. 海味饭店', '客户合计：5 条',
             '客户：1. 渔家坊 / 老街分店', '本单分货量：8 条', '补报', '本单分货量：2 条',
             '商品：② 鲈鱼', '总报货量：4.5 斤', '本单分货量：4.5 斤', '鲍鱼 7头', '总报货量：6 斤', '鲍鱼 8头', '总报货量：9 斤',
-            '5 条 去鳞→去内脏', '3 条 打包（留头）', '待称重'] as $expected) {
+            '待称重'] as $expected) {
             self::assertStringContainsString($expected, $goodsText);
         }
         self::assertStringNotContainsString('15 条', $goodsText);
@@ -535,7 +542,7 @@ final class CustomerReportOverviewTest extends TestCase
         foreach ([$customerDocument, $goodsDocument] as $document) {
             $lines = $this->wordLines($document);
             $text = $this->paperText($document);
-            self::assertStringContainsString('备注：5 条 去鳞→去内脏，3 条 打包（留头），鱼背留皮；鱼腹留鳞，1.5–1.7 斤', $text);
+            self::assertStringContainsString('备注：1.5–1.7 斤', $text);
             self::assertStringNotContainsString('加工要求：', $text);
             self::assertStringNotContainsString('单体重量：', $text);
             self::assertContains('品质：活鲜；当天', $lines);
@@ -579,7 +586,7 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertNotEmpty(preg_grep('/^客户：1\..*南门分店（续）报货次序：第 1 单/u', $restart), implode("\n", $restart));
         self::assertStringContainsString($receiver, $path->document->textContent);
         self::assertStringContainsString('末尾10', $path->document->textContent);
-        self::assertStringContainsString('送货：第三方配送', $path->document->textContent);
+        self::assertStringNotContainsString('送货：第三方配送', $path->document->textContent);
         self::assertSame(12, substr_count($path->document->textContent, '□'));
 
         $goods = CustomerReportOverviewLogic::exportWord($command + ['document_type' => 'goods']);

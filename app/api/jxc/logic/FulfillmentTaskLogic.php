@@ -157,17 +157,18 @@ final class FulfillmentTaskLogic extends BaseLogic
                     $deliveryCustomerId = (int)Db::name('customer_report_item')->where('tenant_id', self::tenantId())
                         ->where('report_id', $reportId)->whereNull('delete_time')->order('id')->value('delivery_customer_id');
                 }
+                $beforeArrangement = CustomerReportDeliveryArrangementService::fromRow($report);
                 $normalized = CustomerReportDeliveryArrangementService::forSubmit(
                     $params,
                     $deliveryCustomerId,
                     $deliveryDate,
-                    self::tenantId()
+                    self::tenantId(),
+                    $beforeArrangement
                 );
                 if ($normalized === false) {
                     self::setError(CustomerReportDeliveryArrangementService::getError());
                     return false;
                 }
-                $beforeArrangement = CustomerReportDeliveryArrangementService::fromRow($report);
                 $afterArrangement = $normalized['snapshot'];
                 if (self::sameDeliveryArrangement($beforeArrangement, $afterArrangement)) {
                     self::setError('送货安排没有实际变化');
@@ -277,9 +278,8 @@ final class FulfillmentTaskLogic extends BaseLogic
     private static function sameDeliveryArrangement(array $left, array $right): bool
     {
         $fields = [
-            'delivery_method', 'delivery_date', 'delivery_customer_id', 'source_vehicle_id',
-            'source_vehicle_version', 'earliest_delivery_time', 'plate_number', 'vehicle_location',
-            'driver_phone',
+            'delivery_date', 'delivery_customer_id', 'source_vehicle_id', 'source_vehicle_version',
+            'earliest_delivery_time', 'plate_number', 'sort_time_override',
         ];
         $canonical = static function (array $value) use ($fields): array {
             $result = [];

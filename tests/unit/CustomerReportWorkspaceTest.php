@@ -6,6 +6,8 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerReportLogic;
 use app\api\jxc\logic\FulfillmentChangeLogic;
 use app\api\jxc\logic\DeliveryVariantLogic;
+use app\api\jxc\logic\FinanceBusinessLogic;
+use app\api\jxc\logic\FinanceLedger;
 use app\api\jxc\logic\FinanceSalesOutput;
 use app\api\jxc\logic\TodoQueryLogic;
 use app\api\jxc\logic\WarehouseSkuBalanceService;
@@ -100,12 +102,36 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame(0, Db::name('fulfillment_task')->where('tenant_id', self::TENANT_ID)->count());
         $params = $this->payload($f);
         $params['intent'] = 'save_and_deliver';
+        $params['quantities']['groups'][0]['net_weight_input']['value'] = '20';
+        $params['sales']['lines'][0] = ['report_item_id' => $f['report']['items'][0]['id'],
+            'price_unit_id' => $f['unit'], 'price' => '15'];
         $saved = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($saved, CustomerReportLogic::getError());
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
         self::assertSame('posted', $saved['sales_document']['accounting_status']);
+        self::assertSame('300.00', $saved['sales_document']['amount']);
+        self::assertSame('20.0000', $saved['sales_document']['lines'][0]['settlement_quantity']);
         self::assertNotFalse(CustomerReportLogic::saveWorkspace($params), CustomerReportLogic::getError());
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        self::assertSame('300.00', $ledger->categoryBalance('receivable', $f['customer']));
+        $original = FinanceBusinessLogic::detail(['id' => $saved['sales_document']['finance_document_id']]);
+        self::assertNotFalse($original, FinanceBusinessLogic::getError());
+        $replacement = $original['payload'];
+        $replacement['lines'][0]['settlement_quantity'] = '19.5';
+        $replacement['lines'][0]['difference_reason'] = '客户次日复称';
+        $replacement['credit_reviewed'] = 1;
+        $replacement['credit_allocations'] = [
+            ['source' => $original['confirmed_result']['lines'][0]['receivable_sources'][0], 'amount' => '7.50'],
+        ];
+        $corrected = FinanceBusinessLogic::action('correct', ['id' => $original['id'], 'expected_tenant_id' => self::TENANT_ID,
+            'expected_version' => $original['version'], 'idempotency_key' => 'customer-reweighed',
+            'correction_reason' => '客户复称认可19.5斤', 'payload' => $replacement]);
+        self::assertNotFalse($corrected, FinanceBusinessLogic::getError());
+        self::assertSame('292.50', $corrected['confirmed_result']['amount']);
+        self::assertSame('292.50', $ledger->categoryBalance('receivable', $f['customer']));
+        self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
     public function test_pending_stock_report_printable_without_reservation_and_reconciled_once_in_report_order(): void
@@ -206,20 +232,8 @@ final class CustomerReportWorkspaceTest extends TestCase
         $delivery = $this->payload($fixture, 'workspace-deliver-with-undelivered');
         unset($delivery['quantities']);
         $delivery['intent'] = 'save_and_deliver';
-        if ($previouslyWeighed) {
-            unset($delivery['sales']);
-        }
         $saved = CustomerReportLogic::saveWorkspace($delivery);
         self::assertNotFalse($saved, CustomerReportLogic::getError());
-        if ($previouslyWeighed) {
-            self::assertSame('delivered_pending_settlement', $saved['status']);
-            self::assertNull($saved['sales_document']);
-            $fixture['report'] = $saved;
-            $pricing = $this->payload($fixture, 'workspace-price-after-undelivered');
-            unset($pricing['quantities']);
-            $saved = CustomerReportLogic::saveWorkspace($pricing);
-            self::assertNotFalse($saved, CustomerReportLogic::getError());
-        }
         $replayed = CustomerReportLogic::saveWorkspace($delivery);
         self::assertNotFalse($replayed, CustomerReportLogic::getError());
         self::assertTrue($replayed['save_result']['replayed']);
@@ -243,7 +257,7 @@ final class CustomerReportWorkspaceTest extends TestCase
 
     public static function undeliveredMeasurementStates(): array
     {
-        return ['cancelled unweighed with price' => [false], 'cancelled after weighing and price later' => [true]];
+        return ['cancelled unweighed' => [false], 'cancelled after weighing' => [true]];
     }
 
     public function test_inline_manual_pricing_round_trips_reference_and_effective_values_without_changing_stock_facts(): void
@@ -267,7 +281,7 @@ final class CustomerReportWorkspaceTest extends TestCase
         $line = $delivered['sales_document']['lines'][0];
         self::assertSame('manual', $line['quantity_mode']);
         self::assertSame($f['unit'], $line['reference_price_unit_id']);
-        self::assertSame('20.00', $line['reference_price']);
+        self::assertSame('22.00', $line['reference_price']);
         self::assertSame('10.0000', $line['settlement_quantity']);
         self::assertSame('22.00', $line['price']);
         self::assertSame('220.00', $line['amount']);
@@ -276,60 +290,42 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame($line, $fresh['sales_document']['lines'][0]);
     }
 
-    public function test_saved_draft_leaves_stock_and_reservations_unchanged_and_both_quantities_round_trip(): void
+    public function test_delivery_accepts_an_explicit_settlement_weight_and_one_price(): void
     {
-        $fixture = $this->fixture();
-        $params = $this->payload($fixture);
-        $params['intent'] = 'save_draft';
-        $params['quantities']['groups'][0]['net_weight_input']['value'] = '8';
-        $params['sales']['lines'][0]['settlement_quantity'] = '9';
-        $params['sales']['lines'][0]['price'] = '32';
-        $draft = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($draft, CustomerReportLogic::getError());
-        self::assertSame('draft', $draft['workspace']['state']);
-        self::assertSame('8', $draft['workspace']['input']['quantities']['groups'][0]['net_weight_input']['value']);
-        self::assertSame($fixture['report']['reserved_base_qty'], $draft['reserved_base_qty']);
-        self::assertNull($draft['sales_document']);
-        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
-        $saved = CustomerReportLogic::saveWorkspace(['id' => $draft['id'], 'version' => $draft['version'],
-            'workspace_version' => $draft['workspace']['version'], 'idempotency_key' => 'ship-draft', 'intent' => 'save_and_deliver']);
-        self::assertNotFalse($saved, CustomerReportLogic::getError());
-        self::assertSame('posted', $saved['sales_document']['accounting_status'], $saved['sales_document']['blocked_reason']);
-        $line = $saved['sales_document']['lines'][0];
-        self::assertSame('9.0000', $line['settlement_quantity']);
-        self::assertSame('8.0000', $line['packed_quantity']);
-        self::assertSame('1.0000', $line['quantity_difference']);
-        self::assertSame('32.00', $line['quantity_difference_amount']);
-        self::assertSame('288.00', $line['amount']);
-        self::assertSame('92.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
-    }
-
-    public function test_delivered_blank_settlement_and_completed_draft_remain_unposted_until_confirmed(): void
-    {
-        $fixture = $this->fixture();
+        $fixture = $this->fixture('斤', true);
+        $second = $fixture['report']['items'][1];
         $params = $this->payload($fixture);
         $params['intent'] = 'save_and_deliver';
-        $params['sales']['lines'][0]['settlement_quantity'] = '';
-        $delivered = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($delivered, CustomerReportLogic::getError());
-        self::assertNull($delivered['sales_document']);
-        self::assertSame('', $delivered['workspace']['input']['sales']['lines'][0]['settlement_quantity']);
-        self::assertContains('sales.lines.0.settlement_quantity', array_column($delivered['workspace']['missing_fields'], 'path'));
-        $fixture['report'] = $delivered;
-        $params = $this->payload($fixture, 'draft-amount');
-        unset($params['quantities']);
+        $params['quantities']['groups'][0]['net_weight_input']['value'] = '20';
+        $params['quantities']['groups'][] = ['id' => $second['processing_groups'][0]['id'],
+            'net_weight_input' => ['value' => '3', 'unit' => '斤'], 'quantity_facts' => []];
+        $params['sales']['lines'][0]['settlement_quantity'] = '19.5';
+        $params['sales']['lines'][0]['price'] = '15';
+        $params['sales']['lines'][] = ['report_item_id' => $second['id'], 'price_unit_id' => $fixture['unit'], 'price' => '7'];
+        $saved = CustomerReportLogic::saveWorkspace($params);
+        self::assertNotFalse($saved, CustomerReportLogic::getError());
+        self::assertSame('posted', $saved['sales_document']['accounting_status'], $saved['sales_document']['blocked_reason']);
+        [$adjusted, $default] = $saved['sales_document']['lines'];
+        self::assertSame('19.5000', $adjusted['settlement_quantity']);
+        self::assertSame('20.0000', $adjusted['packed_quantity']);
+        self::assertSame('-0.5000', $adjusted['quantity_difference']);
+        self::assertSame('-7.50', $adjusted['quantity_difference_amount']);
+        self::assertSame('292.50', $adjusted['amount']);
+        self::assertSame('3.0000', $default['settlement_quantity']);
+        self::assertSame('21.00', $default['amount']);
+        self::assertSame('313.50', $saved['sales_document']['amount']);
+        self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+        self::assertSame('97.0000', WarehouseSkuBalanceService::onHand((int)$second['warehouse_id'], (int)$second['sku_id']));
+    }
+
+    public function test_report_details_reject_the_removed_draft_intent(): void
+    {
+        $fixture = $this->fixture();
+        $params = $this->payload($fixture);
         $params['intent'] = 'save_draft';
-        $draft = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($draft, CustomerReportLogic::getError());
-        self::assertSame('draft', $draft['workspace']['state']);
-        self::assertNull($draft['sales_document']);
-        $fixture['report'] = $draft;
-        $params = $this->payload($fixture, 'confirm-amount');
-        unset($params['quantities']);
-        $confirmed = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($confirmed, CustomerReportLogic::getError());
-        self::assertSame('posted', $confirmed['sales_document']['accounting_status']);
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+        self::assertSame('保存意图无效', CustomerReportLogic::getError());
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 
     public function test_manual_mode_even_with_equal_quantity_requires_weight_adjustment_permission(): void
@@ -366,7 +362,7 @@ final class CustomerReportWorkspaceTest extends TestCase
         $saved = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($saved, CustomerReportLogic::getError());
         self::assertSame('manual', $saved['sales_document']['lines'][0]['quantity_mode']);
-        self::assertSame($count, $saved['sales_document']['lines'][0]['reference_price_unit_id']);
+        self::assertSame($f['unit'], $saved['sales_document']['lines'][0]['reference_price_unit_id']);
         self::assertSame('200.00', $saved['sales_document']['amount']);
     }
 
@@ -389,39 +385,34 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('sales.lines.0.reference_price', CustomerReportLogic::getReturnData()['field_errors'][0]['field']);
     }
 
-    public function test_combined_delivery_without_price_then_price_save_does_not_ship_twice(): void
+    public function test_delivery_requires_price_before_saving_weight_or_shipping(): void
     {
         $f = $this->fixture(); $params = $this->payload($f);
-        $params['intent'] = 'save_and_deliver'; $params['sales']['lines'][0]['price'] = ''; $params['sales']['lines'][0]['reference_price'] = '';
-        $saved = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($saved, CustomerReportLogic::getError());
-        self::assertNull($saved['sales_document']);
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
-        $pricing = ['id' => $saved['id'], 'version' => $saved['version'], 'workspace_version' => $saved['workspace']['version'],
-            'idempotency_key' => 'finish-price', 'intent' => 'save', 'sales' => $params['sales']];
-        $pricing['sales']['lines'][0]['price'] = '20'; $pricing['sales']['lines'][0]['reference_price'] = '20';
-        $priced = CustomerReportLogic::saveWorkspace($pricing);
+        $params['intent'] = 'save_and_deliver';
+        $params['sales']['lines'][0]['price'] = '';
+        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+        self::assertSame('sales.lines.0.price', CustomerReportLogic::getReturnData()['field_errors'][0]['field']);
+        $current = CustomerReportLogic::detail(['id' => $f['report']['id']]);
+        self::assertNull($current['sales_document']);
+        self::assertSame($f['report']['version'], $current['version']);
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        $params['sales']['lines'][0]['price'] = '20';
+        $priced = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($priced, CustomerReportLogic::getError());
         self::assertSame('posted', $priced['sales_document']['accounting_status']);
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_agreed_count_price_with_weight_only_inventory_does_not_invent_a_packed_count(): void
+    public function test_delivery_rejects_a_price_per_piece_even_when_demand_is_in_pieces(): void
     {
         $fixture = $this->weightDemandFixture();
         $params = $this->payload($fixture);
         $params['intent'] = 'save_and_deliver';
         $params['sales']['lines'][0]['price_unit_id'] = $fixture['report']['items'][0]['unit_id'];
         $params['sales']['lines'][0]['settlement_quantity'] = '12';
-        $saved = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($saved, CustomerReportLogic::getError());
-        $document = $saved['sales_document'];
-        self::assertSame('posted', $document['accounting_status'], $document['blocked_reason']);
-        self::assertSame('240.00', $document['amount']);
-        self::assertSame('10.0000', $document['lines'][0]['actual_packing_quantity']);
-        self::assertNull($document['lines'][0]['packed_quantity']);
-        self::assertNull($document['lines'][0]['quantity_difference_amount']);
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+        self::assertSame('sales.lines.0.price_unit_id', CustomerReportLogic::getReturnData()['field_errors'][0]['field']);
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 
     public function test_plain_save_restores_pricing_without_issuing_before_delivery(): void
@@ -479,11 +470,11 @@ final class CustomerReportWorkspaceTest extends TestCase
     {
         $fixture = $this->fixture();
         $delivery = $this->payload($fixture);
-        $delivery['intent'] = 'save_and_deliver';
-        $delivery['sales']['lines'][0]['price'] = '';
-        $delivery['sales']['lines'][0]['reference_price'] = '';
-        $delivered = CustomerReportLogic::saveWorkspace($delivery);
-        self::assertNotFalse($delivered, CustomerReportLogic::getError());
+        unset($delivery['sales']);
+        $measured = CustomerReportLogic::saveWorkspace($delivery);
+        self::assertNotFalse($measured, CustomerReportLogic::getError());
+        $this->deliverAll($measured, 'historical-delivery-before-ticket-approval');
+        $delivered = CustomerReportLogic::detail(['id' => $measured['id']]);
         self::assertNull($delivered['sales_document']);
 
         $fixture['report'] = $delivered;
@@ -546,14 +537,30 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
+    public function test_posting_rejection_rolls_back_the_entire_delivery(): void
+    {
+        $fixture = $this->fixture();
+        Db::name('finance_preparation')->where('tenant_id', self::TENANT_ID)
+            ->update(['activation_date' => date('Y-m-d', strtotime('+1 day'))]);
+        $params = $this->payload($fixture);
+        $params['intent'] = 'save_and_deliver';
+        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+        self::assertSame('rejected', CustomerReportLogic::getReturnData()['command_outcome']);
+        $fresh = CustomerReportLogic::detail(['id' => $fixture['report']['id']]);
+        self::assertSame($fixture['report']['version'], $fresh['version']);
+        self::assertNull($fresh['sales_document']);
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+        self::assertSame('0.00', (new FinanceLedger(self::TENANT_ID))->categoryBalance('receivable', $fixture['customer']));
+    }
+
     private function deliverAll(array $report, string $key): void
     {
         $item = $report['items'][0];
         $group = $item['processing_groups'][0];
-        Db::transaction(static fn() => DeliveryVariantLogic::confirmWithinTransaction([
-            'report_id' => (int)$report['id'], 'event_type' => 'customer_handoff', 'idempotency_key' => $key,
+        Db::transaction(static fn() => DeliveryVariantLogic::confirmReportWithinTransaction([
+            'report_id' => (int)$report['id'], 'idempotency_key' => $key,
             'items' => [['report_item_id' => (int)$item['id'], 'delivery_group_ids' => [(int)$group['id']], 'facts_version' => (int)$group['version'], 'remaining_action' => 'none']],
-        ], 'self_delivery', 'customer_handoff'));
+        ]));
     }
 
     private function reportFinanceTodos(int $reportId): array
@@ -639,28 +646,23 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('10.0000', $fresh['workspace']['input']['sales']['lines'][0]['settlement_quantity']);
     }
 
-    public function test_counted_base_units_ship_once_and_allow_a_different_settlement_count(): void
+    public function test_counted_inventory_uses_the_real_count_and_uses_jin_for_the_bill(): void
     {
         $fixture = $this->fixture('瓶');
+        $jin = $this->createCustomerReportUnit('斤');
         $params = $this->payload($fixture);
-        unset($params['quantities']['groups'][0]['net_weight_input']);
         $params['quantities']['groups'][0]['quantity_facts'] = [['unit_id' => $fixture['unit'], 'quantity' => '10']];
-        $saved = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($saved, CustomerReportLogic::getError());
-        self::assertSame('complete', $saved['workspace']['state']);
-        self::assertSame('10.0000', $saved['items'][0]['processing_groups'][0]['inventory_base_quantity']);
-        self::assertNull($saved['items'][0]['processing_groups'][0]['actual_delivery_weight']);
-        self::assertNull($saved['sales_document']);
-        $fixture['report'] = $saved;
-        $params = $this->payload($fixture, 'workspace-count-difference');
-        unset($params['quantities']);
         $params['intent'] = 'save_and_deliver';
-        $params['sales']['lines'][0]['settlement_quantity'] = '13';
+        $params['quantities']['groups'][0]['net_weight_input']['value'] = '20';
+        $params['sales']['lines'][0]['price_unit_id'] = $jin;
+        $params['sales']['lines'][0]['settlement_quantity'] = '19.5';
+        $params['sales']['lines'][0]['price'] = '15';
         $delivered = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($delivered, CustomerReportLogic::getError());
         self::assertSame('posted', $delivered['sales_document']['accounting_status'], $delivered['sales_document']['blocked_reason']);
-        self::assertSame('3.0000', $delivered['sales_document']['lines'][0]['quantity_difference']);
-        self::assertSame('60.00', $delivered['sales_document']['lines'][0]['quantity_difference_amount']);
+        self::assertSame('-0.5000', $delivered['sales_document']['lines'][0]['quantity_difference']);
+        self::assertSame('-7.50', $delivered['sales_document']['lines'][0]['quantity_difference_amount']);
+        self::assertSame('292.50', $delivered['sales_document']['amount']);
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 
@@ -751,11 +753,10 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame((int)$incomplete['id'], $pricingTodos[0]['target']['params']['id']);
     }
 
-    public function test_draft_todos_group_by_order_and_missing_action_and_locate_the_first_affected_item(): void
+    public function test_workspace_todos_group_by_order_and_missing_action_and_locate_the_first_affected_item(): void
     {
         $fixture = $this->fixture('斤', true);
         $params = $this->payload($fixture);
-        $params['intent'] = 'save_draft';
         $params['quantities']['groups'][0]['net_weight_input']['value'] = '';
         $params['sales']['lines'][0]['settlement_quantity'] = '';
         $params['sales']['lines'][0]['price'] = '';
@@ -784,13 +785,12 @@ final class CustomerReportWorkspaceTest extends TestCase
         $params['intent'] = 'save_and_deliver';
         $params['quantities']['groups'][0]['quantity_facts'][] = ['unit_id' => $pieces, 'quantity' => '15'];
         $params['sales']['lines'][0]['reference_price_unit_id'] = $pieces;
-        $params['sales']['lines'][0]['price_unit_id'] = $pieces;
-        $params['sales']['lines'][0]['settlement_quantity'] = '20';
+        $params['sales']['lines'][0]['settlement_quantity'] = '9.5';
         $saved = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($saved, CustomerReportLogic::getError());
         self::assertSame('posted', $saved['sales_document']['accounting_status'], $saved['sales_document']['blocked_reason']);
-        self::assertSame('15.0000', $saved['sales_document']['lines'][0]['actual_packing_quantity']);
-        self::assertSame('20.0000', $saved['sales_document']['lines'][0]['settlement_quantity']);
+        self::assertSame('10.0000', $saved['sales_document']['lines'][0]['actual_packing_quantity']);
+        self::assertSame('9.5000', $saved['sales_document']['lines'][0]['settlement_quantity']);
         self::assertSame('10.0000', $saved['sales_document']['lines'][0]['inventory_base_quantity']);
     }
 }

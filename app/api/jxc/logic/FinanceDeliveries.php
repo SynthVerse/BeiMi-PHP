@@ -33,7 +33,7 @@ final class FinanceDeliveries
             ->leftJoin('customer_report_item i', 'i.id=d.report_item_id AND i.tenant_id=d.tenant_id')
             ->where('d.tenant_id', $tenant)->where('o.customer_id', $customer)->where('o.source_type', 'customer_report')
             ->where('e.delivered_time', '<', strtotime($to . ' +1 day'))
-            ->field('d.*,d.id AS delivery_item_id,e.delivered_time,o.id AS order_id,o.order_sn,o.customer_name,g.id AS line_id,g.goods_id,g.sku_id,g.name,g.sku_name,i.delivery_customer_id,i.delivery_customer_name,i.pricing_unit_id AS report_price_unit_id')
+            ->field('d.*,d.id AS delivery_item_id,e.delivered_time,e.event_type,o.id AS order_id,o.order_sn,o.customer_name,g.id AS line_id,g.goods_id,g.sku_id,g.name,g.sku_name,i.delivery_customer_id,i.delivery_customer_name,i.pricing_unit_id AS report_price_unit_id')
             ->order('e.delivered_time,d.id')->limit(5001)->select()->toArray();
         if (count($rows) > 5000) { throw new \DomainException('客户交付来源超过单次核对容量，请先归档已结历史后再处理'); }
         if (!$rows) { return []; }
@@ -64,14 +64,17 @@ final class FinanceDeliveries
                 $facts = FinanceValue::decode($row['quantity_facts'] ?: '[]');
                 $packedBase = (string)($row['inventory_base_quantity'] ?? '0');
                 $hasPackedBase = (int)$row['inventory_base_unit_id'] > 0 && bccomp($packedBase, '0', 4) > 0;
-                $units = self::pricingUnits((int)$row['goods_id'], $facts, $actual, $hasPackedBase);
+                $reportHandoff = $row['event_type'] === CustomerReportDeliveryArrangementService::REPORT_HANDOFF;
+                $units = self::pricingUnits((int)$row['goods_id'], $facts, $actual, $hasPackedBase, $reportHandoff);
                 $preference = FinanceSalesPricingPreference::latest($customer, (int)$row['goods_id'], (int)$row['sku_id']);
                 $defaultUnit = (int)($row['report_price_unit_id'] ?: ($preference['price_unit_id'] ?? 0));
                 if (!$defaultUnit) {
                     $goods = Db::name('goods')->where('tenant_id', $tenant)->where('id', $row['goods_id'])->find();
                     $defaultUnit = (int)($goods['default_pricing_unit_id'] ?: $row['inventory_base_unit_id']);
                 }
-                if (!in_array($defaultUnit, array_column($units, 'id'), true)) { $defaultUnit = 0; }
+                if (!in_array($defaultUnit, array_column($units, 'id'), true)) {
+                    $defaultUnit = $reportHandoff ? ($units[0]['id'] ?? 0) : 0;
+                }
                 $source = ['delivery_item_id' => (int)$row['delivery_item_id'], 'report_item_id' => (int)$row['report_item_id'], 'report_id' => (int)$row['report_id'], 'order_id' => (int)$row['order_id'], 'order_sn' => $row['order_sn'], 'line_id' => (int)$row['line_id'], 'date' => $date,
                     'fact_version' => 2, 'goods_id' => (int)$row['goods_id'], 'sku_id' => (int)$row['sku_id'], 'goods_name' => $row['name'], 'sku_name' => $row['sku_name'],
                     'delivery_customer_id' => (int)($row['delivery_customer_id'] ?: $customer), 'delivery_customer_name' => $row['delivery_customer_name'] ?: $row['customer_name'],
@@ -80,6 +83,7 @@ final class FinanceDeliveries
                     'coverage_document_id' => $owner, 'legacy_covered' => $legacyCovered, 'quantity_facts' => $facts,
                     'inventory_base_quantity' => $row['inventory_base_quantity'], 'inventory_base_unit_id' => (int)$row['inventory_base_unit_id'], 'inventory_base_unit_name' => $row['inventory_base_unit_name'],
                     'delivery_group_key' => $row['delivery_group_key'], 'pricing_units' => $units,
+                    'report_handoff' => $reportHandoff,
                     'default_price_unit_id' => $defaultUnit, 'pricing_preference' => $preference];
                 $source['source_version'] = hash('sha256', FinanceValue::json([$source['delivery_item_id'], $facts, $actual, $source['inventory_base_quantity'], $source['inventory_base_unit_id'], $units]));
                 $result[] = $source;
@@ -101,20 +105,26 @@ final class FinanceDeliveries
         return $result;
     }
 
-    private static function pricingUnits(int $goods, array $facts, ?string $weight, bool $hasPackedBase): array
+    private static function pricingUnits(int $goods, array $facts, ?string $weight, bool $hasPackedBase, bool $reportHandoff): array
     {
         $units = [];
-        foreach (Db::name('goods_units_binding')->where('tenant_id', FinanceAccess::tenant())->where('goods_id', $goods)->where('status', 1)->order('sort,id')->select()->toArray() as $binding) {
-            $unit = TradeQuantityService::unit((int)$binding['unit_id']);
+        $unitIds = array_map('intval', Db::name('goods_units_binding')->where('tenant_id', FinanceAccess::tenant())
+            ->where('goods_id', $goods)->where('status', 1)->order('sort,id')->column('unit_id'));
+        if ($reportHandoff && ($jin = TradeQuantityService::jinUnit()) && !in_array($jin['unit_id'], $unitIds, true)) {
+            $unitIds[] = $jin['unit_id'];
+        }
+        foreach ($unitIds as $unitId) {
+            $unit = TradeQuantityService::unit($unitId);
             if (!$unit) { continue; }
+            if ($reportHandoff && ($unit['measure_type'] !== 'weight' || $unit['jin_factor'] !== '1')) { continue; }
             $quantity = null; $unavailableReason = '';
-            foreach ($facts as $fact) { if ((int)$fact['unit_id'] === (int)$binding['unit_id']) { $quantity = (string)$fact['quantity']; break; } }
+            foreach ($facts as $fact) { if ((int)$fact['unit_id'] === $unitId) { $quantity = (string)$fact['quantity']; break; } }
             if ($unit['measure_type'] === 'weight' && $weight !== null) {
-                try { $quantity = TradeQuantityService::weightFromJin($weight, (int)$binding['unit_id']); }
+                try { $quantity = TradeQuantityService::weightFromJin($weight, $unitId); }
                 catch (\DomainException $error) { $quantity = null; $unavailableReason = $error->getMessage(); }
             }
             if ($quantity === null && $unavailableReason === '') { $unavailableReason = '缺少该单位的本次真实交付依据'; }
-            $units[] = ['id' => (int)$binding['unit_id'], 'name' => $unit['unit_name'], 'kind' => $unit['measure_type'], 'precision' => (int)$unit['quantity_precision'],
+            $units[] = ['id' => $unitId, 'name' => $unit['unit_name'], 'kind' => $unit['measure_type'], 'precision' => (int)$unit['quantity_precision'],
                 'jin_factor' => $unit['jin_factor'], 'quantity' => $quantity, 'available' => $quantity !== null,
                 'manual_pricing_available' => $hasPackedBase, 'unavailable_reason' => $unavailableReason];
         }

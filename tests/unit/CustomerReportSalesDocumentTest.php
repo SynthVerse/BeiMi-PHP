@@ -108,15 +108,11 @@ final class CustomerReportSalesDocumentTest extends TestCase
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_operator_can_deliver_saved_facts_without_pricing(): void
+    public function test_operator_cannot_deliver_saved_facts_without_pricing(): void
     {
         $f = $this->fixture();
         $params = $this->command($f); unset($params['sales']);
-        $saved = CustomerReportLogic::saveWorkspace($params);
-        self::assertNotFalse($saved, CustomerReportLogic::getError());
-        self::assertSame('delivered_pending_settlement', $saved['status']);
-        self::assertNull($saved['sales_document']);
-        self::assertSame(['sales.lines.0.settlement_quantity', 'sales.lines.0.price'], array_column($saved['workspace']['missing_fields'], 'path'));
-        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+        self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 }

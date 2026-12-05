@@ -105,7 +105,9 @@ final class CustomerReportWordDocument
             }
             $delivery = self::delivery($report['delivery_arrangement']);
             $remark = trim($report['remark']);
-            $rows[] = self::row(...$delivery);
+            if ($delivery) {
+                $rows[] = self::row($delivery, []);
+            }
             if ($remark !== '') {
                 $rows[] = self::row([], self::field('整单备注', $remark));
             }
@@ -163,7 +165,7 @@ final class CustomerReportWordDocument
                 $order = $multiple ? self::field('报货次序', $report['order'], check: true) : [];
                 $quantity = self::field('本单分货量', self::amount($report['quantity'], $unit), 24,
                     check: !$multiple, indent: self::CHECK_INDENT);
-                $details = self::detailFields([['最早送货时间', $report['time']], ...$report['details']], self::CHECK_INDENT);
+                $details = self::detailFields([['排序时间', $report['time']], ...$report['details']], self::CHECK_INDENT);
                 foreach ($report['items'] as $item) {
                     if (count($report['items']) > 1 && $item['details']) {
                         $details = [...$details, ...self::field('明细数量', self::amount($item['quantity'], $unit), indent: self::CHECK_INDENT)];
@@ -255,31 +257,22 @@ final class CustomerReportWordDocument
 
     private static function delivery(array $arrangement): array
     {
-        $methods = ['customer_vehicle' => '客户车辆', 'third_party' => '第三方配送', 'self_delivery' => '自配送', 'counter_pickup' => '客户自提'];
-        $method = $arrangement['delivery_method'];
-        $name = $methods[$method] ?? '方式待完善';
-        if ($method === 'counter_pickup') {
-            return [self::field('送货', $name), []];
-        }
-
-        $fields = [
-            ['送货', $name],
+        $fields = array_filter([
             ['车牌', self::deliveryValue($arrangement, 'plate_number')],
-            ['最早', self::deliveryValue($arrangement, 'earliest_delivery_time')],
-        ];
+            ['排序时间', self::deliveryValue($arrangement, 'earliest_delivery_time')],
+        ], static fn(array $field): bool => $field[1] !== '');
+        if (!$fields) {
+            return [];
+        }
         $summary = implode('　', array_map(
             static fn(array $field): string => $field[0] . '：' . $field[1],
-            array_filter($fields, static fn(array $field): bool => $field[1] !== '')
+            $fields
         ));
         // 普通车牌横向微调即可放在同一行。超长录入值按字段分行，保留完整车牌和可读字号。
         $scale = min(100, intdiv(self::lineWidth(22, self::COLUMN_WIDTH) * 100, self::textWidth($summary)));
-        $opening = $scale >= 85
+        return $scale >= 85
             ? [self::paperLine(self::run($summary, 22, format: $scale < 100 ? '<w:w w:val="' . $scale . '"/>' : ''))]
             : self::detailFields($fields);
-        return [$opening, self::detailFields([
-            ['交接地点', self::deliveryValue($arrangement, 'vehicle_location')],
-            ['司机电话', self::deliveryValue($arrangement, 'driver_phone')],
-        ])];
     }
 
     private static function deliveryValue(array $arrangement, string $field): string
@@ -287,10 +280,6 @@ final class CustomerReportWordDocument
         $value = trim((string)$arrangement[$field]);
         if ($field === 'plate_number') {
             $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
-        }
-        if ($value === '' && $arrangement['delivery_method'] === 'customer_vehicle'
-            && in_array($field, $arrangement['missing_fields'], true)) {
-            return '待补';
         }
         return $value;
     }
