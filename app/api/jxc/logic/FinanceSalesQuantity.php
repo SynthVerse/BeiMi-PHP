@@ -26,15 +26,20 @@ final class FinanceSalesQuantity
         $units = array_column($source['pricing_units'], null, 'id');
         if (!isset($units[$unitId])) { throw new \DomainException('计价单位不属于该商品当前有效绑定'); }
         $unit = $units[$unitId];
-        if ($unit['quantity'] === null) { throw new \DomainException(($unit['unavailable_reason'] ?? '该计价单位缺少本次真实交付依据') . '，金额保持待确认'); }
-        $quantity = self::quantity($input['settlement_quantity'] ?? null, (int)$unit['precision']);
-        if ($unit['kind'] !== 'weight' && bccomp($quantity, $unit['quantity'], 4) !== 0) {
-            throw new \DomainException('计数结算须覆盖完整交付子组；部分确认请选择已核实的独立子组');
+        $manual = ($input['quantity_mode'] ?? '') === 'manual';
+        if ($unit['quantity'] === null && (!$manual || empty($unit['manual_pricing_available']))) {
+            throw new \DomainException(($unit['unavailable_reason'] ?? '该计价单位缺少本次真实交付依据') . '，金额保持待确认');
         }
+        $quantity = self::quantity($input['settlement_quantity'] ?? null, (int)$unit['precision']);
+        $packed = $unit['quantity'] === null ? null : bcadd($unit['quantity'], '0', 4);
         $weight = $unit['kind'] === 'weight' ? bcmul($quantity, $unit['jin_factor'], 4) : null;
-        $difference = $weight !== null ? bcsub($weight, $source['actual_weight'], 4) : '0.0000';
+        $difference = $packed === null ? null : bcsub($quantity, $packed, 4);
+        $weightDifference = $weight !== null && $source['actual_weight'] !== null && $packed !== null
+            ? bcsub($weight, $source['actual_weight'], 4) : null;
         return ['price_unit_id' => $unitId, 'price_unit_name' => $unit['name'], 'pricing_unit_name' => $unit['name'],
             'settlement_quantity' => $quantity, 'pricing_quantity' => $quantity, 'settlement_weight' => $weight,
-            'covered_weight' => $source['actual_weight'], 'weight_difference' => $difference];
+            'packed_quantity' => $packed, 'quantity_difference' => $difference,
+            'quantity_mode' => $manual || ($difference !== null && bccomp($difference, '0', 4) !== 0) ? 'manual' : 'actual',
+            'covered_weight' => $source['actual_weight'], 'weight_difference' => $weightDifference];
     }
 }

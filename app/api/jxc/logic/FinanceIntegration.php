@@ -21,11 +21,14 @@ final class FinanceIntegration
 
     public static function openingPending(int $tenant, string $category, ?string $through = null): bool
     {
+        if (!FinanceOpeningCategory::supported($category)) { return false; }
+        $entryType = FinanceOpeningSourceCategory::entryType($category);
+        if ($entryType === null) { return false; }
         $book = Db::name('finance_opening_book')->where('tenant_id',$tenant)->field('status,reviews')->find();
         if (!self::bookOperating($book)) { return false; }
         $reviews = FinanceValue::decode($book['reviews']);
         if ($category === 'receivable' && FinanceCustomerOpening::tradingAfterReview($tenant, $reviews, $through ?? date('Y-m-d'))) { return true; }
-        return $book['status'] !== 'active' && empty($reviews['_guide']['published_categories'][$category]);
+        return $book['status'] !== 'active' && empty($reviews['_guide']['published_categories'][$entryType]);
     }
 
     public static function inventoryReady(int $warehouseId, int $skuId): bool

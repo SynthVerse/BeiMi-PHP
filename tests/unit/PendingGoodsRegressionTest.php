@@ -13,7 +13,6 @@ use app\api\jxc\logic\PurchaseReturnOrderLogic;
 use app\api\jxc\logic\PurchaseBatchLogic;
 use app\api\jxc\logic\SupplyOrderLogic;
 use app\api\jxc\logic\WarehouseSkuBalanceService;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
 
@@ -67,7 +66,6 @@ final class PendingGoodsRegressionTest extends TestCase
         Db::name('tenant')->where('id', self::TENANT_ID)->delete();
         Db::name('tenant')->insert(['id' => self::TENANT_ID, 'sn' => 'PG882101', 'name' => '待定测试门店', 'disable' => 0, 'create_time' => time(), 'update_time' => time(), 'delete_time' => null]);
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '待定测试供应商', 'order_payable' => '100', 'order_money' => '100']);
-        WorkforceLogic::saveProcess(['name' => '采购', 'trigger_type' => 'inventory_shortage', 'is_enabled' => 1, 'sort' => 1]);
         $customer = $this->createCustomer('分阶段退货客户'); $goods = $this->createCustomerReportGoods('退货鲈鱼', 'PENDING-RETURN');
         $warehouse = $this->createCustomerReportWarehouse('退货仓'); $sku = $this->customerReportSkuId($goods);
         $report = CustomerReportLogic::submit($this->fulfillmentPayload($customer, $goods, $warehouse, 'pending-return-report', '5', '20'));
@@ -126,7 +124,6 @@ final class PendingGoodsRegressionTest extends TestCase
         Db::name('tenant')->where('id', self::TENANT_ID)->delete();
         Db::name('tenant')->insert(['id' => self::TENANT_ID, 'sn' => 'PG882101', 'name' => '待定测试门店', 'disable' => 0, 'create_time' => time(), 'update_time' => time(), 'delete_time' => null]);
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '待定测试供应商', 'order_payable' => '100', 'order_money' => '100']);
-        WorkforceLogic::saveProcess(['name' => '采购', 'trigger_type' => 'inventory_shortage', 'is_enabled' => 1, 'sort' => 1]);
         $customer = $this->createCustomer('分阶段退货客户'); $goods = $this->createCustomerReportGoods('退货鲈鱼', 'PENDING-RETURN');
         $warehouse = $this->createCustomerReportWarehouse('退货仓'); $sku = $this->customerReportSkuId($goods);
         $report = CustomerReportLogic::submit($this->fulfillmentPayload($customer, $goods, $warehouse, 'pending-return-report', '5', '20'));

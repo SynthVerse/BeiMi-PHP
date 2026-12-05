@@ -43,7 +43,7 @@ final class TenantClosureContractTest extends TestCase
         $migration = self::source('database/migrations/20261003_000001_create_tenant_closure_receipt.sql');
 
         self::assertStringContainsString(
-            'StoreMembershipService::memberRole($userId, $tenantId) !== StoreMembershipService::ROLE_OWNER',
+            '!StoreMembershipService::isOperatingOwner($userId, $tenantId)',
             $service
         );
         self::assertStringNotContainsString('StoreMembershipService::isTenantAdmin($userId, $tenantId)', $service);

@@ -17,11 +17,11 @@ final class FinancePeriods
             $month = FinanceValue::text($params['month'] ?? null, 7);
             $row = Db::name('finance_period')->where('tenant_id', FinanceAccess::tenant())->where('month', $month)->find();
             if (!$row) { throw new \DomainException('该月尚未结账或不属于本门店'); }
-            return ['tenant_id' => FinanceAccess::tenant(), 'month' => $month, 'snapshot' => FinanceValue::decode($row['snapshot'])];
+            return ['tenant_id' => FinanceAccess::tenant(), 'month' => $month, 'snapshot' => FinanceReports::visible(FinanceValue::decode($row['snapshot']))];
         }
         if ($action === 'history') {
             return ['tenant_id' => FinanceAccess::tenant(), 'periods' => array_map(static function (array $row): array {
-                $snapshot = FinanceValue::decode($row['snapshot']);
+                $snapshot = FinanceReports::visible(FinanceValue::decode($row['snapshot']));
                 return ['month' => $row['month'], 'mode' => $snapshot['mode'] ?? $row['status'], 'closed_at' => (int)$row['closed_at'], 'closed_by' => FinanceValue::decode($row['closed_by']),
                     'verification' => $snapshot['reports']['profit']['verification'] ?? null, 'unresolved' => $snapshot['unresolved'] ?? [], 'reason' => $snapshot['reason'] ?? ''];
             }, Db::name('finance_period')->where('tenant_id', FinanceAccess::tenant())->order('month', 'desc')->select()->toArray())];
@@ -36,7 +36,7 @@ final class FinancePeriods
             $existing = Db::name('finance_command')->where('tenant_id', $tenant)->where('idempotency_key', $key)->find();
             if ($existing) {
                 if (!hash_equals($existing['fingerprint'], $fingerprint)) { throw new \DomainException('同一提交标识不能用于不同内容或操作人'); }
-                return FinanceValue::decode($existing['result']);
+                return FinanceReports::visible(FinanceValue::decode($existing['result']));
             }
         }
         $preview = self::preview($ledger, $params);

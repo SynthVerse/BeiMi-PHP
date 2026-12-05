@@ -20,8 +20,6 @@ final class FinanceCorrections
         if (in_array($original['type'], ['account_transfer_out', 'account_transfer_arrival', 'account_transfer_return'], true) && ($reverseOnly || $duplicateOf)) { throw new \DomainException('实际转出、到账或返还请关联更正核实内容，不能作为无资金业务撤销'); }
         if (in_array($original['type'], ['equipment_refund_due', 'equipment_refund_adjustment'], true)) { throw new \DomainException('设备退款约定须从原退款关联调整，不能覆盖实际到账历史'); }
         if (in_array($original['type'], ['equipment_purchase', 'equipment_adjustment'], true)) { throw new \DomainException('设备额度请从原购置记录关联调价或取消未付，不能覆盖已有付款历史'); }
-        if (in_array($original['type'], ['salary_expense', 'salary_adjustment'], true)) { throw new \DomainException('工资结果须关联原工资和已发放组成调整，不能覆盖历史'); }
-        if (in_array($original['type'], ['employee_expense', 'employee_expense_adjustment'], true)) { throw new \DomainException('员工垫付须关联原费用与已报销组成调整，不能覆盖历史'); }
         if (in_array($original['type'], ['expense_recurring_plan', 'expense_recurring_plan_change', 'expense_recurring_none', 'expense_recurring_correct'], true)) { throw new \DomainException('周期计划及逐月处理须关联原计划更正，不能覆盖已有待办或确认结果'); }
         if ($original['type'] === 'deferred_expense') { throw new \DomainException('待摊计划须关联原服务计划调整，不得覆盖已确认义务或已摊费用'); }
         if (in_array($original['type'], ['deferred_amortization', 'deferred_amortization_cancel', 'deferred_plan_adjustment'], true)) { throw new \DomainException('已摊费用须保留原服务月份和来源，请通过关联调整处理'); }

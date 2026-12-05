@@ -62,7 +62,9 @@ final class FinanceDeliveries
                 if ($date < $from || (!$includeCovered && ($owner || $legacyCovered))) { continue; }
                 $actual = $row['actual_delivery_weight'] === null ? null : bcadd((string)$row['actual_delivery_weight'], '0', 4);
                 $facts = FinanceValue::decode($row['quantity_facts'] ?: '[]');
-                $units = self::pricingUnits((int)$row['goods_id'], $facts, $actual);
+                $packedBase = (string)($row['inventory_base_quantity'] ?? '0');
+                $hasPackedBase = (int)$row['inventory_base_unit_id'] > 0 && bccomp($packedBase, '0', 4) > 0;
+                $units = self::pricingUnits((int)$row['goods_id'], $facts, $actual, $hasPackedBase);
                 $preference = FinanceSalesPricingPreference::latest($customer, (int)$row['goods_id'], (int)$row['sku_id']);
                 $defaultUnit = (int)($row['report_price_unit_id'] ?: ($preference['price_unit_id'] ?? 0));
                 if (!$defaultUnit) {
@@ -99,7 +101,7 @@ final class FinanceDeliveries
         return $result;
     }
 
-    private static function pricingUnits(int $goods, array $facts, ?string $weight): array
+    private static function pricingUnits(int $goods, array $facts, ?string $weight, bool $hasPackedBase): array
     {
         $units = [];
         foreach (Db::name('goods_units_binding')->where('tenant_id', FinanceAccess::tenant())->where('goods_id', $goods)->where('status', 1)->order('sort,id')->select()->toArray() as $binding) {
@@ -113,7 +115,8 @@ final class FinanceDeliveries
             }
             if ($quantity === null && $unavailableReason === '') { $unavailableReason = '缺少该单位的本次真实交付依据'; }
             $units[] = ['id' => (int)$binding['unit_id'], 'name' => $unit['unit_name'], 'kind' => $unit['measure_type'], 'precision' => (int)$unit['quantity_precision'],
-                'jin_factor' => $unit['jin_factor'], 'quantity' => $quantity, 'available' => $quantity !== null, 'unavailable_reason' => $unavailableReason];
+                'jin_factor' => $unit['jin_factor'], 'quantity' => $quantity, 'available' => $quantity !== null,
+                'manual_pricing_available' => $hasPackedBase, 'unavailable_reason' => $unavailableReason];
         }
         return $units;
     }

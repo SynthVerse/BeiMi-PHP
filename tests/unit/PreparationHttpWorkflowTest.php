@@ -90,7 +90,7 @@ final class PreparationHttpWorkflowTest extends TestCase
         foreach (['20260907_000001_finance_preparation.sql', '20260907_000002_finance_opening.sql',
             '20260907_000003_finance_opening_details.sql', '20260907_000004_finance_business.sql',
             '20260907_000014_finance_cost.sql', '20261012_000002_finance_purchase_legacy_source.sql',
-            '20261023_000001_master_creation_receipt.sql'] as $migration) {
+            '20261023_000001_master_creation_receipt.sql', '20261130_000002_finance_opening_compact.sql'] as $migration) {
             $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/' . $migration)));
         }
         $schema = (string)file_get_contents($root . '/database/sql/jxc_phase1_schema.sql');
@@ -128,7 +128,7 @@ final class PreparationHttpWorkflowTest extends TestCase
     /** 仅供显式 CLI 驱动调用，不是默认 PHPUnit 用例。 */
     public static function runFrontendHttpBridge(string $clientPath, string $nodeBinary, string $target = 'payable', array &$fixtureEvidence = []): array
     {
-        if (!in_array($target, ['payable', 'customer_refund', 'advance', 'supplier_refund', 'salary', 'reimbursement', 'expense_payable', 'deferred'], true)) {
+        if (!in_array($target, ['payable', 'expense_payable', 'receipt', 'recovery', 'account', 'inventory'], true)) {
             throw new \RuntimeException('bridge_invalid_fixture_target');
         }
         require_once dirname(__DIR__) . '/support/PreparationHttpBridgeProcess.php';
@@ -156,7 +156,7 @@ final class PreparationHttpWorkflowTest extends TestCase
             $seedStarted = true;
             $fixture->setUp();
             $fixture->start('2026-10-17');
-            if (in_array($target, ['salary', 'reimbursement', 'expense_payable', 'deferred'], true)) {
+            if ($target === 'expense_payable') {
                 $bridgePeer = $fixture->seedBridgePeer($target);
                 $fixtureEvidence = ['before' => $fixture->bridgePeerState($bridgePeer), 'verified' => false];
             }
@@ -209,7 +209,7 @@ final class PreparationHttpWorkflowTest extends TestCase
                 throw new \RuntimeException('native_runtime_scope_not_empty');
             }
             $seedStarted = true; $fixture->setUp(); $fixture->start('2026-10-17');
-            $peer = $fixture->seedBridgePeer('salary');
+            $peer = $fixture->seedBridgePeer('expense_payable');
             $employee = Db::name('employee')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $peer)->find();
             $member = Db::name('tenant_member')->where('tenant_id', self::HTTP_TENANTS[0])->where('user_id', self::HTTP_ACTORS[1])->find();
             $permissions = Db::name('employee_permission')->where('tenant_id', self::HTTP_TENANTS[0])->where('employee_id', $peer)->order('id')->select()->toArray();
@@ -267,7 +267,7 @@ final class PreparationHttpWorkflowTest extends TestCase
             $evidence['runtimeScope'] = ['primaryTenantId' => self::HTTP_TENANTS[0], 'boundaryTenantId' => self::HTTP_TENANTS[1],
                 'openingBookTenantId' => (int)$book['tenant_id'], 'initialOpeningVersion' => (int)$book['version'],
                 'openingStatus' => $book['status'] ?? '', 'activationDate' => '2026-10-17', 'cutoffDate' => '2026-10-16',
-                'preparationCategories' => ['payable', 'customer_refund', 'advance', 'supplier_refund', 'salary', 'reimbursement', 'expense_payable', 'deferred']];
+                'preparationCategories' => ['account', 'inventory', 'payment', 'receipt', 'recovery']];
             $privacyPaths = self::$nativeRuntimePaths;
             $duringRuntime(['protocol' => 'beimi-preparation-native-runtime/v1', 'runId' => $shared['runId'], 'dispatchId' => $shared['dispatchId'],
                 'upstreamBaseUrl' => self::$baseUrl, 'actors' => $actors], $checks, $evidence['peerBefore'], $evidence['runtimeScope'],
@@ -368,7 +368,8 @@ final class PreparationHttpWorkflowTest extends TestCase
         $member = Db::name('tenant_member')->where('tenant_id', self::HTTP_TENANTS[0])->where('user_id', $other);
         $opening = $this->ok($this->http('GET', 'finance/opening', [], $owner));
         $keys = array_column($opening['categories'], 'key');
-        self::assertContains('expense_payable', $keys);
+        self::assertSame(['account','inventory','payment','receipt','recovery'], $keys);
+        self::assertArrayHasKey('payment:expense_payable', $this->openingCards($opening['categories']));
         self::assertNotContains('salary', $keys);
         self::assertNotContains('reimbursement', $keys);
         self::assertSame(0, $this->http('GET', 'finance/opening/subjects', ['category' => 'reimbursement'], $owner)['code']);
@@ -475,55 +476,43 @@ final class PreparationHttpWorkflowTest extends TestCase
     public function test_note_is_independent_and_original_receipt_replay_does_not_overwrite_later_note(): void
     {
         $start = $this->start();
-        $payload = $this->command($start['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '独立事项说明',
+        $payload = $this->command($start['opening']['version']) + ['category' => 'receipt', 'evidence' => '独立事项说明',
             'choice' => 'none', 'items' => [], 'current_card' => 'salary'];
         $first = $this->ok($this->http('POST', 'finance/opening/guide/evidence/save', $payload));
         self::assertSame($start['progress'], $first['progress']);
         self::assertSame($start['current_card'], $first['current_card']);
         self::assertSame($start['opening']['items'], $first['opening']['items']);
         $second = $this->ok($this->http('POST', 'finance/opening/guide/evidence/save',
-            $this->command($first['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '后来更新说明']));
+            $this->command($first['opening']['version']) + ['category' => 'receipt', 'evidence' => '后来更新说明']));
         $replay = $this->ok($this->http('POST', 'finance/opening/guide/evidence/save', $payload));
         self::assertSame($first['opening']['version'], $replay['opening']['version']);
         $current = $this->ok($this->http('GET', 'finance/opening/guide'));
         self::assertSame($second['opening']['version'], $current['opening']['version']);
-        $category = array_values(array_filter($current['opening']['categories'], static fn(array $row): bool => $row['key'] === 'customer_refund'))[0];
+        $category = $this->openingCards($current['opening']['categories'])['receipt'];
         self::assertSame('后来更新说明', $category['review']['evidence']);
         self::assertSame('unknown', $category['review']['state']);
         self::assertSame(0, $this->http('POST', 'finance/opening/guide/evidence/save', array_replace($payload, ['evidence' => '同键改载荷']))['code']);
         self::assertSame(0, $this->http('POST', 'finance/opening/guide/evidence/save',
-            $this->command($first['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '旧版本新键'])['code']);
+            $this->command($first['opening']['version']) + ['category' => 'receipt', 'evidence' => '旧版本新键'])['code']);
     }
 
-    public function test_customer_refund_unknown_amount_editor_and_primary_customer_rules_over_http(): void
+    public function test_retired_opening_variants_are_rejected_by_http_without_writing(): void
     {
         $start = $this->start();
-        $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('refund-primary')));
-        $child = $this->ok($this->http('POST', 'customer/add', array_replace($this->customer('refund-child'),
-            ['customer_name' => 'HTTP 子客户', 'customer_type' => 'store', 'parent_id' => $customer['id']])));
         $version = $start['opening']['version'];
-        $payload = ['entry_contract' => 2, 'category' => 'customer_refund', 'subject_id' => $customer['id'],
-            'amount' => '', 'details' => ['origin_reference' => '', 'refund_confirmed' => '']];
-        foreach ([['amount' => '0'], ['amount' => '-1'], ['source_mode' => 'summary'], ['subject_id' => $child['id']]] as $invalid) {
-            self::assertSame(0, $this->http('POST', 'finance/opening/item/save',
-                $this->command($version) + array_replace($payload, $invalid))['code']);
+        foreach (['equipment','loan','customer_refund','supplier_refund','expense_refund','equipment_refund'] as $category) {
+            $payload = $this->command($version) + ['category' => $category, 'entry_contract' => 2, 'amount' => '5'];
+            self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $payload)['code']);
+            self::assertSame(0, $this->http('POST', 'finance/opening/guide/card/save', $payload + ['choice' => 'none'])['code']);
         }
-        $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($version) + $payload));
-        self::assertNull($saved['items'][0]['amount']);
-        $version = $saved['version'];
-        self::assertSame(0, $this->http('POST', 'finance/opening/guide/card/save',
-            $this->command($version) + ['category' => 'customer_refund', 'choice' => 'complete'])['code']);
-        $form = ['id' => $saved['items'][0]['id'], 'entry_contract' => 2, 'subject_id' => $customer['id'],
-            'amount' => '25', 'details' => ['origin_reference' => '未保存原稿']];
-        $draft = $this->ok($this->http('POST', 'finance/opening/item/save',
-            $this->command($version) + ['editing_draft' => true, 'category' => 'customer_refund', 'form' => $form]));
-        self::assertSame($version, $draft['editor_drafts']['customer_refund']['base_version']);
-        self::assertNull($draft['editor_drafts']['customer_refund']['base_item']['amount']);
-        $readback = $this->ok($this->http('GET', 'finance/opening'));
-        self::assertSame($draft['editor_drafts'], $readback['editor_drafts']);
+        $current = $this->ok($this->http('GET', 'finance/opening/guide'));
+        self::assertSame($version,$current['opening']['version']);
+        self::assertSame([], $current['opening']['items']);
+        self::assertSame(['completed'=>0,'total'=>6,'pending'=>6],$current['progress']);
+        self::assertSame(['account','inventory','payment','receipt','recovery'], array_column($current['cards'],'category'));
     }
 
-    public function test_note_salary_and_prepare_permissions_are_checked_on_write_and_replay(): void
+    public function test_note_rejects_retired_categories_and_nonowner_writes_or_replay_over_http(): void
     {
         $start = $this->start();
         $actor = self::HTTP_ACTORS[1];
@@ -531,45 +520,36 @@ final class PreparationHttpWorkflowTest extends TestCase
         $employee = $this->grant($actor, ['finance.opening.prepare']);
         $salary = $this->command($start['opening']['version']) + ['category' => 'salary', 'evidence' => 'SALARY-HTTP-SECRET'];
         self::assertSame(0, $this->http('POST', 'finance/opening/guide/evidence/save', $salary, $actor)['code']);
-        $payload = $this->command($start['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '普通事项说明'];
-        $this->ok($this->http('POST', 'finance/opening/guide/evidence/save', $payload, $actor));
+        $payload = $this->command($start['opening']['version']) + ['category' => 'receipt', 'evidence' => '普通事项说明'];
+        $this->ok($this->http('POST', 'finance/opening/guide/evidence/save', $payload));
+        self::assertSame('STORE_REQUIRED',$this->http('POST', 'finance/opening/guide/evidence/save', $payload, $actor)['error_code']);
         Db::name('employee_permission')->where('tenant_id', self::HTTP_TENANTS[0])->where('employee_id', $employee)->delete();
         self::assertSame(0, $this->http('POST', 'finance/opening/guide/evidence/save', $payload, $actor)['code']);
-        $summary = $this->ok($this->http('GET', 'finance/opening/guide', [], $actor));
+        $summary = $this->http('GET', 'finance/opening/guide', [], $actor);
         self::assertStringNotContainsString('SALARY-HTTP-SECRET', json_encode($summary));
-        self::assertNull($summary['preparation']);
+        self::assertSame('STORE_REQUIRED', $summary['error_code']);
+        self::assertArrayNotHasKey('opening', $summary['data']);
     }
 
-    public function test_all_eight_main_amounts_allow_unknown_but_reject_zero_and_negative_without_writes(): void
+    public function test_surviving_main_amounts_allow_unknown_but_reject_zero_and_negative_without_writes(): void
     {
         $start = $this->start();
         $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('eight-customer')));
         $vendor = $this->ok($this->http('POST', 'supplier/add', ['supplier_name' => '八项金额收款方',
             'idempotency_key' => 'eight-supplier', 'expected_tenant_id' => self::HTTP_TENANTS[0]]));
-        $employee = $this->ok($this->http('POST', 'jxc/workforce/employee/save', ['name' => '八项金额历史员工',
-            'mobile' => '', 'mobile_unknown' => 1, 'permission_keys' => [], 'creation_key' => 'eight-employee']));
         $version = $start['opening']['version'];
-        foreach (['payable', 'customer_refund', 'advance', 'supplier_refund', 'salary', 'reimbursement', 'expense_payable', 'deferred'] as $category) {
-            $subject = in_array($category, ['customer_refund', 'advance'], true) ? $customer['id'] :
-                (in_array($category, ['salary', 'reimbursement'], true) ? $employee['id'] : $vendor['id']);
+        foreach (['payable', 'receipt', 'expense_payable', 'recovery'] as $category) {
+            $subject = in_array($category, ['receipt','recovery'], true) ? $customer['id'] : $vendor['id'];
             $form = ['entry_contract' => 2, 'category' => $category, 'subject_id' => $subject, 'details' => []];
             foreach (['0', '-1'] as $amount) {
                 self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($version) + $form + ['amount' => $amount])['code']);
             }
             $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($version) + $form));
             $version = $saved['version'];
-            $item = array_values(array_filter($saved['items'], static fn(array $item): bool => $item['category'] === $category))[0];
+            $entryType=$this->openingEntryType($category);
+            $item = array_values(array_filter($saved['items'], static fn(array $item): bool => $item['entry_type'] === $entryType))[0];
             self::assertNull($item['amount']);
-            if ($category === 'deferred') {
-                $updated = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($version) + $form +
-                    ['id' => $item['id'], 'amount' => '20', 'details' => []]));
-                // 辅助组成的0有业务意义，与主金额的>0规则分开验证。
-                $updated = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($updated['version']) +
-                    array_replace($form, ['id' => $item['id'], 'amount' => '20', 'details' => ['unpaid_amount' => '0', 'paid_amount' => '0']])));
-                $deferred = array_values(array_filter($updated['items'], static fn(array $item): bool => $item['category'] === 'deferred'))[0];
-                self::assertSame('0.00', $deferred['details']['unpaid_amount']);
-                self::assertSame('0.00', $deferred['details']['paid_amount']);
-            }
+
         }
     }
 
@@ -577,342 +557,110 @@ final class PreparationHttpWorkflowTest extends TestCase
     {
         $start = $this->start();
         $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('restore-customer')));
-        $form = ['entry_contract' => 2, 'category' => 'customer_refund', 'subject_id' => $customer['id'], 'amount' => '20',
+        $form = ['entry_contract' => 2, 'category' => 'receipt', 'subject_id' => $customer['id'], 'amount' => '20',
             'details' => ['origin_reference' => '原凭据']];
         $first = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($start['opening']['version']) + $form));
         $id = $first['items'][0]['id'];
         $draftForm = array_replace($form, ['id' => $id, 'amount' => '25']); unset($draftForm['category']);
         $draft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($first['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => $draftForm]));
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => $draftForm]));
         $latest = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) +
             array_replace($form, ['id' => $id, 'amount' => '30']), self::HTTP_ACTORS[1]));
         $stale = $this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => $draftForm]);
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => $draftForm]);
         self::assertSame(0, $stale['code']);
         $read = $this->ok($this->http('GET', 'finance/opening'));
-        self::assertSame('25', $read['editor_drafts']['customer_refund']['form']['amount']);
-        self::assertSame('20.00', $read['editor_drafts']['customer_refund']['base_item']['amount']);
+        self::assertSame('25', $read['editor_drafts']['receipt']['form']['amount']);
+        self::assertSame('20.00', $read['editor_drafts']['receipt']['base_item']['amount']);
         self::assertSame('30.00', $read['items'][0]['amount']);
         $removed = $this->ok($this->http('POST', 'finance/opening/item/remove', $this->command($latest['version']) + ['id' => $id], self::HTTP_ACTORS[1]));
         $read = $this->ok($this->http('GET', 'finance/opening'));
-        self::assertSame($id, (int)$read['editor_drafts']['customer_refund']['form']['id']);
+        self::assertSame($id, (int)$read['editor_drafts']['receipt']['form']['id']);
         self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($removed['version']) +
             array_replace($form, ['id' => $id, 'amount' => '25']))['code']);
         self::assertSame([], $this->ok($this->http('GET', 'finance/opening'))['items']);
         $new = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($removed['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => array_replace($draftForm, ['id' => 0])]));
-        self::assertNull($new['editor_drafts']['customer_refund']['base_item']);
-    }
-
-    /** @dataProvider sourceBindingCategories */
-    public function test_source_binding_unlinked_is_authoritative_and_manual_records_can_change_subject(string $category): void
-    {
-        $start = $this->start();
-        $first = $this->sourceBindingSubject($category, 'binding-first', '手工来源对象甲');
-        $second = $this->sourceBindingSubject($category, 'binding-second', '手工来源对象乙');
-        $form = ['entry_contract' => 2, 'category' => $category, 'subject_id' => $first['id'], 'amount' => '20',
-            'source_reference' => '人工原凭据不是来源外键', 'details' => $this->sourceBindingDetails($category, '原备注')];
-        $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($start['opening']['version']) + $form));
-        $item = $saved['items'][0]; $id = (int)$item['id'];
-        self::assertSame(['linked' => false, 'subject_id' => (int)$first['id'], 'source_reference' => $item['source_reference'],
-            'source_id' => null, 'source_ref' => null], $item['source_binding'] ?? null);
-        self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-        $change = $this->command($saved['version']) + array_replace($form, ['id' => $id, 'subject_id' => $second['id'],
-            'source_binding' => ['linked' => true, 'subject_id' => $first['id'], 'source_id' => 987654, 'source_ref' => 'o:987654']]);
-        $changed = $this->ok($this->http('POST', 'finance/opening/item/save', $change));
-        self::assertSame((int)$second['id'], (int)$changed['items'][0]['subject_id']);
-        self::assertFalse($changed['items'][0]['source_binding']['linked']);
-        self::assertSame($item['source_reference'], $changed['items'][0]['source_binding']['source_reference']);
-        self::assertSame($changed, $this->ok($this->http('POST', 'finance/opening/item/save', $change)));
-        $guide = $this->ok($this->http('GET', 'finance/opening/guide'));
-        $candidate = array_column($guide['cards'], null, 'category')[$category]['candidates'][0];
-        self::assertSame('opening_item', $candidate['entity_type']);
-        self::assertSame($id, (int)$candidate['entity_id']);
-        self::assertSame($changed['items'][0]['source_binding'], $candidate['source_binding']);
-        self::assertSame($changed['items'][0]['source_binding'], $guide['opening']['items'][0]['source_binding']);
-        $draftForm = array_replace($form, ['id' => $id, 'subject_id' => $first['id']]); unset($draftForm['category']);
-        $draft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($changed['version']) +
-            ['editing_draft' => true, 'category' => $category, 'form' => $draftForm]));
-        self::assertSame((int)$first['id'], (int)$draft['editor_drafts'][$category]['form']['subject_id']);
-        self::assertSame($changed['items'][0]['source_binding'], $draft['editor_drafts'][$category]['base_item']['source_binding'] ?? null);
-        self::assertSame($draft['editor_drafts'][$category]['base_item']['source_binding'],
-            $this->ok($this->http('GET', 'finance/opening/guide'))['opening']['editor_drafts'][$category]['base_item']['source_binding']);
-        $rebased = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) +
-            ['editing_draft' => true, 'category' => $category, 'rebase_version' => $draft['version'],
-                'form' => array_replace($draftForm, ['subject_id' => $second['id']])]));
-        self::assertSame((int)$second['id'], (int)$rebased['editor_drafts'][$category]['form']['subject_id']);
-        $otherStore = $this->ok($this->http('GET', 'finance/opening', [], self::HTTP_ACTORS[2]));
-        self::assertSame([], $otherStore['items']);
-        self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($rebased['version']) +
-            array_replace($form, ['id' => $id, 'subject_id' => $first['id']]), self::HTTP_ACTORS[2])['code']);
-        self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-        self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-    }
-
-    /** @dataProvider sourceBindingCategories */
-    public function test_source_binding_confirmed_projection_and_fault_injected_identity_guards(string $category): void
-    {
-        $guide = $this->start();
-        $first = $this->sourceBindingSubject($category, 'linked-first', '正式来源对象甲');
-        $second = $this->sourceBindingSubject($category, 'linked-second', '正式来源对象乙');
-        $form = ['entry_contract' => 2, 'category' => $category, 'subject_id' => $first['id'], 'amount' => '20',
-            'source_reference' => '原预存人工凭据', 'details' => $this->sourceBindingDetails($category, '原备注')];
-        $originalCommand = $this->command($guide['opening']['version']) + $form;
-        $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $originalCommand));
-        $originalResult = $saved; $id = (int)$saved['items'][0]['id'];
-        foreach (array_keys(\app\api\jxc\logic\FinanceOpeningGuide::CARDS) as $cardCategory) {
-            $guide = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $this->command($saved['version']) +
-                ['category' => $cardCategory, 'choice' => $cardCategory === $category ? 'complete' : 'none']));
-            $saved = $guide['opening'];
-        }
-        $pending = $this->ok($this->http('POST', 'finance/opening/submit', $this->command($saved['version'])));
-        $active = $this->ok($this->http('POST', 'finance/opening/confirm', $this->command($pending['version'])));
-        self::assertSame('active', $active['status']);
-        $source = Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('opening_item_id', $id)->find();
-        $frozen = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->value('confirmed_snapshot');
-        $binding = ['linked' => true, 'subject_id' => (int)$first['id'], 'source_reference' => '原预存人工凭据',
-            'source_id' => (int)$source['id'], 'source_ref' => 'o:' . $source['id']];
-        self::assertSame($binding, $active['items'][0]['source_binding'] ?? null);
-        $read = $this->ok($this->http('GET', 'finance/opening'));
-        self::assertSame($binding, $read['items'][0]['source_binding']);
-        self::assertSame($binding, $this->ok($this->http('GET', 'finance/opening/guide'))['opening']['items'][0]['source_binding']);
-        self::assertSame($frozen, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->value('confirmed_snapshot'));
-        // 故障注入：冻结身份缺失、矛盾或数值尾随字符均是unknown，不能通过强转伪装一致。
-        $sourceSnapshot = json_decode($source['source_snapshot'], true);
-        $missingReference = $sourceSnapshot; unset($missingReference['source_reference']);
-        foreach ([array_replace($sourceSnapshot, ['tenant_id' => self::HTTP_TENANTS[1]]),
-            array_replace($sourceSnapshot, ['category' => $category === 'advance' ? 'supplier_refund' : 'advance']),
-            array_replace($sourceSnapshot, ['subject_id' => $second['id']]),
-            array_replace($sourceSnapshot, ['source_reference' => '另一人工来源']),
-            array_replace($sourceSnapshot, ['subject_id' => $first['id'] . 'junk']),
-            array_replace($sourceSnapshot, ['id' => $id . 'junk']), $missingReference] as $invalidSnapshot) {
-            Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])
-                ->update(['source_snapshot' => json_encode($invalidSnapshot, JSON_THROW_ON_ERROR)]);
-            self::assertNull($this->ok($this->http('GET', 'finance/opening'))['items'][0]['source_binding']);
-        }
-        Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])
-            ->update(['source_snapshot' => $source['source_snapshot']]);
-        foreach (['category' => $category === 'advance' ? 'supplier_refund' : 'advance', 'subject_id' => $second['id']] as $field => $value) {
-            Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->update([$field => $value]);
-            self::assertNull($this->ok($this->http('GET', 'finance/opening'))['items'][0]['source_binding']);
-            Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->update([$field => $source[$field]]);
-        }
-        self::assertSame($originalResult, $this->ok($this->http('POST', 'finance/opening/item/save', $originalCommand)));
-        $changed = array_replace($form, ['id' => $id, 'subject_id' => $second['id'], 'source_binding' => ['linked' => false]]);
-        $deniedActive = $this->http('POST', 'finance/opening/item/save', $this->command($read['version']) + $changed);
-        self::assertSame(0, $deniedActive['code']); self::assertStringContainsString('期初已确认', $deniedActive['msg']);
-
-        // 以下是异常状态注入：真实confirm已建立来源后，仅为验证额外身份守卫将账本状态改为draft。
-        // 正常公开业务没有这一状态；不能以该夹具声称active账本可编辑。
-        Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->update(['status' => 'draft']);
-        $ownDraft = array_replace($form, ['id' => $id, 'amount' => '21']); unset($ownDraft['category']);
-        $draft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($read['version']) +
-            ['editing_draft' => true, 'category' => $category, 'form' => $ownDraft]));
-        self::assertSame($binding, $draft['editor_drafts'][$category]['base_item']['source_binding'] ?? null);
-        // 旧基线可能带过时false；新鲜GET只派生关系，不重写原稿、基线版本或已存reviews。
-        $draftReviews = json_decode(Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->value('reviews'), true);
-        $draftReviews['_editors']['user:' . self::HTTP_ACTORS[0]][$category]['base_item']['source_binding'] = array_replace($binding,
-            ['linked' => false, 'source_id' => null, 'source_ref' => null]);
-        $storedReviews = json_encode($draftReviews, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->update(['reviews' => $storedReviews]);
-        $freshDraft = $this->ok($this->http('GET', 'finance/opening'))['editor_drafts'][$category];
-        self::assertSame($binding, $freshDraft['base_item']['source_binding']);
-        self::assertSame($draft['editor_drafts'][$category]['form'], $freshDraft['form']);
-        self::assertSame($draft['editor_drafts'][$category]['base_version'], $freshDraft['base_version']);
-        $expectedBase = $draft['editor_drafts'][$category]['base_item']; $actualBase = $freshDraft['base_item'];
-        unset($expectedBase['source_binding'], $actualBase['source_binding']);
-        self::assertSame($expectedBase, $actualBase);
-        Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->update(['source_snapshot' => '{}']);
-        $unknownDraft = $this->ok($this->http('GET', 'finance/opening/guide'))['opening']['editor_drafts'][$category];
-        self::assertNull($unknownDraft['base_item']['source_binding']);
-        self::assertSame($freshDraft['form'], $unknownDraft['form']);
-        self::assertSame($freshDraft['base_version'], $unknownDraft['base_version']);
-        self::assertSame($storedReviews, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->value('reviews'));
-        Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->update(['source_snapshot' => $source['source_snapshot']]);
-        $before = $this->ok($this->http('GET', 'finance/opening'));
-        $book = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find();
-        foreach (['item', 'editor', 'rebase'] as $operation) {
-            $data = $operation === 'item' ? array_replace($changed, ['source_reference' => '']) : ['editing_draft' => true, 'category' => $category,
-                'form' => array_replace($ownDraft, ['subject_id' => $second['id'], 'source_reference' => '', 'source_binding' => ['linked' => false]])];
-            if ($operation === 'rebase') { $data['rebase_version'] = $draft['version']; }
-            self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) + $data)['code']);
-            self::assertSame($before, $this->ok($this->http('GET', 'finance/opening')));
-            self::assertSame($book, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find());
-        }
-        $legal = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) +
-            array_replace($form, ['id' => $id, 'amount' => '22', 'details' => $this->sourceBindingDetails($category, '同对象金额备注可编辑'), 'source_reference' => ''])));
-        self::assertSame('22.00', $legal['items'][0]['amount']); self::assertSame($binding, $legal['items'][0]['source_binding']);
-        self::assertSame('同对象金额备注可编辑', $legal['items'][0]['details']['owner_note']);
-        self::assertSame($source, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->find());
-
-        // 来源冻结身份损坏也仅按未知处理；不把关系矛盾降为unlinked来允许换客。
-        Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $source['id'])->update(['source_snapshot' => '{}']);
-        $unknown = $this->ok($this->http('GET', 'finance/opening'));
-        self::assertNull($unknown['items'][0]['source_binding']);
-        foreach (['item', 'editor', 'rebase'] as $operation) {
-            $data = $operation === 'item' ? array_replace($changed, ['source_reference' => '']) : ['editing_draft' => true, 'category' => $category,
-                'form' => array_replace($ownDraft, ['subject_id' => $second['id'], 'source_reference' => '', 'source_binding' => ['linked' => false]])];
-            if ($operation === 'rebase') { $data['rebase_version'] = $legal['version']; }
-            self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($legal['version']) + $data)['code']);
-            self::assertSame($unknown, $this->ok($this->http('GET', 'finance/opening')));
-        }
-        $kept = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($legal['version']) +
-            array_replace($form, ['id' => $id, 'amount' => '23', 'details' => $this->sourceBindingDetails($category, '未知关系保留原对象')])));
-        self::assertSame((int)$first['id'], (int)$kept['items'][0]['subject_id']); self::assertSame('23.00', $kept['items'][0]['amount']);
-        self::assertNull($kept['items'][0]['source_binding']);
-        self::assertSame($frozen, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->value('confirmed_snapshot'));
-        self::assertSame(1, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-        self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-    }
-
-    public static function sourceBindingCategories(): array
-    {
-        return ['advance' => ['advance'], 'supplier_refund' => ['supplier_refund']];
-    }
-
-    public function test_supplier_refund_field_contract_keeps_unconfirmed_and_unknown_separate_from_review(): void
-    {
-        $guide = $this->start();
-        $supplier = $this->sourceBindingSubject('supplier_refund', 'field-contract', '退款字段契约供应商');
-        $metadata = array_column($guide['opening']['categories'], null, 'key')['supplier_refund'];
-        self::assertSame(2, $metadata['entry_contract']); self::assertFalse($metadata['allows_summary']);
-        self::assertSame('detail', $metadata['default_source_mode']); self::assertFalse($metadata['has_due_date']);
-        $form = ['entry_contract' => 2, 'category' => 'supplier_refund', 'subject_id' => $supplier['id'],
-            'amount' => '20', 'source_mode' => 'detail', 'source_reference' => '退款事项人工标识',
-            'details' => $this->sourceBindingDetails('supplier_refund', '字段契约原备注')];
-        $before = $this->ok($this->http('GET', 'finance/opening'));
-        foreach ([['source_mode' => 'summary'], ['due_date' => '2026-08-31']] as $invalid) {
-            self::assertSame(0, $this->http('POST', 'finance/opening/item/save', $this->command($before['version']) + array_replace($form, $invalid))['code']);
-            self::assertSame($before, $this->ok($this->http('GET', 'finance/opening')));
-        }
-        foreach ([['amount' => null, 'refund_confirmed' => ''], ['amount' => null, 'refund_confirmed' => 'confirmed'],
-            ['amount' => '20', 'refund_confirmed' => '']] as $incomplete) {
-            $form['amount'] = $incomplete['amount'];
-            $form['details']['refund_confirmed'] = $incomplete['refund_confirmed'];
-            $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($before['version']) + $form));
-            $item = $saved['items'][0]; $form['id'] = $item['id'];
-            self::assertSame($incomplete['amount'] === null ? null : '20.00', $item['amount']);
-            self::assertSame('detail', $item['source_mode']); self::assertNull($item['due_date']);
-            self::assertSame($incomplete['refund_confirmed'], $item['details']['refund_confirmed']);
-            self::assertSame(0, $this->http('POST', 'finance/opening/guide/card/save', $this->command($saved['version']) +
-                ['category' => 'supplier_refund', 'choice' => 'complete'])['code']);
-            $before = $this->ok($this->http('GET', 'finance/opening'));
-            self::assertSame($saved, $before);
-        }
-        $form['details']['refund_confirmed'] = 'confirmed';
-        $complete = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($before['version']) + $form));
-        $reviewed = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $this->command($complete['version']) +
-            ['category' => 'supplier_refund', 'choice' => 'complete']));
-        self::assertSame('complete', array_column($reviewed['cards'], null, 'category')['supplier_refund']['state']);
-        self::assertSame(1, Db::name('finance_opening_item')->where('tenant_id', self::HTTP_TENANTS[0])->where('category', 'supplier_refund')->count());
-        self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-        self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::HTTP_TENANTS[0])->count());
-    }
-
-    public function test_supplier_refund_revocation_blocks_new_writes_and_original_replays_without_losing_saved_facts(): void
-    {
-        $start = $this->start(); $actor = self::HTTP_ACTORS[1]; $tenant = self::HTTP_TENANTS[0];
-        Db::name('tenant_member')->where('tenant_id', $tenant)->where('user_id', $actor)->update(['role' => 'member']);
-        $employeeId = $this->grant($actor, ['finance.opening.prepare']);
-        $mobile = Db::name('user')->where('tenant_id', $tenant)->where('id', $actor)->value('mobile');
-        Db::name('employee')->where('tenant_id', $tenant)->where('id', $employeeId)->update(['mobile' => $mobile]);
-        $employee = Db::name('employee')->where('tenant_id', $tenant)->where('id', $employeeId)->find();
-        $permissionBefore = $this->bridgePeerState($employeeId);
-        $permissionPayload = ['id' => $employeeId, 'name' => $employee['name'], 'mobile' => $employee['mobile'],
-            'mobile_unknown' => 0, 'bind_user_id' => $actor, 'is_enabled' => 1, 'expected_tenant_id' => $tenant,
-            'permission_keys' => $permissionBefore['permissionKeys']];
-        $supplier = $this->sourceBindingSubject('supplier_refund', 'p04-revocation-supplier', 'P04撤权验收供应商');
-        $form = ['entry_contract' => 2, 'category' => 'supplier_refund', 'subject_id' => $supplier['id'], 'amount' => '20',
-            'source_mode' => 'detail', 'source_reference' => 'P04-PRIVATE-ITEM',
-            'details' => $this->sourceBindingDetails('supplier_refund', 'P04-PRIVATE-ITEM')];
-        $itemCommand = $this->command($start['opening']['version']) + $form;
-        $savedItem = $this->ok($this->http('POST', 'finance/opening/item/save', $itemCommand, $actor));
-        $noteCommand = $this->command($savedItem['version']) + ['category' => 'supplier_refund', 'evidence' => 'P04-PRIVATE-NOTE'];
-        $savedNote = $this->ok($this->http('POST', 'finance/opening/guide/evidence/save', $noteCommand, $actor));
-        $editorForm = array_replace($form, ['id' => $savedItem['items'][0]['id'], 'amount' => '25',
-            'details' => $this->sourceBindingDetails('supplier_refund', 'P04-PRIVATE-EDITOR')]);
-        unset($editorForm['category']);
-        $editorCommand = $this->command($savedNote['opening']['version']) +
-            ['editing_draft' => true, 'category' => 'supplier_refund', 'form' => $editorForm];
-        $savedEditor = $this->ok($this->http('POST', 'finance/opening/item/save', $editorCommand, $actor));
-        $peerBefore = $this->ok($this->http('GET', 'finance/opening', [], $actor));
-        self::assertSame('P04-PRIVATE-EDITOR', $peerBefore['editor_drafts']['supplier_refund']['form']['details']['owner_note']);
-        self::assertSame('20.00', $peerBefore['items'][0]['amount']);
-        self::assertSame('P04-PRIVATE-NOTE', array_column($peerBefore['categories'], null, 'key')['supplier_refund']['review']['evidence']);
-        $ownerBefore = $this->ok($this->http('GET', 'finance/opening'));
-        $facts = static function () use ($tenant): array {
-            $rows = [];
-            foreach (['finance_opening_book', 'finance_opening_item', 'finance_opening_source', 'finance_entry',
-                'finance_preparation', 'finance_setup_action'] as $table) {
-                $key = in_array($table, ['finance_opening_book', 'finance_preparation'], true) ? 'tenant_id' : 'id';
-                $rows[$table] = Db::name($table)->where('tenant_id', $tenant)->order($key)->select()->toArray();
-            }
-            return $rows;
-        };
-        $factsBefore = $facts();
-        $originals = [['finance/opening/item/save', $itemCommand, $savedItem],
-            ['finance/opening/guide/evidence/save', $noteCommand, $savedNote],
-            ['finance/opening/item/save', $editorCommand, $savedEditor]];
-        try {
-            $this->ok($this->http('POST', 'jxc/workforce/employee/save', array_replace($permissionPayload, ['permission_keys' => []])));
-            self::assertSame([], $this->bridgePeerState($employeeId)['permissionKeys']);
-            $newWrites = [['finance/opening/item/save', $this->command($peerBefore['version']) +
-                    array_replace($form, ['id' => $savedItem['items'][0]['id'], 'amount' => '99'])],
-                ['finance/opening/guide/evidence/save', $this->command($peerBefore['version']) +
-                    ['category' => 'supplier_refund', 'evidence' => 'P04-PRIVATE-NOTE-CHANGED']],
-                ['finance/opening/item/save', $this->command($peerBefore['version']) +
-                    ['editing_draft' => true, 'category' => 'supplier_refund', 'form' => array_replace($editorForm, ['amount' => '99'])]]];
-            foreach (array_merge($originals, $newWrites) as [$path, $command]) {
-                $denied = $this->http('POST', $path, $command, $actor);
-                self::assertSame(0, $denied['code']); self::assertSame([], $denied['data']);
-                foreach (['P04-PRIVATE-ITEM', 'P04-PRIVATE-NOTE', 'P04-PRIVATE-EDITOR'] as $secret) {
-                    self::assertStringNotContainsString($secret, json_encode($denied, JSON_UNESCAPED_UNICODE));
-                }
-            }
-            $restricted = $this->ok($this->http('GET', 'finance/opening/guide', [], $actor));
-            self::assertFalse($restricted['capabilities']['prepare_opening']);
-            self::assertSame([], $restricted['cards']); self::assertNull($restricted['preparation']);
-            foreach (['items', 'categories', 'editor_drafts'] as $field) { self::assertArrayNotHasKey($field, $restricted['opening']); }
-            foreach (['P04-PRIVATE-ITEM', 'P04-PRIVATE-NOTE', 'P04-PRIVATE-EDITOR'] as $secret) {
-                self::assertStringNotContainsString($secret, json_encode($restricted, JSON_UNESCAPED_UNICODE));
-            }
-            self::assertSame(0, $this->http('GET', 'finance/opening', [], $actor)['code']);
-            self::assertSame($ownerBefore, $this->ok($this->http('GET', 'finance/opening')));
-            self::assertSame($factsBefore, $facts());
-        } finally {
-            $this->ok($this->http('POST', 'jxc/workforce/employee/save', $permissionPayload));
-        }
-        self::assertSame($permissionBefore, $this->bridgePeerState($employeeId));
-        self::assertSame($peerBefore, $this->ok($this->http('GET', 'finance/opening', [], $actor)));
-        foreach ($originals as [$path, $command, $result]) {
-            self::assertSame($result, $this->ok($this->http('POST', $path, $command, $actor)));
-        }
-        self::assertSame($factsBefore, $facts());
-    }
-
-    private function sourceBindingSubject(string $category, string $key, string $name): array
-    {
-        if ($category === 'advance') {
-            return $this->ok($this->http('POST', 'customer/add', array_replace($this->customer($key), ['customer_name' => $name])));
-        }
-        return $this->ok($this->http('POST', 'supplier/add', ['idempotency_key' => $key,
-            'expected_tenant_id' => self::HTTP_TENANTS[0], 'supplier_name' => $name, 'contact' => '供应商联系人',
-            'phone' => '13800006412', 'address' => '供应商完整地址', 'remark' => '供应商完整备注', 'is_disabled' => 0]));
-    }
-
-    private function sourceBindingDetails(string $category, string $note): array
-    {
-        $details = ['origin_reference' => '原凭据', 'owner_note' => $note];
-        if ($category === 'supplier_refund') {
-            $details += ['business_description' => '采购退货差额待返还', 'refund_confirmed' => 'confirmed'];
-        }
-        return $details;
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => array_replace($draftForm, ['id' => 0])]));
+        self::assertNull($new['editor_drafts']['receipt']['base_item']);
     }
 
     private function start(string $activationDate = '2026-09-01'): array
     {
         return $this->ok($this->http('POST', 'finance/opening/start', $this->command(0) +
             ['mode' => 'carryover', 'activation_date' => $activationDate]));
+    }
+
+    public function test_miniapp_owner_recovers_its_opening_account_but_same_id_admin_cannot_use_its_receipt(): void
+    {
+        $started = $this->start(date('Y-m-d'));
+        $command = $this->command(0) + ['id' => 0, 'name' => '截止日门店现金', 'account_type' => 'cash', 'is_enabled' => 1];
+        $account = $this->ok($this->http('POST', 'finance/accounts/save', $command));
+        $include = ['expected_tenant_id' => self::HTTP_TENANTS[0], 'account_id' => (int)$account['id'], 'creation_key' => $command['idempotency_key']];
+        $path = 'finance/opening/account/include';
+        $wrongIdentity = $this->http('POST', $path, $include, 'admin');
+        self::assertSame(0, $wrongIdentity['code']);
+        self::assertStringContainsString('原建档身份不一致', $wrongIdentity['msg']);
+        $expected = ['tenant_id' => self::HTTP_TENANTS[0], 'account_id' => (int)$account['id']];
+        self::assertSame($expected, $this->ok($this->http('POST', $path, $include)));
+        $operating = $this->ok($this->http('POST', 'finance/opening/operate', $this->command((int)$started['opening']['version'])));
+        self::assertTrue($operating['operating_started']);
+        self::assertSame($expected, $this->ok($this->http('POST', $path, $include)));
+        $guide = $this->ok($this->http('GET', 'finance/opening/guide'));
+        self::assertSame([(int)$account['id']], array_column($this->openingCards($guide['cards'])['account']['candidates'], 'subject_id'));
+        $this->ok($this->http('POST', 'finance/accounts/remove', $this->command((int)$account['version']) + ['id' => $account['id']]));
+        self::assertSame(0, $this->http('POST', $path, $include)['code']);
+        $afterDelete = $this->ok($this->http('GET', 'finance/opening/guide'));
+        self::assertSame([], $this->openingCards($afterDelete['cards'])['account']['candidates']);
+    }
+
+    public function test_carryover_operates_with_pending_items_and_persists_verified_customer_debt_over_http(): void
+    {
+        $today = date('Y-m-d');
+        $tenant = self::HTTP_TENANTS[0];
+        $status = $this->ok($this->http('GET', 'user/store/status'));
+        self::assertSame($tenant, $status['current_store_id']);
+
+        $started = $this->start($today);
+        self::assertSame('carryover', $started['mode']);
+        self::assertFalse($started['operating_started']);
+        $operate = $this->command($started['opening']['version']);
+        $operating = $this->ok($this->http('POST', 'finance/opening/operate', $operate));
+        self::assertSame($tenant, $operating['tenant_id']);
+        self::assertTrue($operating['operating_started']);
+        self::assertSame($today, $operating['operating_date']);
+        self::assertSame('reviewing', $operating['start_status']);
+        self::assertGreaterThan(0, $operating['progress']['pending']);
+        self::assertSame($operating, $this->ok($this->http('POST', 'finance/opening/operate', $operate)));
+
+        $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('http-carryover-debt')));
+        $details = ['customer_id' => $customer['id']];
+        $before = $this->ok($this->http('GET', 'finance/business/customerBalanceDetail', $details));
+        self::assertSame('pending', $before['opening_debt']['old_debt_state']);
+        self::assertNull($before['opening_debt']['total_due']);
+
+        $input = ['subject_id' => $customer['id'], 'mode' => 'direct', 'amount' => '265.50', 'as_of' => $today];
+        $preview = $this->ok($this->http('GET', 'finance/opening/customer/preview', $input));
+        self::assertTrue($preview['can_confirm']);
+        self::assertSame('0.00', $preview['period_net']);
+        self::assertSame('265.50', $preview['opening_amount']);
+        $confirm = $this->command($preview['expected_version']) + $input + ['basis' => $preview['basis']];
+        self::assertSame(0, $this->http('POST', 'finance/opening/customer/confirm', $confirm, self::HTTP_ACTORS[2])['code']);
+        $confirmed = $this->ok($this->http('POST', 'finance/opening/customer/confirm', $confirm));
+        self::assertSame('confirmed', $confirmed['old_debt_state']);
+        self::assertSame($confirmed, $this->ok($this->http('POST', 'finance/opening/customer/confirm', $confirm)));
+
+        $reopened = $this->ok($this->http('GET', 'finance/business/customerBalanceDetail', $details));
+        self::assertSame($tenant, $reopened['tenant_id']);
+        self::assertSame('265.50', $reopened['opening_debt']['total_due']);
+        self::assertSame('0.00', $reopened['opening_debt']['period_net']);
+        self::assertCount(1, $reopened['sources']);
+        $guide = $this->ok($this->http('GET', 'finance/opening/guide'));
+        self::assertTrue($guide['operating_started']);
+        self::assertSame('draft', $guide['opening']['status']);
+        self::assertSame($confirmed['expected_version'], $guide['opening']['version']);
+        $categories = $this->openingCards($guide['opening']['categories']);
+        self::assertSame(1, $categories['receipt']['count']);
+        self::assertSame('unknown', $categories['inventory']['review']['state']);
     }
 
     /** @dataProvider noneDraftHttpCases */
@@ -930,7 +678,7 @@ final class PreparationHttpWorkflowTest extends TestCase
         $beforeBook = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find();
         $beforePreparation = Db::name('finance_preparation')->where('tenant_id', self::HTTP_TENANTS[0])->find();
         $beforeActions = Db::name('finance_setup_action')->where('tenant_id', self::HTTP_TENANTS[0])->count();
-        $payload = $this->command($version) + ['category' => 'customer_refund'];
+        $payload = $this->command($version) + ['category' => 'receipt'];
         $result = $reviewEntry
             ? $this->http('POST', 'finance/opening/review/save', $payload + ['state' => 'none', 'evidence' => '核对没有'])
             : $this->http('POST', 'finance/opening/guide/card/save', $payload + ['choice' => 'none']);
@@ -946,7 +694,7 @@ final class PreparationHttpWorkflowTest extends TestCase
             self::assertSame($beforeActions, Db::name('finance_setup_action')->where('tenant_id', self::HTTP_TENANTS[0])->count());
         } else {
             $saved = $this->ok($result);
-            self::assertSame('none', array_column($saved['cards'], null, 'key')['customer_refund']['state']);
+            self::assertSame('none', $this->openingCards($saved['cards'])['receipt']['state']);
             self::assertSame((int)$beforeBook['version'] + 1, (int)$afterBook['version']);
             self::assertSame(json_decode($beforeBook['reviews'], true)['_editors'] ?? [],
                 json_decode($afterBook['reviews'], true)['_editors'] ?? []);
@@ -955,33 +703,33 @@ final class PreparationHttpWorkflowTest extends TestCase
 
     public static function noneDraftHttpCases(): array
     {
-        return ['本人稿' => [self::HTTP_ACTORS[0], 'customer_refund', false, true],
-            '他人稿' => [self::HTTP_ACTORS[1], 'customer_refund', false, true],
-            '同数字ID不同身份稿' => ['admin', 'customer_refund', false, true],
-            '他人稿/核对入口' => [self::HTTP_ACTORS[1], 'customer_refund', true, true],
+        return ['本人稿' => [self::HTTP_ACTORS[0], 'receipt', false, true],
+            '他人稿' => [self::HTTP_ACTORS[1], 'receipt', false, true],
+            '同数字ID不同身份稿' => ['admin', 'receipt', false, true],
+            '他人稿/核对入口' => [self::HTTP_ACTORS[1], 'receipt', true, true],
             '真正空态' => [self::HTTP_ACTORS[0], null, false, false],
-            '不同事项稿' => [self::HTTP_ACTORS[1], 'advance', false, false]];
+            '不同事项稿' => [self::HTTP_ACTORS[1], 'inventory', false, false]];
     }
 
     public function test_none_success_replay_keeps_original_fact_and_current_permission_after_another_actor_drafts(): void
     {
         $start = $this->start();
-        $payload = $this->command($start['opening']['version']) + ['category' => 'customer_refund', 'choice' => 'none'];
+        $payload = $this->command($start['opening']['version']) + ['category' => 'receipt', 'choice' => 'none'];
         $first = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $payload));
         $draft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($first['opening']['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => ['entry_contract' => 2,
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => ['entry_contract' => 2,
                 'amount' => '123.45', 'details' => ['origin_reference' => 'PRIVATE-REPLAY-DRAFT']]], self::HTTP_ACTORS[1]));
         $book = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find();
         $actions = Db::name('finance_setup_action')->where('tenant_id', self::HTTP_TENANTS[0])->count();
         $replay = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $payload));
         self::assertSame($first['opening']['version'], $replay['opening']['version']);
-        self::assertSame('none', array_column($replay['cards'], null, 'key')['customer_refund']['state']);
+        self::assertSame('none', $this->openingCards($replay['cards'])['receipt']['state']);
         self::assertSame($book, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find());
         self::assertSame(0, $this->http('POST', 'finance/opening/guide/card/save', $this->command($draft['version']) +
-            ['category' => 'customer_refund', 'choice' => 'none'])['code']);
+            ['category' => 'receipt', 'choice' => 'none'])['code']);
         Db::name('tenant_member')->where('tenant_id', self::HTTP_TENANTS[0])->where('user_id', self::HTTP_ACTORS[0])->update(['role' => 'member']);
         $denied = $this->http('POST', 'finance/opening/guide/card/save', $payload);
-        self::assertSame(0, $denied['code']); self::assertSame([], $denied['data']);
+        self::assertSame(0, $denied['code']); self::assertSame(['requires_store'=>true], $denied['data']);
         self::assertSame($book, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find());
         self::assertSame($actions, Db::name('finance_setup_action')->where('tenant_id', self::HTTP_TENANTS[0])->count());
     }
@@ -996,22 +744,22 @@ final class PreparationHttpWorkflowTest extends TestCase
             $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('editor-cleared-customer')));
             $form['subject_id'] = $customer['id'];
             $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($guide['opening']['version']) +
-                ['category' => 'customer_refund'] + $form));
+                ['category' => 'receipt'] + $form));
             $guide = $this->ok($this->http('GET', 'finance/opening/guide'));
             if ($editExisting) { $form['id'] = $saved['items'][0]['id']; }
         }
-        $confirmation = $this->command($guide['opening']['version']) + ['category' => 'customer_refund',
+        $confirmation = $this->command($guide['opening']['version']) + ['category' => 'receipt',
             'choice' => $choice, 'evidence' => '原核清说明'];
         $confirmed = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $confirmation));
         $baseline = $this->ok($this->http('POST', 'finance/opening/guide/evidence/save',
-            $this->command($confirmed['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '独立补充说明']));
+            $this->command($confirmed['opening']['version']) + ['category' => 'receipt', 'evidence' => '独立补充说明']));
         $opening = $this->ok($this->http('GET', 'finance/opening'));
         $categories = $opening['categories'];
         $preparation = Db::name('finance_preparation')->where('tenant_id', self::HTTP_TENANTS[0])->find();
         $version = $opening['version'];
         foreach (['new', 'change', 'clear'] as $step) {
             if ($step === 'change') { $form['amount'] = '37.80'; }
-            $payload = $this->command($version) + ['editing_draft' => true, 'category' => 'customer_refund',
+            $payload = $this->command($version) + ['editing_draft' => true, 'category' => 'receipt',
                 'form' => $step === 'clear' ? [] : $form];
             if ($step === 'clear') { $payload['clear'] = true; }
             $snapshot = $this->ok($this->http('POST', 'finance/opening/item/save', $payload, $editorActor));
@@ -1022,18 +770,18 @@ final class PreparationHttpWorkflowTest extends TestCase
             self::assertSame($opening['guide'], $snapshot['guide']);
             self::assertSame($preparation, Db::name('finance_preparation')->where('tenant_id', self::HTTP_TENANTS[0])->find());
             $current = $this->ok($this->http('GET', 'finance/opening/guide'));
-            $card = array_column($current['cards'], null, 'key')['customer_refund'];
+            $card = $this->openingCards($current['cards'])['receipt'];
             self::assertSame($choice, $card['state']);
             self::assertSame('独立补充说明', $card['evidence']);
             self::assertSame($baseline['progress'], $current['progress']);
             self::assertSame($baseline['current_card'], $current['current_card']);
-            self::assertSame($step === 'clear' ? 0 : 1, (int)($snapshot['unfinished_editor_counts']['customer_refund'] ?? 0));
+            self::assertSame($step === 'clear' ? 0 : 1, (int)($snapshot['unfinished_editor_counts']['receipt'] ?? 0));
             if ($step === 'clear') { continue; }
             $book = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find();
             $actions = Db::name('finance_setup_action')->where('tenant_id', self::HTTP_TENANTS[0])->count();
             foreach (['finance/opening/guide/card/save' => ['choice' => $choice],
                 'finance/opening/review/save' => ['state' => $choice]] as $path => $decision) {
-                $refused = $this->http('POST', $path, $this->command($version) + ['category' => 'customer_refund'] + $decision);
+                $refused = $this->http('POST', $path, $this->command($version) + ['category' => 'receipt'] + $decision);
                 self::assertSame(0, $refused['code']);
                 self::assertSame([], $refused['data']);
                 self::assertStringNotContainsString('PRIVATE-EDITOR-FACT', json_encode($refused));
@@ -1041,9 +789,9 @@ final class PreparationHttpWorkflowTest extends TestCase
             self::assertSame($confirmed, $this->ok($this->http('POST', 'finance/opening/guide/card/save', $confirmation)));
             $otherActor = $editorActor === self::HTTP_ACTORS[0] ? 'admin' : self::HTTP_ACTORS[0];
             $other = $this->ok($this->http('GET', 'finance/opening', [], $otherActor));
-            self::assertArrayNotHasKey('customer_refund', $other['editor_drafts']);
+            self::assertArrayNotHasKey('receipt', $other['editor_drafts']);
             $wrongStore = $this->http('POST', 'finance/opening/item/save', $this->command($version) +
-                ['editing_draft' => true, 'category' => 'customer_refund', 'form' => $form], self::HTTP_ACTORS[2]);
+                ['editing_draft' => true, 'category' => 'receipt', 'form' => $form], self::HTTP_ACTORS[2]);
             self::assertSame(0, $wrongStore['code']);
             self::assertSame([], $wrongStore['data']);
             self::assertStringNotContainsString('PRIVATE-EDITOR-FACT', json_encode($wrongStore));
@@ -1071,16 +819,16 @@ final class PreparationHttpWorkflowTest extends TestCase
             $guide = $this->ok($this->http('POST', 'finance/opening/guide/card/save',
                 $this->command($guide['opening']['version']) + ['category' => $category, 'choice' => 'none']));
         }
-        self::assertSame(21, $guide['progress']['completed']);
+        self::assertSame(6, $guide['progress']['completed']);
         self::assertSame([], $guide['opening']['blockers']);
         $ownerDraft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($guide['opening']['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => ['entry_contract' => 2,
-                'details' => ['origin_reference' => 'PRIVATE-OWNER-FINAL-EDITOR']]]));
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => ['entry_contract' => 2,
+                'remark' => 'PRIVATE-OWNER-FINAL-EDITOR']]));
         $draft = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($ownerDraft['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => ['entry_contract' => 2,
-                'details' => ['origin_reference' => 'PRIVATE-FINAL-EDITOR']]], self::HTTP_ACTORS[1]));
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => ['entry_contract' => 2,
+                'remark' => 'PRIVATE-FINAL-EDITOR']], self::HTTP_ACTORS[1]));
         $current = $this->ok($this->http('GET', 'finance/opening/guide'));
-        self::assertSame(21, $current['progress']['completed']);
+        self::assertSame(6, $current['progress']['completed']);
         self::assertSame(['opening_editor_unfinished'], array_column($draft['blocker_details'], 'code'));
         $book = Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find();
         $refused = $this->http('POST', 'finance/opening/submit', $this->command($draft['version']));
@@ -1088,14 +836,14 @@ final class PreparationHttpWorkflowTest extends TestCase
         self::assertStringNotContainsString('PRIVATE-FINAL-EDITOR', json_encode($refused));
         self::assertSame($book, Db::name('finance_opening_book')->where('tenant_id', self::HTTP_TENANTS[0])->find());
         $ownCleared = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($draft['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => [], 'clear' => true]));
-        self::assertSame(1, $ownCleared['unfinished_editor_counts']['customer_refund']);
-        self::assertArrayNotHasKey('customer_refund', $ownCleared['editor_drafts']);
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => [], 'clear' => true]));
+        self::assertSame(1, $ownCleared['unfinished_editor_counts']['receipt']);
+        self::assertArrayNotHasKey('receipt', $ownCleared['editor_drafts']);
         self::assertStringNotContainsString('PRIVATE-FINAL-EDITOR', json_encode($ownCleared));
         $peer = $this->ok($this->http('GET', 'finance/opening', [], self::HTTP_ACTORS[1]));
-        self::assertSame('PRIVATE-FINAL-EDITOR', $peer['editor_drafts']['customer_refund']['form']['details']['origin_reference']);
+        self::assertSame('PRIVATE-FINAL-EDITOR', $peer['editor_drafts']['receipt']['form']['remark']);
         $cleared = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($ownCleared['version']) +
-            ['editing_draft' => true, 'category' => 'customer_refund', 'form' => [], 'clear' => true], self::HTTP_ACTORS[1]));
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => [], 'clear' => true], self::HTTP_ACTORS[1]));
         self::assertSame([], $cleared['blockers']);
         $submitted = $this->ok($this->http('POST', 'finance/opening/submit', $this->command($cleared['version'])));
         self::assertSame('pending', $submitted['status']);
@@ -1106,46 +854,19 @@ final class PreparationHttpWorkflowTest extends TestCase
         $guide = $this->start();
         $customer = $this->ok($this->http('POST', 'customer/add', $this->customer('editor-candidate-change')));
         $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($guide['opening']['version']) +
-            ['entry_contract' => 2, 'category' => 'receivable', 'subject_id' => $customer['id'], 'amount' => '20.00',
+            ['entry_contract' => 2, 'category' => 'receipt', 'subject_id' => $customer['id'], 'amount' => '20.00',
                 'details' => ['origin_reference' => '原欠款已核对']]));
         $confirmed = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $this->command($saved['version']) +
-            ['category' => 'receivable', 'choice' => 'complete', 'evidence' => '核清原说明']));
+            ['category' => 'receipt', 'choice' => 'complete', 'evidence' => '核清原说明']));
         $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($confirmed['opening']['version']) +
-            ['editing_draft' => true, 'category' => 'receivable', 'form' => ['entry_contract' => 2, 'amount' => '99.00']], 'admin'));
+            ['editing_draft' => true, 'category' => 'receipt', 'form' => ['entry_contract' => 2, 'amount' => '99.00']], 'admin'));
         Db::name('customer')->where('tenant_id', self::HTTP_TENANTS[0])->where('id', $customer['id'])->update(['order_receivable' => '50.00']);
         $changed = $this->ok($this->http('GET', 'finance/opening/guide'));
-        $card = array_column($changed['cards'], null, 'key')['receivable'];
+        $card = $this->openingCards($changed['cards'])['receipt'];
         self::assertSame('pending_review', $card['state']);
         self::assertContains('opening_guide_candidate_changed', array_column($card['blocker_details'], 'code'));
         self::assertContains('opening_editor_unfinished', array_column($card['blocker_details'], 'code'));
         self::assertSame('核清原说明', $card['evidence']);
-    }
-
-    public function test_deferred_matching_text_source_stays_incomplete_until_real_id_is_selected(): void
-    {
-        $start = $this->start();
-        $vendor = $this->ok($this->http('POST', 'supplier/add', ['supplier_name' => '分月真实来源收款方',
-            'idempotency_key' => 'deferred-real-source', 'expected_tenant_id' => self::HTTP_TENANTS[0]]));
-        $payable = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($start['opening']['version']) +
-            ['entry_contract' => 2, 'category' => 'expense_payable', 'subject_id' => $vendor['id'], 'amount' => '300',
-                'details' => ['origin_reference' => '已核实费用待付']]));
-        $source = $payable['items'][0];
-        $form = ['entry_contract' => 2, 'category' => 'deferred', 'subject_id' => $vendor['id'], 'amount' => '100',
-            'details' => ['expense_name' => '场租', 'origin_reference' => '原服务合同', 'remaining_only' => 'confirmed',
-                'unpaid_amount' => '100', 'payable_reference' => $source['source_reference'], 'service_start' => '2026-09',
-                'service_end' => '2026-10', 'schedule' => [['month' => '2026-09', 'amount' => '50'], ['month' => '2026-10', 'amount' => '50']]]];
-        $saved = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($payable['version']) + $form));
-        $refused = $this->http('POST', 'finance/opening/guide/card/save', $this->command($saved['version']) +
-            ['category' => 'deferred', 'choice' => 'complete']);
-        self::assertSame(0, $refused['code']);
-        self::assertStringContainsString('真实费用待付款', $refused['msg']);
-        $form['id'] = $saved['items'][1]['id'];
-        $form['details']['payable_item_id'] = (string)$source['id'];
-        $linked = $this->ok($this->http('POST', 'finance/opening/item/save', $this->command($saved['version']) + $form));
-        $confirmed = $this->ok($this->http('POST', 'finance/opening/guide/card/save', $this->command($linked['version']) +
-            ['category' => 'deferred', 'choice' => 'complete']));
-        self::assertSame('complete', array_column($confirmed['cards'], null, 'key')['deferred']['state']);
-        self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::HTTP_TENANTS[0])->count());
     }
 
     /** @dataProvider permissionBridgeTargets */
@@ -1163,27 +884,25 @@ final class PreparationHttpWorkflowTest extends TestCase
         try {
             $this->ok($this->http('POST', 'jxc/workforce/employee/save', $payload));
             $guide = $this->ok($this->http('GET', 'finance/opening/guide', [], self::HTTP_ACTORS[1]));
-            $salary = array_column($guide['cards'], null, 'category')['salary'];
-            self::assertFalse($salary['can_view']); self::assertFalse($salary['can_edit']);
+            self::assertArrayNotHasKey('salary',$this->openingCards($guide['cards']));
             self::assertSame(['finance.opening.prepare'], $this->bridgePeerState($id)['permissionKeys']);
         } finally {
             $this->ok($this->http('POST', 'jxc/workforce/employee/save', array_replace($payload, ['permission_keys' => $before['permissionKeys']])));
         }
         self::assertSame($before, $this->bridgePeerState($id));
         $guide = $this->ok($this->http('GET', 'finance/opening/guide', [], self::HTTP_ACTORS[1]));
-        $salary = array_column($guide['cards'], null, 'category')['salary'];
-        self::assertSame($target === 'salary', $salary['can_view']); self::assertSame($target === 'salary', $salary['can_edit']);
-        if (in_array($target, ['reimbursement', 'expense_payable', 'deferred'], true)) {
+        self::assertArrayNotHasKey('salary',$this->openingCards($guide['cards']));
+        if ($target === 'expense_payable') {
             self::assertSame(['finance.opening.prepare'], $before['permissionKeys']);
-            $card = array_column($guide['cards'], null, 'category')[$target];
+            $card = $this->openingCards($guide['cards'])[$this->openingEntryType($target)];
             self::assertTrue($card['can_view']); self::assertTrue($card['can_edit']);
-            self::assertSame(in_array($target, ['expense_payable', 'deferred'], true), array_column($guide['opening']['categories'], null, 'key')[$target]['can_create']);
+            self::assertSame($target === 'expense_payable', $this->openingCards($guide['opening']['categories'])[$this->openingEntryType($target)]['can_create']);
         }
     }
 
     public static function permissionBridgeTargets(): array
     {
-        return ['salary' => ['salary'], 'reimbursement' => ['reimbursement'], 'expense_payable' => ['expense_payable'], 'deferred' => ['deferred']];
+        return ['expense_payable' => ['expense_payable']];
     }
 
     private function seedBridgePeer(string $target): int
@@ -1191,8 +910,7 @@ final class PreparationHttpWorkflowTest extends TestCase
         $peer = self::HTTP_ACTORS[1];
         Db::name('tenant_member')->where('tenant_id', self::HTTP_TENANTS[0])->where('user_id', $peer)->update(['role' => 'member']);
         $permissions = match ($target) {
-            'salary' => ['finance.opening.prepare', 'finance.salary.view', 'finance.opening.salary.prepare'],
-            'reimbursement', 'expense_payable', 'deferred' => ['finance.opening.prepare'],
+            'expense_payable' => ['finance.opening.prepare'],
             default => throw new \RuntimeException('bridge_invalid_fixture_target'),
         };
         $id = $this->grant($peer, $permissions);
@@ -1249,8 +967,25 @@ final class PreparationHttpWorkflowTest extends TestCase
         return $response['data'];
     }
 
+    /** 按当前 entry_type 查找用途卡，响应本身始终保留六类公共结构。 */
+    private function openingCards(array $groups): array
+    {
+        $cards=[];
+        foreach ($groups as $group) { foreach ($group['variants'] ?? [$group] as $card) { $cards[$card['entry_type'] ?? $card['key']]=$card; } }
+        return $cards;
+    }
+    private function openingEntryType(string $purpose): string
+    {
+        return ['receivable'=>'receipt','payable'=>'payment:supplier_payable','expense_payable'=>'payment:expense_payable','equipment'=>'payment:equipment','loan'=>'payment:loan',
+            'customer_refund'=>'refund:out:sales','supplier_refund'=>'refund:in:purchase','expense_refund'=>'refund:in:expense','equipment_refund'=>'refund:in:equipment'][$purpose] ?? $purpose;
+    }
+
     private function http(string $method, string $path, array $payload = [], $actor = self::HTTP_ACTORS[0]): array
     {
+        if (str_starts_with($path, 'finance/opening') && isset($payload['category'])) {
+            $entryType=$payload['entry_type'] ?? $this->openingEntryType($payload['category']);
+            $payload['category']=explode(':',$entryType)[0]; $payload['entry_type']=$entryType;
+        }
         $url = self::$baseUrl . $path;
         $headers = ['Content-Type: application/json'];
         if ($actor !== null) { $headers[] = 'token: ' . $this->tokens[$actor]; }

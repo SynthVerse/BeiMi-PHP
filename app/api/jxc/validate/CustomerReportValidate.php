@@ -47,7 +47,7 @@ class CustomerReportValidate extends BaseValidate
         'workspace_version' => 'require|integer|egt:0',
         'quantities' => 'array',
         'sales' => 'array',
-        'intent' => 'in:save,save_and_deliver',
+        'intent' => 'in:save,save_draft,save_and_deliver',
         'delivery' => 'array',
         'notes' => 'array',
     ];

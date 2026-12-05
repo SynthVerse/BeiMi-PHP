@@ -29,8 +29,7 @@ final class DeliveryVariantLogic extends BaseLogic
     private static function execute(array $params, string $deliveryMethod, string $requiredEventType, bool $ownsTransaction): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.confirm')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         try { $params = DeliveryQuantityFacts::prepare($params); }

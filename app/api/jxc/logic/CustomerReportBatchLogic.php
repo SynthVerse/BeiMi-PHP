@@ -14,7 +14,7 @@ class CustomerReportBatchLogic extends BaseLogic
     public static function start(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.create')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tenantId = self::tenantId();
@@ -87,7 +87,7 @@ class CustomerReportBatchLogic extends BaseLogic
     public static function detail(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.view')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         return self::detailById((int)($params['id'] ?? 0));
@@ -97,7 +97,7 @@ class CustomerReportBatchLogic extends BaseLogic
     private static function transition(array $params, string $target): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.edit')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['id'] ?? 0);

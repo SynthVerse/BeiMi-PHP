@@ -17,7 +17,7 @@ final class GoodsMaintenanceAuthorizationContractTest extends TestCase
             $service,
         );
         self::assertStringContainsString(
-            'StoreMembershipService::isTenantAdmin($userId, $tenantId)',
+            'StoreMembershipService::isOperatingOwner($userId, $tenantId)',
             $service,
         );
         self::assertStringNotContainsString(
@@ -26,12 +26,12 @@ final class GoodsMaintenanceAuthorizationContractTest extends TestCase
         );
     }
 
-    public function test_current_permissions_exposes_goods_maintenance_to_the_create_page(): void
+    public function test_tenant_admin_goods_maintenance_keeps_its_own_menu_authority(): void
     {
-        $logic = self::source('app/api/jxc/logic/WorkforceLogic.php');
-
-        self::assertStringContainsString("'key' => 'goods.maintain'", $logic);
-        self::assertStringContainsString("'name' => '商品维护'", $logic);
+        $service = self::source('app/common/service/goods/GoodsMaintenancePermissionService.php');
+        self::assertStringContainsString("public const MAINTAIN_PERMISSION = 'goods.tenant_goods/add';", $service);
+        self::assertStringContainsString('AuthLogic::getAuthByAdminId($adminId)', $service);
+        self::assertStringNotContainsString('employee_permission', $service);
     }
 
     private static function source(string $path): string

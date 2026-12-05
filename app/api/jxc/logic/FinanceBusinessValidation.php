@@ -9,7 +9,7 @@ use think\facade\Db;
 /** 核对收付款的少量共用规则；options 与正式领域校验使用同一份定义。 */
 final class FinanceBusinessValidation
 {
-    private const TYPES = ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'advance_allocate', 'customer_credit_allocate', 'receivable_due', 'payable_due', 'supplier_payment', 'supplier_refund', 'supplier_credit_allocate', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund', 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'bad_debt', 'recovery_termination', 'salary_payment', 'reimbursement_payment', 'expense_refund', 'equipment_payment', 'equipment_refund', 'recovery_receipt'];
+    private const TYPES = ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'advance_allocate', 'customer_credit_allocate', 'receivable_due', 'payable_due', 'supplier_payment', 'supplier_refund', 'supplier_credit_allocate', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund', 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'bad_debt', 'recovery_termination', 'expense_refund', 'equipment_payment', 'equipment_refund', 'recovery_receipt'];
     private const CONFIRM_ACTIONS = ['record', 'confirm', 'correct'];
     private const REASON_LIMIT = 1000;
     private const EVIDENCE_LIMIT = 12;

@@ -72,8 +72,8 @@ final class FinanceWorkbench
         $tenant = FinanceAccess::tenant(); $changes = Db::name('finance_entry')->where('tenant_id', $tenant)->where('metric', 'balance')->field('source_ref,SUM(amount) AS delta')->group('source_ref')->buildSql();
         $amount = '0.00'; $count = 0;
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-            $row = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                ->where('s.tenant_id', $tenant)->whereIn('s.category', $categories)->whereRaw('s.amount+COALESCE(b.delta,0)>0')
+            $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")->where('s.tenant_id', $tenant);
+            $row = FinanceOpeningSourceCategory::constrain($query, $kind, $categories, 's.')->whereRaw('s.amount+COALESCE(b.delta,0)>0')
                 ->field('COALESCE(SUM(s.amount+COALESCE(b.delta,0)),0) AS amount,COUNT(*) AS count')->find();
             $amount = bcadd($amount, (string)$row['amount'], 2); $count += (int)$row['count'];
         }

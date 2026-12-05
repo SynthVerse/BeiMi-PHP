@@ -33,10 +33,6 @@ final class FinancePayments
         if ($type === 'equipment_refund_adjustment') { return FinanceEquipmentRefunds::adjust($this->ledger, $document, $data); }
         if ($type === 'equipment_purchase') { return FinanceEquipment::confirm($this->ledger, $document, $data); }
         if ($type === 'equipment_adjustment') { return FinanceEquipment::adjust($this->ledger, $document, $data); }
-        if ($type === 'salary_adjustment') { return FinanceSalaries::adjust($this->ledger, $document, $data); }
-        if ($type === 'salary_expense') { return FinanceSalaries::confirm($this->ledger, $document, $data); }
-        if ($type === 'employee_expense') { return FinanceEmployeeExpenses::confirm($this->ledger, $document, $data); }
-        if ($type === 'employee_expense_adjustment') { return FinanceEmployeeExpenses::adjust($this->ledger, $document, $data); }
         if ($type === 'expense_recurring_plan') { return FinanceRecurringExpenses::confirmPlan($document, $data); }
         if ($type === 'expense_recurring_plan_change') { return FinanceRecurringPlanChanges::confirm($document, $data); }
         if ($type === 'expense_recurring_none') { return FinanceRecurringExpenses::confirmNone($document, $data); }
@@ -80,7 +76,7 @@ final class FinancePayments
         }
         $amount = FinanceValue::money($data['amount'] ?? null);
         $subjectId = FinanceValue::id($data['subject_id'] ?? 0);
-        $nameColumn = ['customer' => 'customer_name', 'vendor' => 'supplier_name', 'employee' => 'name'][$policy['subject']];
+        $nameColumn = ['customer' => 'customer_name', 'vendor' => 'supplier_name'][$policy['subject']];
         $query = Db::name($policy['subject'])->where('tenant_id', $this->tenantId)->where('id', $subjectId);
         if ($policy['subject'] === 'customer') { $query->where('parent_id', 0); }
         $subject = $query->field('id,' . $nameColumn . ' AS name')->find();

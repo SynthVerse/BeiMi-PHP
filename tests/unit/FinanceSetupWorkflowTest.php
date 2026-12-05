@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace tests\unit;
 
 use app\api\jxc\logic\FinanceSetupLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
 
@@ -100,39 +99,15 @@ final class FinanceSetupWorkflowTest extends TestCase
         self::assertStringContainsString('同名账户', FinanceSetupLogic::getError());
     }
 
-    public function test_employee_can_only_prepare_with_explicit_permission_and_cannot_manage_accounts(): void
+    public function test_non_owner_cannot_prepare_finance_or_manage_accounts(): void
     {
-        $employee = WorkforceLogic::saveEmployee([
-            'name' => '财务准备测试员', 'mobile' => '13800009925', 'bind_user_id' => 996925,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.opening.prepare'],
-        ]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID];
         request()->jxcFromUserToken = true;
         request()->userId = 996925;
         request()->adminId = 0;
         self::assertFalse(FinanceSetupLogic::accounts());
         self::assertFalse(FinanceSetupLogic::saveAccount($this->account()));
-        self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command('employee-opening-1') + ['activation_date' => '2026-09-01']));
-        self::assertFalse(FinanceSetupLogic::workbench()['capabilities']['manage_accounts']);
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
-        self::assertFalse(FinanceSetupLogic::preparation());
-        self::assertFalse(FinanceSetupLogic::savePreparation($this->command('employee-opening-1') + ['activation_date' => '2026-09-01']));
-    }
-
-    public function test_nonroot_backend_identity_cannot_inherit_a_same_number_employee_permission(): void
-    {
-        $employee = WorkforceLogic::saveEmployee([
-            'name' => '同号身份测试员', 'mobile' => '13800009926', 'bind_user_id' => 996926,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.opening.prepare'],
-        ]);
-        self::assertNotFalse($employee);
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID];
-        request()->jxcFromUserToken = false;
-        request()->userId = 996926;
-        request()->adminId = 996926;
-        self::assertFalse(FinanceSetupLogic::preparation());
-        self::assertFalse(FinanceSetupLogic::workbench()['capabilities']['prepare_opening']);
+        self::assertFalse(FinanceSetupLogic::savePreparation($this->command('non-owner-prepare') + ['activation_date' => '2026-09-01']));
     }
 
     /** @dataProvider invalidDates */

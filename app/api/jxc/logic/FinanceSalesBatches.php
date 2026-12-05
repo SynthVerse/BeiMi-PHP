@@ -29,7 +29,7 @@ final class FinanceSalesBatches
         if (bccomp($result['rounding_amount'] ?? '0', '0', 2) > 0) { FinanceAccess::require('finance.sales.rounding'); }
         foreach ($result['lines'] ?? [] as $line) {
             if (!empty($line['due_override_applied'])) { FinanceAccess::require('finance.sales.due_override'); }
-            if (bccomp($line['weight_difference'] ?? '0', '0', 4) !== 0) { FinanceAccess::require('', true); }
+            if (($line['quantity_mode'] ?? '') === 'manual' || bccomp($line['weight_difference'] ?? '0', '0', 4) !== 0) { FinanceAccess::require('', true); }
         }
     }
 
@@ -105,7 +105,7 @@ final class FinanceSalesBatches
                 }
                 $pricing = FinanceSalesQuantity::price($pricingSource, $item);
                 $covered = $pricing['covered_weight']; $weight = $pricing['settlement_weight'];
-                $quantity = $pricing['settlement_quantity']; $difference = $pricing['weight_difference'];
+                $quantity = $pricing['settlement_quantity']; $difference = $pricing['quantity_difference'];
             } else {
                 if (isset($item['price_unit_id']) || isset($item['settlement_quantity'])) { throw new \DomainException('历史交付缺少独立数量事实，只能沿原重量方式结算'); }
                 $covered = self::weight($item['covered_weight'] ?? null); $weight = self::weight($item['settlement_weight'] ?? null, true);
@@ -113,12 +113,15 @@ final class FinanceSalesBatches
                 $quantity = $weight; $difference = bcsub($weight, $covered, 4);
             }
             $differenceReason = '';
-            if (bccomp($difference, '0', 4) !== 0) { if (!$approval) { FinanceAccess::require('', true); } $differenceReason = FinanceValue::text($item['difference_reason'] ?? '', 1000, !$approval); }
+            $hasDifference = $difference !== null && bccomp($difference, '0', 4) !== 0;
+            if (!$approval && (($pricing['quantity_mode'] ?? '') === 'manual' || $hasDifference)) { FinanceAccess::require('', true); }
+            if ($hasDifference) { $differenceReason = FinanceValue::text($item['difference_reason'] ?? '', 1000, !$approval); }
             $price = FinanceValue::money($item['price'] ?? null, true);
             if (bccomp($quantity, '0', 4) === 0 && bccomp($price, '0', 2) > 0) { throw new \DomainException('免费、赠送或赔偿应明确零价及原因，不能用零计费重量代替'); }
             $zeroReason = bccomp($price, '0', 2) === 0 ? FinanceValue::text($item['zero_price_reason'] ?? '', 500, !$approval) : '';
             $calculation = FinanceSalesPrecision::amount($quantity, $price, $precision['actual_mode']);
             if (($source['fact_version'] ?? 1) >= 2) {
+                $pricing['quantity_difference_amount'] = $difference === null ? null : FinanceSalesPrecision::quantityDifferenceAmount($difference, $price, $precision['actual_mode']);
                 $returns = FinanceCustomerReturnPricing::adjustment($source, $item, $before[$delivery] ?? null, $price, $quantity, $precision['actual_mode']);
                 $calculation['gross_sales_amount'] = $calculation['amount'];
                 $calculation['amount'] = bcsub($calculation['amount'], $returns['return_amount'], 2);
@@ -145,7 +148,7 @@ final class FinanceSalesBatches
             if ($due && $due < $source['date']) { throw new \DomainException('付款日不能早于实际交付日'); }
             $ledger->postingMonth($source['date']);
             $lines[] = array_merge($source, $calculation, $pricing, ['covered_weight' => $covered, 'settlement_weight' => $weight, 'price' => $price,
-                'weight_difference' => $difference, 'difference_reason' => $differenceReason, 'zero_price_reason' => $zeroReason,
+                'weight_difference' => $pricing ? $pricing['weight_difference'] : $difference, 'difference_reason' => $differenceReason, 'zero_price_reason' => $zeroReason,
                 'terms' => $terms, 'due_date' => $due, 'due_override_reason' => $dueReason, 'due_override_applied' => $dueApplied, 'receivable_sources' => $receivableSources]);
             $goods = bcadd($goods, $calculation['amount'], 2); $automatic = bcadd($automatic, $calculation['automatic_rounding_difference'], 6);
         }

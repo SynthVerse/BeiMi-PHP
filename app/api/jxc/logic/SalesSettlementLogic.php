@@ -19,8 +19,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function detail(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $orderId = self::positiveInteger($params['id'] ?? null);
@@ -35,8 +34,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function preparePrint(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $orderId = self::positiveInteger($params['id'] ?? null);
@@ -194,8 +192,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function printResult(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $orderId = self::positiveInteger($params['id'] ?? null);
@@ -261,8 +258,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function lists(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $status = trim((string)($params['status'] ?? 'pending'));
@@ -312,8 +308,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function weightDifferenceTodos(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $status = trim((string)($params['status'] ?? 'open'));
@@ -349,8 +344,7 @@ final class SalesSettlementLogic extends BaseLogic
     public static function submit(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.bill')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $request = self::normalizeSubmitRequest($params);
@@ -1514,7 +1508,7 @@ final class SalesSettlementLogic extends BaseLogic
 
     private static function isHighestAuthority(): bool
     {
-        return WorkforceLogic::currentPermissions()['is_admin'];
+        return FinanceAccess::owner();
     }
 
     private static function fingerprint(array $value): string

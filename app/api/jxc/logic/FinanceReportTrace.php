@@ -19,7 +19,6 @@ final class FinanceReportTrace
         elseif ($kind === 'source' || ($kind === 'cost' && str_starts_with($target, 'opening:'))) {
             $reference = $kind === 'source' ? $target : 'o:' . substr($target, 8);
             $source = $ledger->source($reference);
-            if ($source['category'] === 'salary') { FinanceAccess::require('finance.salary.view'); }
             $sourceRefs[] = $reference;
             if ($source['document_id']) { $documentIds[] = $source['document_id']; }
         }
@@ -77,6 +76,7 @@ final class FinanceReportTrace
         $documents = []; $allowedIds = [];
         if ($documentIds) {
             foreach (Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('id', array_unique($documentIds))->where('status', 'confirmed')->order('id')->select()->toArray() as $document) {
+                if (!isset(FinanceDocumentPolicy::TYPES[$document['type']])) { continue; }
                 $allowed = true;
                 try { FinanceDocumentPolicy::read($document['type']); } catch (\DomainException) { $allowed = false; }
                 $fact = $allowed ? FinanceValue::decode($document['confirmed_result']) : []; $payload = $allowed ? FinanceValue::decode($document['payload']) : [];

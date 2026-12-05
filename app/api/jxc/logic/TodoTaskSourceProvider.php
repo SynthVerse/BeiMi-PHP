@@ -15,33 +15,10 @@ final class TodoTaskSourceProvider
         $buffer = new TodoItemBuffer($source, 'task', $limit, $after, $filters);
         match ($source) {
             'S01' => self::reports($buffer),
-            'S03' => self::tasks($buffer),
             'S28' => self::pendingGoods($buffer),
             default => null,
         };
         return $buffer->finish();
-    }
-
-    private static function tasks(TodoItemBuffer $buffer): void
-    {
-        if (!FinanceAccess::has('task.control')) { return; }
-        $excluded = ['blocked', 'printable', 'print_failed', 'recovered', 'ready_to_bill', 'completed', 'cancelled'];
-        self::taskChunks(static fn($query) => $query->whereNotIn('t.status', $excluded)
-            ->where(static fn($query) => $query->where('t.task_type', 'exception')->whereOr('t.exception_code', '<>', ''))
-            ->whereNotLike('t.source_key', '%:delivery'), static function (array $row) use ($buffer): void {
-                $code = (string)$row['exception_code'];
-                if (in_array($code, ['missing_inventory_shortage_process', 'missing_delivery_process'], true)
-                    && !FinanceAccess::has('process.manage')) { return; }
-                if (in_array($code, ['missing_remark', 'unrecognized_remark'], true)
-                    && !FinanceAccess::has('report.remark')) { return; }
-                $date = (string)($row['delivery_date'] ?? '') ?: self::dateFromTime((int)$row['create_time']);
-                $buffer->add(self::item('task:' . $row['id'], 'fulfillment_task', (int)$row['id'],
-                    '任务待处理：' . self::taskName($row), (string)$row['customer_name'],
-                    $date, null,
-                    (string)$row['status'] . ((string)$row['exception_code'] !== '' ? ' / ' . (string)$row['exception_code'] : ''),
-                    '查看任务', 'fulfillment_task', ['id' => (int)$row['id'], 'report_id' => (int)$row['report_id'],
-                        'delivery_date' => $date]));
-            });
     }
 
     private static function reports(TodoItemBuffer $buffer): void
@@ -166,20 +143,6 @@ final class TodoTaskSourceProvider
     }
 
     /** @param callable(object):object $scope @param callable(array):void $consume */
-    private static function taskChunks(callable $scope, callable $consume): void
-    {
-        $last = 0;
-        do {
-            $query = Db::name('fulfillment_task')->alias('t')
-                ->leftJoin('fulfillment_task_group g', 'g.tenant_id=t.tenant_id AND g.id=t.group_id')
-                ->where('t.tenant_id', FinanceAccess::tenant())->where('t.id', '>', $last)
-                ->field('t.*,g.delivery_date');
-            $rows = $scope($query)->order('t.id')->limit(500)->select()->toArray();
-            foreach (TodoQueryBudget::candidates($rows) as $row) { $last = (int)$row['id']; $consume($row); }
-        } while (count($rows) === 500);
-    }
-
-    /** @param callable(object):object $scope @param callable(array):void $consume */
     private static function chunks(string $table, callable $scope, callable $consume): void
     {
         $last = 0;
@@ -195,11 +158,6 @@ final class TodoTaskSourceProvider
     {
         foreach ($permissions as $permission) { if (FinanceAccess::has($permission)) { return true; } }
         return false;
-    }
-
-    private static function taskName(array $row): string
-    {
-        return trim((string)$row['goods_name'] . ' ' . (string)$row['requirement']) ?: ('任务 #' . $row['id']);
     }
 
     private static function dateFromTime(int $time): ?string { return $time > 0 ? date('Y-m-d', $time) : null; }

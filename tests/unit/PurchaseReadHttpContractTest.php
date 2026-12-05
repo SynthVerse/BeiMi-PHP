@@ -6,7 +6,6 @@ namespace tests\unit;
 
 use app\api\jxc\logic\CustomerReportLogic;
 use app\api\jxc\logic\PurchasePlanLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use tests\support\IsolatedDatabaseGuard;
 use think\facade\Db;
@@ -183,7 +182,6 @@ final class PurchaseReadHttpContractTest extends TestCase
         array $products = [['采购读取鲈鱼', 'PURCHASE-HTTP', '100', '斤']],
         string $key = 'purchase-http-demand'
     ): array {
-        WorkforceLogic::saveProcess(['name' => '采购', 'trigger_type' => 'inventory_shortage', 'is_enabled' => 1, 'sort' => 1]);
         $customer = $this->createCustomer('采购读取客户');
         $warehouse = $this->createCustomerReportWarehouse('采购读取仓');
         $baseUnit = $this->createCustomerReportUnit('斤');

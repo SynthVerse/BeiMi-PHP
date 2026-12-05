@@ -183,7 +183,7 @@ final class CustomerReportQuantityService
                     $reserved = $target;
                 }
                 if (bccomp($lossTotal, '0', 4) > 0) {
-                    if (!WorkforceLogic::requirePermission('delivery.confirm')) { throw new \DomainException('加工损耗出库需要交付库存确认权限'); }
+                    if (!FinanceAccess::requireOperator()) { throw new \DomainException('加工损耗出库需要交付库存确认权限'); }
                     if (bccomp($reserved, $target, 4) < 0) { throw new \DomainException('加工取料库存不足，请先核实实物来源'); }
                 }
                 foreach ($normalized as $groupId => $facts) {
@@ -239,10 +239,6 @@ final class CustomerReportQuantityService
         $source['quantity_facts_snapshot'] = null; $source['final_actual_weight'] = null; $source['processing_loss_flow_id'] = 0;
         $source['create_time'] = $source['update_time'] = time();
         $id = (int)Db::name('customer_report_processing_group')->insertGetId($source);
-        foreach (Db::name('customer_report_processing_group_process')->where('tenant_id', $tenant)->where('processing_group_id', $sourceId)->select()->toArray() as $process) {
-            unset($process['id']); $process['processing_group_id'] = $id;
-            Db::name('customer_report_processing_group_process')->insert($process);
-        }
         return $id;
     }
 }

@@ -8,6 +8,7 @@ use app\api\jxc\logic\GoodsDimensionLogic;
 use app\api\jxc\logic\GoodsLogic;
 use app\api\jxc\logic\GoodsSkuLogic;
 use app\api\jxc\logic\GoodsSpecificationLogic;
+use app\api\jxc\logic\GoodsUnitLogic;
 use app\api\jxc\logic\CustomerReportLineService;
 use app\api\jxc\logic\SalesOrderLogic;
 use app\api\jxc\logic\WarehouseSkuBalanceService;
@@ -305,6 +306,56 @@ final class GoodsDimensionLogicTest extends TestCase
         Db::name('goods_unit')->where('tenant_id', self::TENANT_ID)->where('id', $base)->update(['status' => 0]);
         self::assertFalse(GoodsLogic::edit(['id' => $goodsId, 'name' => '字典停用不应保存', 'default_order_unit_id' => $base]));
         self::assertSame('停用绑定不能默认', GoodsLogic::detail(['id' => $goodsId])['name']);
+    }
+
+    public function test_preferred_order_unit_can_be_any_available_unit_and_defaults_to_the_only_remaining_unit(): void
+    {
+        $jin = $this->createCustomerReportUnit('斤');
+        $piece = $this->createCustomerReportUnit('条');
+        $box = $this->createCustomerReportUnit('箱');
+        $bindings = [
+            ['unit_id' => $jin, 'is_base_unit' => 1],
+            ['unit_id' => $piece],
+            ['unit_id' => $box],
+        ];
+        $created = GoodsLogic::add([
+            'name' => '可按斤和条报货的鲈鱼', 'unit_id' => $jin, 'bound_units' => $bindings,
+            'default_order_unit_id' => $jin, 'default_pricing_unit_id' => $jin,
+        ]);
+        self::assertIsArray($created, GoodsLogic::getError());
+        $id = (int)$created['id'];
+        self::assertSame([$jin, $piece, $box], array_column($created['goods']['bound_units'], 'unit_id'));
+        self::assertTrue(GoodsLogic::edit(['id' => $id, 'default_order_unit_id' => $piece]), GoodsLogic::getError());
+        self::assertTrue(GoodsLogic::edit(['id' => $id, 'default_order_unit_id' => $box]), GoodsLogic::getError());
+        self::assertFalse(GoodsLogic::edit(['id' => $id, 'bound_units' => [$bindings[0], $bindings[1]]]));
+        self::assertSame('请选择手工报货首选', GoodsLogic::getError());
+        $disabled = $bindings;
+        $disabled[1]['status'] = 0;
+        self::assertFalse(GoodsLogic::edit(['id' => $id, 'bound_units' => $disabled, 'default_order_unit_id' => $piece]));
+        $current = GoodsLogic::detail(['id' => $id]);
+        self::assertSame([$jin, $piece, $box], array_column($current['bound_units'], 'unit_id'));
+        self::assertSame($box, (int)$current['default_order_unit_id']);
+
+        self::assertTrue(GoodsLogic::edit(['id' => $id, 'bound_units' => [$bindings[0]]]), GoodsLogic::getError());
+        $saved = GoodsLogic::detail(['id' => $id]);
+        self::assertSame([$jin], array_column($saved['bound_units'], 'unit_id'));
+        self::assertSame($jin, (int)$saved['default_order_unit_id']);
+        self::assertSame($jin, (int)$saved['unit_id']);
+        self::assertSame($jin, (int)$saved['default_pricing_unit_id']);
+
+        $disabledBase = $bindings;
+        $disabledBase[0]['status'] = 0;
+        self::assertFalse(GoodsLogic::edit(['id' => $id, 'bound_units' => $disabledBase]));
+        self::assertSame('库存基础单位必须启用', GoodsLogic::getError());
+
+        self::assertTrue(GoodsLogic::edit(['id' => $id, 'bound_units' => $bindings]), GoodsLogic::getError());
+        self::assertTrue(GoodsUnitLogic::edit(['id' => $box, 'status' => 0]), GoodsUnitLogic::getError());
+        $retired = GoodsLogic::unitsBinding(['goods_id' => $id]);
+        self::assertSame([1, 0], [(int)$retired[2]['status'], (int)$retired[2]['unit_enabled']]);
+        self::assertTrue(GoodsLogic::edit(['id' => $id, 'name' => '重命名鲈鱼', 'bound_units' => $retired]), GoodsLogic::getError());
+        self::assertTrue(GoodsUnitLogic::edit(['id' => $box, 'status' => 1]), GoodsUnitLogic::getError());
+        $available = GoodsLogic::unitsBinding(['goods_id' => $id]);
+        self::assertSame([1, 1], [(int)$available[2]['status'], (int)$available[2]['unit_enabled']]);
     }
 
     public function test_reordering_product_dimensions_does_not_change_sku_identity(): void

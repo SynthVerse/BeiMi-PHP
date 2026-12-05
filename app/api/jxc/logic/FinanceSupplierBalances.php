@@ -18,8 +18,10 @@ final class FinanceSupplierBalances
         $parts = []; $fields = [];
         $changes = Db::name('finance_entry')->where('tenant_id', $tenant)->where('metric', 'balance')->field('source_ref,SUM(amount) AS delta')->group('source_ref')->buildSql();
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-            $parts[] = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                ->where('s.tenant_id', $tenant)->whereIn('s.category', self::CATEGORIES)->field('s.subject_id,s.category,s.amount+COALESCE(b.delta,0) AS balance')->buildSql();
+            $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")->where('s.tenant_id', $tenant);
+            $category = FinanceOpeningSourceCategory::projection($kind, self::CATEGORIES, 's.');
+            $parts[] = FinanceOpeningSourceCategory::constrain($query, $kind, self::CATEGORIES, 's.')
+                ->field("s.subject_id,{$category} AS category,s.amount+COALESCE(b.delta,0) AS balance")->buildSql();
         }
         foreach (self::CATEGORIES as $category) { $fields[] = "SUM(CASE WHEN category='{$category}' THEN balance ELSE 0 END) AS {$category}"; }
         $summary = '(SELECT subject_id,' . implode(',', $fields) . ' FROM (' . implode(' UNION ALL ', $parts) . ') AS src GROUP BY subject_id)';

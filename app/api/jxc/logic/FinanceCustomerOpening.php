@@ -15,7 +15,7 @@ final class FinanceCustomerOpening
         $reviews = FinanceValue::decode($book['reviews'] ?? '{}');
         $known = isset($reviews['_customer_debts'][$customer]) || (isset($reviews['_receivable_customer_limit'])
             ? $customer <= $reviews['_receivable_customer_limit'] : ($book['status'] ?? '') === 'active');
-        $opening = (string)(Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'receivable','subject_id'=>$customer])->sum('amount') ?: '0');
+        $opening = (string)(Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'receipt','subject_id'=>$customer])->sum('amount') ?: '0');
         $net = bcsub($receivable, $unallocated, 2);
         return ['old_debt_state'=>$known ? 'confirmed' : 'pending', 'opening_amount'=>$known ? bcadd($opening,'0',2) : null,
             'period_net'=>bcsub($net, $opening, 2), 'unallocated_amount'=>$unallocated, 'total_due'=>$known ? $net : null];
@@ -51,7 +51,7 @@ final class FinanceCustomerOpening
         $state = self::position($tenant,$customer,$receivable['closing'],$repayment['closing']);
         $reason = '';
         if ($state['old_debt_state'] === 'confirmed') { $reason = '该客户开始使用前欠款已确认'; }
-        elseif (Db::name('finance_opening_item')->where(['tenant_id'=>$tenant,'category'=>'receivable','subject_id'=>$customer])->count()) { $reason = '该客户已有期初草稿，请先在接续清单核对原稿'; }
+        elseif (Db::name('finance_opening_item')->where(['tenant_id'=>$tenant,'category'=>'receipt','subject_id'=>$customer])->count()) { $reason = '该客户已有期初草稿，请先在接续清单核对原稿'; }
         elseif ($mode === 'total' && ((string)($params['period_complete'] ?? '') !== '1' || $snapshot['pending_deliveries']
             || self::hasPendingMoney($tenant, $customer, $date, $asOf))) { $reason = '请先核对期间交易、待结算交付和款项用途'; }
         elseif (bccomp($opening,'0',2) < 0) { $reason = '推算的旧欠小于零，请核对收款用途、期间交易及双方确认金额'; }
@@ -83,15 +83,17 @@ final class FinanceCustomerOpening
         $reviews = FinanceValue::decode($book['reviews']);
         $subject = $preview['subject_id'];
         foreach ($reviews['_editors'] ?? [] as $drafts) {
-            if ((int)($drafts['receivable']['form']['subject_id'] ?? 0) === $subject) { throw new \DomainException('该客户还有未完成的期初输入，请先核对原稿'); }
+            if ((int)($drafts['receipt']['form']['subject_id'] ?? 0) === $subject) { throw new \DomainException('该客户还有未完成的期初输入，请先核对原稿'); }
         }
+        $remark = FinanceOpeningContract::remark($params['remark'] ?? '');
         if (bccomp($preview['opening_amount'],'0',2) > 0) {
-            $row = ['tenant_id'=>$tenant,'subject_id'=>$subject,'category'=>'receivable','amount'=>$preview['opening_amount'],
-                'historical_date'=>null,'due_date'=>null,'source_mode'=>'summary','source_reference'=>'店主核对期初货款 #' . $subject,'evidence'=>'双方核对至 ' . $preview['as_of']];
+            $row = ['tenant_id'=>$tenant,'subject_id'=>$subject,'category'=>'receipt','amount'=>$preview['opening_amount'],
+                'historical_date'=>null,'due_date'=>null,'source_mode'=>'summary','source_reference'=>'店主核对期初货款 #' . $subject,
+                'evidence'=>'双方核对至 ' . $preview['as_of'], 'remark'=>$remark];
             $id = (int)Db::name('finance_opening_item')->insertGetId($row);
             $postingMonth = (new FinanceLedger($tenant))->postingMonth($preview['activation_date']);
-            $snapshot = $row + ['id'=>$id,'subject_name'=>$preview['subject_name'],'details'=>[], 'posting_month'=>$postingMonth];
-            Db::name('finance_opening_source')->insert(['tenant_id'=>$tenant,'opening_item_id'=>$id,'category'=>'receivable','subject_id'=>$subject,
+            $snapshot = $row + ['id'=>$id,'entry_type'=>'receipt','subject_name'=>$preview['subject_name'],'details'=>[], 'posting_month'=>$postingMonth];
+            Db::name('finance_opening_source')->insert(['tenant_id'=>$tenant,'opening_item_id'=>$id,'category'=>'receipt','subject_id'=>$subject,
                 'amount'=>$row['amount'],'activation_date'=>$preview['activation_date'],'source_snapshot'=>FinanceValue::json($snapshot),'create_time'=>time()]);
         }
         $reviews['_customer_debts'][$subject] = array_intersect_key($preview, array_flip(['basis','as_of','amount','mode','period_net','opening_amount'])) + ['confirmed_by'=>$actor,'confirmed_at'=>time()];

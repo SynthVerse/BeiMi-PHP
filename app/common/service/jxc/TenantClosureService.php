@@ -120,7 +120,7 @@ class TenantClosureService
             if (!$lockedTenant || (int)($lockedTenant['disable'] ?? 0) !== 0 || $lockedTenant['delete_time'] !== null) {
                 throw new \RuntimeException('店铺不存在或已不可用');
             }
-            if (StoreMembershipService::memberRole($userId, $tenantId) !== StoreMembershipService::ROLE_OWNER) {
+            if (!StoreMembershipService::isOperatingOwner($userId, $tenantId)) {
                 throw new \RuntimeException('仅店铺老板可以注销店铺');
             }
             if (!hash_equals((string)$lockedTenant['name'], $confirmedName)) {
@@ -155,7 +155,6 @@ class TenantClosureService
 
             Db::name('tenant')->where('id', $tenantId)
                 ->update(['disable' => 1, 'update_time' => $time]);
-            self::disableTenantEntryPoints($tenantId, $time);
             $affectedUserIds = self::reassignCurrentTenant($tenantId, $time);
 
             if (self::tableExists(self::table('tenant_admin'))) {
@@ -267,7 +266,7 @@ class TenantClosureService
 
     private static function assertOwner(int $userId, int $tenantId): void
     {
-        if (StoreMembershipService::memberRole($userId, $tenantId) !== StoreMembershipService::ROLE_OWNER) {
+        if (!StoreMembershipService::isOperatingOwner($userId, $tenantId)) {
             throw new \RuntimeException('仅店铺老板可以注销店铺');
         }
     }
@@ -391,33 +390,6 @@ class TenantClosureService
         }
     }
 
-    private static function disableTenantEntryPoints(int $tenantId, int $time): void
-    {
-        if (self::tableExists(self::table('tenant_invite'))) {
-            Db::name('tenant_invite')->where(function ($query) use ($tenantId) {
-                $query->where('tenant_id', $tenantId);
-                if (self::columnExists(self::table('tenant_invite'), 'target_tenant_id')) {
-                    $query->whereOr('target_tenant_id', $tenantId);
-                }
-            })->update([
-                'status' => StoreMembershipService::STATUS_DISABLED,
-                'update_time' => $time,
-            ]);
-        }
-        if (self::tableExists(self::table('tenant_relation'))) {
-            Db::name('tenant_relation')
-                ->where('parent_tenant_id', $tenantId)
-                ->whereOr('child_tenant_id', $tenantId)
-                ->update([
-                    'status' => StoreMembershipService::STATUS_DISABLED,
-                    'is_deleted' => 1,
-                    'delete_time' => $time,
-                    'update_time' => $time,
-                ]);
-        }
-    }
-
-    /** @return list<int> */
     private static function reassignCurrentTenant(int $tenantId, int $time): array
     {
         if (!self::tableExists(self::table('user'))) {
@@ -434,11 +406,12 @@ class TenantClosureService
                     ->join('tenant t', 't.id = m.tenant_id')
                     ->where('m.user_id', $userId)
                     ->where('m.tenant_id', '<>', $tenantId)
+                    ->where('m.role', StoreMembershipService::ROLE_OWNER)
+                    ->where('m.inviter_id', 0)
                     ->where('m.status', StoreMembershipService::STATUS_ACTIVE)
                     ->whereNull('m.delete_time')
                     ->where('t.disable', 0)
                     ->whereNull('t.delete_time')
-                    ->orderRaw("FIELD(m.role, 'owner', 'admin', 'member', 'viewer')")
                     ->order('m.id', 'asc')
                     ->value('m.tenant_id');
             }
@@ -600,7 +573,6 @@ class TenantClosureService
             Db::transaction(function () use ($tenantId) {
                 $roleIds = self::deleteTenantRoleLinks($tenantId);
                 self::deleteTenantAdminLinks($tenantId);
-                self::deleteTenantRelations($tenantId);
 
                 foreach (self::deletableTenantTables() as $table) {
                     Db::table($table)->where('tenant_id', $tenantId)->delete();
@@ -634,15 +606,6 @@ class TenantClosureService
         }
         foreach (self::deletableTenantTables() as $table) {
             $remaining += (int)Db::table($table)->where('tenant_id', $tenantId)->count();
-        }
-        $relation = self::table('tenant_relation');
-        if (self::tableExists($relation)) {
-            $remaining += (int)Db::table($relation)->where('parent_tenant_id', $tenantId)
-                ->whereOr('child_tenant_id', $tenantId)->count();
-        }
-        $invite = self::table('tenant_invite');
-        if (self::tableExists($invite) && self::columnExists($invite, 'target_tenant_id')) {
-            $remaining += (int)Db::table($invite)->where('target_tenant_id', $tenantId)->count();
         }
         if ($remaining > 0) {
             throw new \RuntimeException('检测到新的租户数据写入，在线清理将自动重试');
@@ -685,20 +648,6 @@ class TenantClosureService
         }
     }
 
-    private static function deleteTenantRelations(int $tenantId): void
-    {
-        $relation = self::table('tenant_relation');
-        if (self::tableExists($relation)) {
-            Db::table($relation)->where('parent_tenant_id', $tenantId)
-                ->whereOr('child_tenant_id', $tenantId)->delete();
-        }
-        $invite = self::table('tenant_invite');
-        if (self::tableExists($invite) && self::columnExists($invite, 'target_tenant_id')) {
-            Db::table($invite)->where('target_tenant_id', $tenantId)->delete();
-        }
-    }
-
-    /** @return list<string> */
     private static function deletableTenantTables(): array
     {
         $preserved = array_map([self::class, 'table'], self::PRESERVED_TENANT_TABLES);

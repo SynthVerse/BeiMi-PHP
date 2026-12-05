@@ -28,8 +28,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
     private static function readSnapshot(array $params, bool $forWord): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.view')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         try {

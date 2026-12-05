@@ -2,6 +2,7 @@
 declare(strict_types=1);
 namespace app\api\jxc\logic;
 
+use app\common\service\jxc\StoreMembershipService;
 use think\facade\Db;
 
 /** 整单交付后签发销售单，并按已批准金额入账。 */
@@ -54,20 +55,20 @@ final class CustomerReportSalesDocument
                 'reason'=>$reason,'actor'=>FinanceValue::json(FinanceAccess::actor()),'operation_key'=>$key,'fingerprint'=>$fingerprint,'create_time'=>$now]);
     }
 
-    public static function inspectWorkspace(array $report, array $params): array
+    public static function inspectWorkspace(array $report, array $params, array $draftFacts = []): array
     {
         $items = Db::name('customer_report_item')->where('tenant_id', FinanceAccess::tenant())->where('report_id', $report['id'])
             ->whereNull('delete_time')->order('sort,id')->lock(true)->select()->toArray();
-        return self::snapshot($report, $items, $params, true);
+        return self::snapshot($report, $items, $params, true, $draftFacts);
     }
 
-    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false): array
+    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false,array $draftFacts=[]): array
     {
         $requests=$params['lines']??null;
         if(!is_array($requests)||!array_is_list($requests)||count($requests)>200) throw new \DomainException('请核对商品计价明细');
         foreach($requests as $request) { if(!is_array($request)) throw new \DomainException('商品计价明细格式无效'); FinanceValue::id($request['report_item_id']??0); }
         $requestCount=count($requests); $positions=array_flip(array_column($requests,'report_item_id')); $requests=array_column($requests,null,'report_item_id');
-        if(count($requests)!==$requestCount) throw new \DomainException('商品计价明细不能重复'); $lines=[]; $goods='0.00'; $missing=[]; $ownerRequired=false;
+        if(count($requests)!==$requestCount) throw new \DomainException('商品计价明细不能重复'); $lines=[]; $goods='0.00'; $missing=[];
         $precision=FinanceIntegration::active()?FinanceSalesPrecision::selection((int)$report['main_customer_id'],$params):['actual_mode'=>'cents'];
         $normalizedInput = $params;
         foreach($items as $item) {
@@ -81,19 +82,12 @@ final class CustomerReportSalesDocument
             $unit=$unitId===null?null:(array_column($units,null,'id')[$unitId]??null);
             if($unitId!==null && !$unit) throw new \DomainException('计价单位不属于当前商品有效绑定');
             if(!$unit) $missing[]=['path'=>$path.'.price_unit_id','message'=>'请选择计价单位'];
-            $mode = $input['quantity_mode'] ?? 'actual';
-            if (!in_array($mode, ['actual', 'manual'], true)) throw new \DomainException('计价模式无效');
             $referenceUnitId = CustomerReportWorkspace::blank($input['reference_price_unit_id'] ?? $unitId) ? null : FinanceValue::id($input['reference_price_unit_id'] ?? $unitId);
             $referenceUnit = $referenceUnitId === null ? null : (array_column($units, null, 'id')[$referenceUnitId] ?? null);
-            if ($referenceUnitId !== null && !$referenceUnit) throw new \DomainException('原计价单位不属于当前商品有效绑定');
-            if (!$referenceUnit) $missing[] = ['path' => $path . '.reference_price_unit_id', 'message' => '请选择原计价单位'];
+            if ($referenceUnitId !== null && !$referenceUnit) throw new \DomainException('打包单位不属于当前商品有效绑定');
+            if (!$referenceUnit) $missing[] = ['path' => $path . '.reference_price_unit_id', 'message' => '请选择打包单位'];
             $referencePriceInput = array_key_exists('reference_price', $input) ? $input['reference_price'] : ($input['price'] ?? null);
             $referencePrice = CustomerReportWorkspace::blank($referencePriceInput) ? null : CustomerReportWorkspace::field($path . '.reference_price', static fn() => FinanceValue::money($referencePriceInput, true));
-            if ($mode === 'actual') { $unitId = $referenceUnitId; $unit = $referenceUnit; }
-            if ($mode === 'manual') {
-                if (!$unit || $unit['measure_type'] !== 'weight') throw new \DomainException('仅重量计价允许调整计价数量');
-                FinanceAccess::require('', true); $ownerRequired = true;
-            }
             $quantity=CustomerReportWorkspace::blank($input['settlement_quantity']??null)?null:CustomerReportWorkspace::field($path.'.settlement_quantity',static fn()=>FinanceSalesQuantity::quantity($input['settlement_quantity'],(int)($unit['precision']??4)));
             $price=CustomerReportWorkspace::blank($input['price']??null)?null:CustomerReportWorkspace::field($path.'.price',static fn()=>FinanceValue::money($input['price'],true));
             $zero=FinanceValue::text($input['zero_price_reason']??'',500,false);
@@ -101,7 +95,7 @@ final class CustomerReportSalesDocument
             $groups=Db::name('customer_report_processing_group')->where('tenant_id',FinanceAccess::tenant())->where('report_item_id',$id)->order('id')->select()->toArray();
             $facts=[]; $coverage=[]; $factCount=count($groups); $actual='0.0000'; $base='0.0000'; $hasWeight=true; $hasAllFacts=true;
             foreach($groups as $group) {
-                $fact=FinanceValue::decode($group['quantity_facts_snapshot']?:'{}');
+                $fact=$draftFacts[(int)$group['id']] ?? FinanceValue::decode($group['quantity_facts_snapshot']?:'{}');
                 if(!isset($fact['inventory_base_quantity']) || bccomp((string)$fact['inventory_base_quantity'],'0',4)<=0) { if(self::closed($report)) continue; $hasAllFacts=false; continue; }
                 $actual=$fact['actual_delivery_weight']===null?$actual:bcadd($actual,$fact['actual_delivery_weight'],4);
                 if($fact['actual_delivery_weight']===null) $hasWeight=false;
@@ -119,29 +113,38 @@ final class CustomerReportSalesDocument
                     foreach(FinanceValue::decode($part['quantity_facts']?:'[]') as $q) { $facts[(int)$q['unit_id']]=bcadd($facts[(int)$q['unit_id']]??'0',$q['quantity'],4); $coverage[(int)$q['unit_id']]=($coverage[(int)$q['unit_id']]??0)+1; }
                 }
             }
-            $expected=(!$unit || !$hasAllFacts)?null:($unit['measure_type']==='weight'?($hasWeight?TradeQuantityService::weightFromJin($actual,$unitId):null):((int)$item['base_unit_id']===$unitId?$base:(($coverage[$unitId]??0)===$factCount?($facts[$unitId]??null):null)));
-            if ($mode === 'actual') { $quantity = $expected; $price = $referencePrice; }
-            if ($referenceUnit && $referenceUnit['measure_type'] === 'count' && (($coverage[$referenceUnitId]??0) !== $factCount || $factCount === 0) && (int)$item['base_unit_id'] !== $referenceUnitId) $missing[] = ['path' => $path . '.reference_price_unit_id', 'message' => '请补充原计价单位的真实清点数量'];
-            $normalizedInput['lines'][$positions[$id]] = array_merge($input, ['quantity_mode' => $mode, 'reference_price_unit_id' => $referenceUnitId,
+            $physicalQuantity = static function (?array $selectedUnit) use ($item, $hasAllFacts, $factCount, $hasWeight, $actual, $base, $coverage, $facts): ?string {
+                if (!$selectedUnit || !$hasAllFacts || !$factCount) return null;
+                $id = (int)$selectedUnit['id'];
+                if ((int)$item['base_unit_id'] === $id) return $base;
+                if ($selectedUnit['measure_type'] === 'weight' && $hasWeight) {
+                    try { return TradeQuantityService::weightFromJin($actual, $id); }
+                    catch (\DomainException) { return null; }
+                }
+                return ($coverage[$id] ?? 0) === $factCount ? ($facts[$id] ?? null) : null;
+            };
+            $packed = $physicalQuantity($referenceUnit);
+            $expected = $unitId === $referenceUnitId ? $packed : $physicalQuantity($unit);
+            $normalizedInput['lines'][$positions[$id]] = array_merge($input, ['quantity_mode' => 'manual', 'reference_price_unit_id' => $referenceUnitId,
                 'ticket_goods_name' => $ticketName,
                 'reference_price' => $referencePriceInput, 'price_unit_id' => $unitId,
-                'settlement_quantity' => $mode === 'actual' ? ($quantity ?? '') : ($input['settlement_quantity'] ?? ''),
-                'price' => $mode === 'actual' ? ($referencePriceInput ?? '') : ($input['price'] ?? '')]);
-            if($quantity===null) $missing[]=['path'=>$path.'.settlement_quantity','message'=>'请补充计价数量'];
+                'settlement_quantity' => $quantity ?? '', 'price' => $input['price'] ?? '']);
+            if($quantity===null) $missing[]=['path'=>$path.'.settlement_quantity','message'=>'请补客户结算数量'];
             if($price===null) $missing[]=['path'=>$path.'.price','message'=>'请补充单价'];
-            if($expected===null) $missing[]=['path'=>$path.'.actual_quantity','message'=>'请补充当前商品的真实数量与称重'];
-            if($quantity!==null && $expected!==null && bccomp($quantity,$expected,4)!==0) {
-                if($unit['measure_type']!=='weight') throw new \DomainException('计件数量必须与已核实的完整数量一致');
-                FinanceAccess::require('',true); $ownerRequired=true;
-            } else $difference='';
+            if($packed===null) $missing[]=['path'=>$path.'.actual_quantity','message'=>'请补实际打包数量'];
+            $delta = $quantity !== null && $expected !== null ? bcsub($quantity, $expected, 4) : null;
+            $hasDifference = $delta !== null && bccomp($delta, '0', 4) !== 0;
+            if (!$hasDifference) $difference='';
             unset($requests[$id]);
-            if(!$unit || $quantity===null || $price===null || $expected===null) continue;
+            if(!$unit || $quantity===null || $price===null || $packed===null) continue;
             if(bccomp($price,'0',2)!==0) $zero='';
             $amount=FinanceSalesPrecision::amount($quantity,$price,$precision['actual_mode'])['amount']; $goods=bcadd($goods,$amount,2);
             $lines[]=['report_item_id'=>$id,'goods_id'=>(int)$item['goods_id'],'sku_id'=>(int)$item['sku_id'],'goods_name'=>$item['goods_name'],'sku_name'=>$item['sku_name'],
                 'base_unit_name'=>$item['base_unit_name'],'warehouse_id'=>(int)$item['warehouse_id'],'unit_name'=>$item['unit_name'],'price_unit_id'=>$unitId,'price_unit_name'=>$unit['name'],'settlement_quantity'=>$quantity,'price'=>$price,'amount'=>$amount,
-                'quantity_mode'=>$mode,'reference_price_unit_id'=>$referenceUnitId,'reference_price_unit_name'=>$referenceUnit['name']??'','reference_price'=>$referencePrice,
-                'zero_price_reason'=>$zero,'difference_reason'=>$difference,'has_quantity_difference'=>bccomp($quantity,$expected,4)!==0,'actual_delivery_weight'=>$hasWeight?$actual:null,'inventory_base_quantity'=>$base,
+                'quantity_mode'=>'manual','reference_price_unit_id'=>$referenceUnitId,'reference_price_unit_name'=>$referenceUnit['name']??'','reference_price'=>$referencePrice,
+                'actual_packing_quantity'=>$packed,'packed_quantity'=>$expected,'quantity_difference'=>$delta,
+                'quantity_difference_amount'=>$delta===null?null:FinanceSalesPrecision::quantityDifferenceAmount($delta,$price,$precision['actual_mode']),
+                'zero_price_reason'=>$zero,'difference_reason'=>$difference,'has_quantity_difference'=>$hasDifference,'actual_delivery_weight'=>$hasWeight?$actual:null,'inventory_base_quantity'=>$base,
                 'quantity_facts'=>array_map(static fn($id,$qty)=>['unit_id'=>$id,'quantity'=>$qty],array_keys($facts),$facts),
                 'exception_fingerprint'=>self::exceptionFingerprint($item),'pricing_units'=>$units,'group_fingerprints'=>self::groupFingerprints($groups),
                 ...($ticketName === '' ? [] : ['ticket_goods_name' => $ticketName])];
@@ -164,8 +167,8 @@ final class CustomerReportSalesDocument
         }
         return ['customer_id'=>(int)$report['main_customer_id'],'customer_name'=>$report['main_customer_name'],'report_sn'=>$report['sn'],
             'lines'=>$lines,'goods_amount'=>$goods,'rounding_amount'=>$rounding,'amount'=>bcsub($goods,$rounding,2),'due_date'=>$due,
-            'precision'=>$precision,'payment_terms'=>$paymentTerms,'approval_permissions'=>array_values(array_filter(['settlement.bill',bccomp($rounding,'0',2)>0?'finance.sales.rounding':null,$dueOverridden?'finance.sales.due_override':null,!empty($precision['overridden'])?'finance.sales.precision_override':null])),
-            'approval_owner_required'=>$ownerRequired,'overdue_acknowledged'=>!empty($params['overdue_acknowledged']),'issued_at'=>time(),
+            'precision'=>$precision,'payment_terms'=>$paymentTerms,
+            'overdue_acknowledged'=>!empty($params['overdue_acknowledged']),'issued_at'=>time(),
             ...($allowIncomplete ? ['workspace_input' => $normalizedInput] : [])];
     }
 
@@ -271,7 +274,7 @@ final class CustomerReportSalesDocument
                     $groups=Db::name('customer_report_processing_group')->where('tenant_id',$tenant)->where('report_item_id',$item['id'])->order('id')->select()->toArray();
                     if($line['group_fingerprints']!==self::groupFingerprints($groups)) throw new \DomainException('开单后数量事实已变化，请修订并重新核对销售金额');
                 }
-                self::assertApprovalStillValid($doc,$snapshot);
+                self::assertApprovalStillValid($doc);
                 self::post($doc,$snapshot,$report);
             });
         } catch(\Throwable $error) {
@@ -281,26 +284,20 @@ final class CustomerReportSalesDocument
         }
     }
 
-    private static function assertApprovalStillValid(array $doc,array $snapshot): void
+    private static function assertApprovalStillValid(array $doc): void
     {
-        $actor=FinanceValue::decode($doc['approval_actor']); $tenant=FinanceAccess::tenant();
-        if($actor===FinanceAccess::actor()) {
-            foreach($snapshot['approval_permissions'] as $permission) FinanceAccess::require($permission);
-            if($snapshot['approval_owner_required']) FinanceAccess::require('',true);
-            return;
+        $actor = FinanceValue::decode($doc['approval_actor']);
+        $tenantId = FinanceAccess::tenant();
+        $actorId = (int)($actor['id'] ?? 0);
+        $authorized = match ($actor['type'] ?? '') {
+            'user' => StoreMembershipService::isOperatingOwner($actorId, $tenantId),
+            'tenant_admin' => Db::name('tenant_admin')->where('tenant_id', $tenantId)->where('id', $actorId)
+                ->where('disable', 0)->where('root', 1)->whereNull('delete_time')->count() > 0,
+            default => false,
+        };
+        if (!$authorized) {
+            throw new \DomainException('原金额确认权限已变化，请有权限人员重新确认销售单');
         }
-        $owner=false; $permissions=[];
-        if($actor['type']==='user') {
-            $member=\app\common\service\jxc\StoreMembershipService::memberRole((int)$actor['id'],$tenant);
-            if($member==='') throw new \DomainException('原金额确认人员已离开门店，请重新核对金额');
-            $owner=\app\common\service\jxc\StoreMembershipService::isTenantAdmin((int)$actor['id'],$tenant);
-            $employee=Db::name('employee')->where('tenant_id',$tenant)->where('bind_user_id',$actor['id'])->where('is_enabled',1)->whereNull('delete_time')->value('id');
-            if($employee) $permissions=Db::name('employee_permission')->where('tenant_id',$tenant)->where('employee_id',$employee)->column('permission_key');
-        } else {
-            $admin=Db::name('tenant_admin')->where('tenant_id',$tenant)->where('id',$actor['id'])->where('disable',0)->whereNull('delete_time')->find();
-            $owner=$admin && (int)$admin['root']===1;
-        }
-        if(($snapshot['approval_owner_required'] && !$owner) || (!$owner && array_diff($snapshot['approval_permissions'],$permissions))) throw new \DomainException('原金额确认权限已变化，请有权限人员重新确认销售单');
     }
 
     private static function post(array $doc,array $snapshot,array $report): void
@@ -312,16 +309,21 @@ final class CustomerReportSalesDocument
             foreach($snapshot['lines'] as $line) {
                 $sources=array_values(array_filter($available,static fn($s)=>(int)$s['report_item_id']===(int)$line['report_item_id']));
                 if(!$sources) throw new \DomainException('销售单缺少对应的真实交付来源');
-                $unitKind=array_column($line['pricing_units'],null,'id')[$line['price_unit_id']]['measure_type'];
                 $total='0.0000';
-                foreach($sources as $s) { $u=array_column($s['pricing_units'],null,'id')[$line['price_unit_id']]??null; if(!$u||$u['quantity']===null) throw new \DomainException('交付缺少原计价单位数量'); $total=bcadd($total,$u['quantity'],4); }
+                foreach($sources as $s) {
+                    $u=array_column($s['pricing_units'],null,'id')[$line['price_unit_id']]??null;
+                    if (!$u) throw new \DomainException('结算单位已停用，请核对原单');
+                    if ($u['quantity'] === null && count($sources) > 1) throw new \DomainException('多个打包分组缺少同单位实数，须核对各组结算分配');
+                    $total=bcadd($total,$u['quantity'] ?? '0',4);
+                }
                 $remaining=$line['settlement_quantity'];
                 foreach($sources as $index=>$source) {
                     $unit=array_column($source['pricing_units'],null,'id')[$line['price_unit_id']];
-                    $quantity=$index===count($sources)-1?$remaining:($unitKind==='weight'?bcdiv(bcmul($line['settlement_quantity'],$unit['quantity'],8),$total,4):$unit['quantity']);
+                    $quantity=$index===count($sources)-1?$remaining:bcdiv(bcmul($line['settlement_quantity'],$unit['quantity'],8),$total,(int)$unit['precision']);
+                    if (bccomp($quantity,'0',4)<=0) throw new \DomainException('结算数量不足以按该单位分配到每个打包分组，请核对分组计价');
                     $remaining=bcsub($remaining,$quantity,4);
                     $input=['delivery_item_id'=>$source['delivery_item_id'],'fact_version'=>2,'source_version'=>$source['source_version'],'price_unit_id'=>$line['price_unit_id'],
-                        'settlement_quantity'=>$quantity,'price'=>$line['price'],'zero_price_reason'=>$line['zero_price_reason'],'difference_reason'=>$line['difference_reason']];
+                        'quantity_mode'=>'manual','settlement_quantity'=>$quantity,'price'=>$line['price'],'zero_price_reason'=>$line['zero_price_reason'],'difference_reason'=>$line['difference_reason']];
                     $input+=['due_date'=>$snapshot['due_date'],'due_override_reason'=>'沿用已确认销售单付款约定'];
                     $lines[]=$input;
                 }
@@ -362,6 +364,7 @@ final class CustomerReportSalesDocument
     {
         $doc=Db::name('customer_report_sales_document')->where('tenant_id',FinanceAccess::tenant())->where('report_id',$reportId)->find();
         if($doc) throw new \DomainException('该报货已有销售单，请从原报货销售单核对或更正，不能重复结算');
+        if (CustomerReportWorkspace::hasIncomplete($reportId)) throw new \DomainException('本单有待确认的结算草稿，请从原报货单补齐并确认');
         $report=Db::name('customer_report')->where('tenant_id',FinanceAccess::tenant())->where('id',$reportId)->find();
         if($report && !self::closed($report)) throw new \DomainException('整单交付尚未完成，暂不能计入销售应收');
     }

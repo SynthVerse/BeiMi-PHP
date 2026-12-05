@@ -87,8 +87,7 @@ final class DeliveryArrangementChangeTest extends TestCase
         self::assertSame('粤A12345', $eventSnapshot['plate_number']);
         self::assertSame('2026-08-10', $eventSnapshot['delivery_date']);
 
-        self::assertSame(0, Db::name('fulfillment_ticket_control')->where('tenant_id', self::TENANT_ID)
-            ->where('report_id', $fixture['report_id'])->count());
+        self::assertArrayNotHasKey('tasks', $result['task_group']);
 
         $audit = Db::name('audit_log')->where('tenant_id', self::TENANT_ID)
             ->where('module', 'customer_report')->where('action', 'delivery_arrangement_change')
@@ -159,7 +158,7 @@ final class DeliveryArrangementChangeTest extends TestCase
         request()->adminId = 0;
         request()->userId = 0;
         self::assertFalse(FulfillmentTaskLogic::changeDeliveryArrangement($this->changePayload($fixture)));
-        self::assertSame('没有执行该操作的电子权限', FulfillmentTaskLogic::getError());
+        self::assertSame('没有执行该操作的权限', FulfillmentTaskLogic::getError());
 
         $this->prepareCustomerReportRequestContext();
         foreach (['completed', 'cancelled'] as $status) {

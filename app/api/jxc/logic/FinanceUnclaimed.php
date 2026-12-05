@@ -51,11 +51,10 @@ final class FinanceUnclaimed
     {
         $fund = $ledger->source($reference);
         if ($fund['category'] !== 'unclaimed' || !$fund['business_date']) { throw new \DomainException('请选择本门店实际到账日期已核实的待认领来源'); }
-        if (str_starts_with($reference, 'n:') && ($fund['snapshot']['funds_verified'] ?? null) !== 1) { throw new \DomainException('原到账资金事实尚未核实'); }
+        if (($fund['snapshot']['funds_verified'] ?? null) !== 1) { throw new \DomainException('原到账资金事实尚未核实'); }
         $account = $ledger->account($fund['subject_id'], false);
         return $fund + ['account_id' => (int)$account['id'], 'account_name' => $account['name'], 'actual_date' => $fund['business_date'],
-            'source_label' => $fund['snapshot']['source_reference'] ?? $fund['snapshot']['reason'] ?? $reference,
-            'opening_item_id' => str_starts_with($reference, 'o:') ? (int)($fund['snapshot']['id'] ?? 0) : null];
+            'source_label' => $fund['snapshot']['source_reference'] ?? $fund['snapshot']['reason'] ?? $reference];
     }
 
     public static function claim(FinanceLedger $ledger, array $document, array $data): array

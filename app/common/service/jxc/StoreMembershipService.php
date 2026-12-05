@@ -14,11 +14,7 @@ class StoreMembershipService
     private const AUTO_PROVISION_NOTE = '微信小程序用户自动创建';
 
     public const ROLE_OWNER = 'owner';
-    public const ROLE_ADMIN = 'admin';
-    public const ROLE_MEMBER = 'member';
-    public const ROLE_VIEWER = 'viewer';
     public const STATUS_ACTIVE = 1;
-    public const STATUS_DISABLED = 0;
 
     public static function createStore(int $userId, array $params, ?string $token = null): array
     {
@@ -60,7 +56,16 @@ class StoreMembershipService
                 throw new \RuntimeException('创建店铺失败');
             }
 
-            self::createMember($tenantId, $userId, self::ROLE_OWNER);
+            Db::name('tenant_member')->insert([
+                'tenant_id' => $tenantId,
+                'user_id' => $userId,
+                'role' => self::ROLE_OWNER,
+                'status' => self::STATUS_ACTIVE,
+                'inviter_id' => 0,
+                'joined_at' => $time,
+                'create_time' => $time,
+                'update_time' => $time,
+            ]);
             DefaultDataInitService::initForTenant($tenantId);
             self::setCurrentTenant($userId, $tenantId, $token);
 
@@ -69,56 +74,7 @@ class StoreMembershipService
                 'tenant_id' => $tenantId,
             ]);
 
-            return self::formatTenant((array)Db::name('tenant')->where('id', $tenantId)->find(), $userId);
-        });
-    }
-
-    public static function joinByInviteCode(int $userId, string $inviteCode, ?string $token = null): array
-    {
-        $inviteCode = strtoupper(trim($inviteCode));
-        if ($userId <= 0) {
-            throw new \RuntimeException('请先登录');
-        }
-        if ($inviteCode === '') {
-            throw new \RuntimeException('邀请码不能为空');
-        }
-
-        return Db::transaction(function () use ($userId, $inviteCode, $token) {
-            try {
-                $invite = TenantInviteService::consume($inviteCode, TenantInviteService::TYPE_MEMBER, $userId);
-                $tenantId = (int)$invite['tenant_id'];
-                $inviterId = (int)$invite['creator_user_id'];
-                $role = self::normalizeMemberRole((string)($invite['role'] ?? self::ROLE_MEMBER));
-            } catch (\RuntimeException $e) {
-                $inviteExists = Db::name('tenant_invite')
-                    ->where('code', $inviteCode)
-                    ->whereNull('delete_time')
-                    ->count() > 0;
-                if ($inviteExists) {
-                    throw $e;
-                }
-                $ownerMember = Db::name('tenant_member')
-                    ->where('invite_code', $inviteCode)
-                    ->where('status', self::STATUS_ACTIVE)
-                    ->whereNull('delete_time')
-                    ->find();
-                if (!$ownerMember) {
-                    throw new \RuntimeException('邀请码无效');
-                }
-                $tenantId = (int)$ownerMember['tenant_id'];
-                $inviterId = (int)$ownerMember['user_id'];
-                $role = self::ROLE_MEMBER;
-            }
-
-            $tenant = Db::name('tenant')->where('id', $tenantId)->whereNull('delete_time')->find();
-            if (!$tenant || (int)($tenant['disable'] ?? 0) === 1) {
-                throw new \RuntimeException('店铺不可用');
-            }
-
-            self::createMember($tenantId, $userId, $role, $inviterId);
-            self::setCurrentTenant($userId, $tenantId, $token);
-
-            return self::formatTenant((array)$tenant, $userId);
+            return self::formatTenant((array)Db::name('tenant')->where('id', $tenantId)->find());
         });
     }
 
@@ -137,7 +93,7 @@ class StoreMembershipService
         }
 
         self::setCurrentTenant($userId, $tenantId, $token);
-        return self::formatTenant((array)$tenant, $userId);
+        return self::formatTenant((array)$tenant);
     }
 
     public static function listTenants(int $userId): array
@@ -156,12 +112,12 @@ class StoreMembershipService
             ->whereNull('m.delete_time')
             ->whereNull('t.delete_time')
             ->where('t.disable', 0)
-            ->field('t.id,t.sn,t.name,t.avatar,t.tel,t.disable,t.notes,t.create_time,m.role,m.invite_code,m.joined_at')
+            ->field('t.id,t.sn,t.name,t.avatar,t.tel,t.disable,t.notes,t.create_time')
             ->order('m.id desc')
             ->select()
             ->toArray();
 
-        return array_map(fn($row) => self::formatTenant((array)$row, $userId), $rows);
+        return array_map(fn($row) => self::formatTenant((array)$row), $rows);
     }
 
     public static function hasCreatedStore(int $userId): bool
@@ -192,159 +148,12 @@ class StoreMembershipService
         if (!$tenant || (int)($tenant['disable'] ?? 0) !== 0 || !self::isOperatingOwner($userId, $tenantId)) {
             return [];
         }
-        return self::formatTenant((array)$tenant, $userId);
+        return self::formatTenant((array)$tenant);
     }
 
     public static function requireCurrentMembership(int $userId, int $tenantId): bool
     {
         return self::isOperatingOwner($userId, $tenantId);
-    }
-
-    public static function getInviteCode(int $userId, int $tenantId): string
-    {
-        if (!self::isTenantAdmin($userId, $tenantId)) {
-            throw new \RuntimeException('需要店铺管理员权限');
-        }
-
-        $invite = Db::name('tenant_invite')
-            ->where('tenant_id', $tenantId)
-            ->where('invite_type', TenantInviteService::TYPE_MEMBER)
-            ->where('status', self::STATUS_ACTIVE)
-            ->whereNull('delete_time')
-            ->order('id asc')
-            ->find();
-        if ($invite) {
-            return (string)$invite['code'];
-        }
-
-        return self::ensureTenantInvite($tenantId, $userId);
-    }
-
-    public static function memberInvite(int $userId, int $tenantId): array
-    {
-        $code = self::getInviteCode($userId, $tenantId);
-        $invite = Db::name('tenant_invite')
-            ->where('tenant_id', $tenantId)
-            ->where('code', $code)
-            ->where('invite_type', TenantInviteService::TYPE_MEMBER)
-            ->whereNull('delete_time')
-            ->find();
-
-        return TenantInviteService::formatInvite((array)$invite);
-    }
-
-    public static function isTenantAdmin(int $userId, int $tenantId): bool
-    {
-        return in_array(self::memberRole($userId, $tenantId), [self::ROLE_OWNER, self::ROLE_ADMIN], true);
-    }
-
-    public static function memberRole(int $userId, int $tenantId): string
-    {
-        if ($userId <= 0 || $tenantId <= 0) {
-            return '';
-        }
-        $role = (string)Db::name('tenant_member')
-            ->where('tenant_id', $tenantId)
-            ->where('user_id', $userId)
-            ->where('status', self::STATUS_ACTIVE)
-            ->whereNull('delete_time')
-            ->value('role');
-        if ($role === '' || !self::isTenantAvailable($tenantId)) {
-            self::rejectMembership($userId);
-            return '';
-        }
-        return $role;
-    }
-
-    private static function ensureTenantInvite(int $tenantId, int $userId): string
-    {
-        $member = Db::name('tenant_member')
-            ->where('tenant_id', $tenantId)
-            ->where('role', self::ROLE_OWNER)
-            ->where('status', self::STATUS_ACTIVE)
-            ->whereNull('delete_time')
-            ->order('id asc')
-            ->find();
-        if (!$member) {
-            $member = Db::name('tenant_member')
-                ->where('tenant_id', $tenantId)
-                ->where('user_id', $userId)
-                ->where('status', self::STATUS_ACTIVE)
-                ->whereNull('delete_time')
-                ->find();
-        }
-
-        $inviteCode = (string)($member['invite_code'] ?? '');
-        if ($inviteCode === '') {
-            $inviteCode = TenantInviteService::generateCode();
-            Db::name('tenant_member')->where('id', (int)$member['id'])->update([
-                'invite_code' => $inviteCode,
-                'update_time' => time(),
-            ]);
-        }
-
-        $time = time();
-        $exists = Db::name('tenant_invite')
-            ->where('tenant_id', $tenantId)
-            ->where('code', $inviteCode)
-            ->whereNull('delete_time')
-            ->find();
-        if (!$exists) {
-            Db::name('tenant_invite')->insert([
-                'tenant_id' => $tenantId,
-                'creator_user_id' => $userId,
-                'code' => $inviteCode,
-                'invite_type' => TenantInviteService::TYPE_MEMBER,
-                'target_user_id' => 0,
-                'target_tenant_id' => 0,
-                'role' => self::ROLE_MEMBER,
-                'relation_type' => '',
-                'status' => self::STATUS_ACTIVE,
-                'expire_time' => 0,
-                'max_uses' => 0,
-                'used_count' => 0,
-                'extra' => null,
-                'create_time' => $time,
-                'update_time' => $time,
-                'delete_time' => null,
-            ]);
-        }
-
-        return $inviteCode;
-    }
-
-    private static function createMember(
-        int $tenantId,
-        int $userId,
-        string $role,
-        int $inviterId = 0,
-        string $inviteCode = ''
-    ): void {
-        $time = time();
-        $existing = Db::name('tenant_member')
-            ->where('tenant_id', $tenantId)
-            ->where('user_id', $userId)
-            ->find();
-
-        if ($existing) {
-            if ((int)$existing['status'] !== self::STATUS_ACTIVE || $existing['delete_time'] !== null) {
-                throw new \RuntimeException('成员资格已失效');
-            }
-            return;
-        }
-
-        Db::name('tenant_member')->insert([
-            'tenant_id' => $tenantId,
-            'user_id' => $userId,
-            'role' => self::normalizeMemberRole($role),
-            'status' => self::STATUS_ACTIVE,
-            'invite_code' => $inviteCode,
-            'inviter_id' => $inviterId,
-            'joined_at' => $time,
-            'create_time' => $time,
-            'update_time' => $time,
-            'delete_time' => null,
-        ]);
     }
 
     public static function isOperatingOwner(int $userId, int $tenantId): bool
@@ -367,15 +176,6 @@ class StoreMembershipService
             ->count() > 0;
     }
 
-    private static function isTenantAvailable(int $tenantId): bool
-    {
-        return $tenantId > 0 && Db::name('tenant')
-            ->where('id', $tenantId)
-            ->where('disable', 0)
-            ->whereNull('delete_time')
-            ->count() > 0;
-    }
-
     public static function rejectMembership(int $userId): void
     {
         UserTokenCache::revokeUserSessions($userId);
@@ -395,28 +195,9 @@ class StoreMembershipService
         }
     }
 
-    private static function generateInviteCode(): string
-    {
-        return TenantInviteService::generateCode();
-    }
-
-    private static function normalizeMemberRole(string $role): string
-    {
-        return in_array($role, [self::ROLE_OWNER, self::ROLE_ADMIN, self::ROLE_MEMBER, self::ROLE_VIEWER], true)
-            ? $role
-            : self::ROLE_MEMBER;
-    }
-
-    private static function formatTenant(array $tenant, int $userId): array
+    private static function formatTenant(array $tenant): array
     {
         $tenantId = (int)($tenant['id'] ?? $tenant['tenant_id'] ?? 0);
-        $member = $tenantId > 0 ? Db::name('tenant_member')
-            ->where('tenant_id', $tenantId)
-            ->where('user_id', $userId)
-            ->where('status', self::STATUS_ACTIVE)
-            ->whereNull('delete_time')
-            ->find() : null;
-
         return [
             'id' => $tenantId,
             'tenant_id' => $tenantId,
@@ -427,7 +208,7 @@ class StoreMembershipService
             'tel' => (string)($tenant['tel'] ?? ''),
             'disable' => (int)($tenant['disable'] ?? 0),
             'notes' => (string)($tenant['notes'] ?? ''),
-            'role' => (string)($member['role'] ?? $tenant['role'] ?? ''),
+            'role' => self::ROLE_OWNER,
             'create_time' => $tenant['create_time'] ?? '',
         ];
     }

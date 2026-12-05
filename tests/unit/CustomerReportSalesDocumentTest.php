@@ -5,7 +5,6 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerReportLogic;
 use app\api\jxc\logic\DeliveryInventoryLogic;
 use app\api\jxc\logic\WarehouseSkuBalanceService;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
 
@@ -22,12 +21,20 @@ final class CustomerReportSalesDocumentTest extends TestCase
             $this->runStatements($this->prepareMigration((string)file_get_contents($file)));
         }
         $this->cleanFinance();
+        Db::name('tenant_admin')->insert(['id' => self::ADMIN_ID, 'tenant_id' => self::TENANT_ID,
+            'root' => 1, 'name' => '销售单测试管理员', 'account' => 'sales-doc-root-test', 'password' => 'not-loginable',
+            'create_time' => time()]);
         Db::name('finance_preparation')->insert(['tenant_id'=>self::TENANT_ID,'activation_date'=>date('Y-m-01')]);
         Db::name('finance_opening_book')->insert(['tenant_id'=>self::TENANT_ID,'status'=>'active','reviews'=>'{}','confirmed_snapshot'=>'{}','created_by'=>'{}','last_modified_by'=>'{}','create_time'=>time(),'update_time'=>time()]);
-        WorkforceLogic::saveProcess(['name'=>'直接备货','trigger_type'=>'report_selection','is_enabled'=>1,'sort'=>10]);
-        WorkforceLogic::saveProcess(['name'=>'送货','trigger_type'=>'all_processing_completed','is_enabled'=>1,'sort'=>900]);
     }
-    protected function tearDown(): void { request()->todoPermissionSnapshot=null; $this->prepareCustomerReportRequestContext(); $this->cleanFinance(); $this->cleanCustomerReportData(); }
+    protected function tearDown(): void
+    {
+        request()->todoAccessScope = null;
+        $this->prepareCustomerReportRequestContext();
+        Db::name('tenant_admin')->where('tenant_id', self::TENANT_ID)->where('account', 'sales-doc-root-test')->delete();
+        $this->cleanFinance();
+        $this->cleanCustomerReportData();
+    }
     private function cleanFinance(): void
     {
         foreach(['finance_customer_terms','finance_correction','finance_sales_pricing_fact','finance_sales_group_coverage','finance_sales_coverage','finance_entry','finance_source','finance_document','finance_command','finance_opening_source','finance_opening_book','finance_preparation'] as $table) Db::name($table)->where('tenant_id',self::TENANT_ID)->delete();
@@ -41,17 +48,16 @@ final class CustomerReportSalesDocumentTest extends TestCase
         Db::name('goods_units_binding')->insert(['tenant_id'=>self::TENANT_ID,'goods_id'=>$goods,'unit_id'=>$unit,'unit_name'=>'斤','is_base_unit'=>1,'status'=>1]);
         WarehouseSkuBalanceService::inbound($warehouse,$sku,$stockQuantity);
         $customer=$this->createCustomer('整单交付客户');
-        $process=(int)Db::name('work_process')->where('tenant_id',self::TENANT_ID)->where('trigger_type','report_selection')->value('id');
         $report=CustomerReportLogic::submit(['main_customer_id'=>$customer,'delivery_date'=>date('Y-m-d'),'delivery_arrangement'=>['delivery_method'=>'self_delivery'],'idempotency_key'=>'early-report',
-            'items'=>[['goods_id'=>$goods,'sku_id'=>$sku,'warehouse_id'=>$warehouse,'unit_id'=>$unit,'unit_name'=>'斤','order_qty'=>'10','price_status'=>'unpriced',
-                'processing_groups'=>[['group_key'=>'first','planned_qty'=>'4','process_ids'=>[$process]],['group_key'=>'second','planned_qty'=>'6','process_ids'=>[$process]]]]]]);
+            'items'=>[['goods_id'=>$goods,'sku_id'=>$sku,'warehouse_id'=>$warehouse,'unit_id'=>$unit,'unit_name'=>'斤','order_qty'=>'10','price_status'=>'unpriced']]]);
         self::assertNotFalse($report,CustomerReportLogic::getError());
         self::assertSame(2, (int)$report['items'][0]['quantity_contract_version']);
-        $groups=$report['items'][0]['processing_groups'];
-        $measurements=[['id'=>$groups[0]['id'],'net_weight_input'=>['value'=>'4','unit'=>'斤'],'quantity_facts'=>[]]];
-        if($allMeasured) $measurements[]=['id'=>$groups[1]['id'],'net_weight_input'=>['value'=>'6','unit'=>'斤'],'quantity_facts'=>[]];
-        $report=CustomerReportLogic::saveProcessingWeights(['id'=>$report['id'],'version'=>$report['version'],'idempotency_key'=>'early-weights','groups'=>$measurements]);
-        self::assertNotFalse($report,CustomerReportLogic::getError());
+        if ($allMeasured) {
+            $group = $report['items'][0]['processing_groups'][0];
+            $measurements = [['id' => $group['id'], 'net_weight_input' => ['value' => '10', 'unit' => '斤'], 'quantity_facts' => []]];
+            $report = CustomerReportLogic::saveProcessingWeights(['id'=>$report['id'],'version'=>$report['version'],'idempotency_key'=>'early-weights','groups'=>$measurements]);
+            self::assertNotFalse($report,CustomerReportLogic::getError());
+        }
         return compact('report','unit','warehouse','sku','customer');
     }
     private function issue(array $f,string $key='early-issue'): array
@@ -66,7 +72,7 @@ final class CustomerReportSalesDocumentTest extends TestCase
             'idempotency_key' => 'whole-report-command', 'intent' => $intent, 'sales' => ['document_version' => 0, 'lines' => $sale['lines'], 'rounding_amount' => '0']];
     }
 
-    public function test_all_measured_groups_deliver_and_post_as_one_command(): void
+    public function test_measured_report_delivers_and_posts_as_one_command(): void
     {
         $f = $this->fixture(); $params = $this->command($f);
         $saved = CustomerReportLogic::saveWorkspace($params);
@@ -78,7 +84,7 @@ final class CustomerReportSalesDocumentTest extends TestCase
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_unmeasured_second_group_prevents_whole_delivery_without_partial_stock(): void
+    public function test_unmeasured_report_prevents_whole_delivery_without_partial_stock(): void
     {
         $f = $this->fixture(false); self::assertFalse(CustomerReportLogic::saveWorkspace($this->command($f)));
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
@@ -92,31 +98,25 @@ final class CustomerReportSalesDocumentTest extends TestCase
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_delivery_permission_is_not_implied_by_sales_permission(): void
+    public function test_non_root_tenant_admin_cannot_deliver(): void
     {
         $f = $this->fixture();
         request()->adminInfo = array_merge(request()->adminInfo, ['root' => 0]);
         request()->userId = 0;
-        request()->todoPermissionSnapshot = ['tenant_id'=>self::TENANT_ID,'operator_id'=>self::ADMIN_ID,'identity'=>'tenant_admin','owner'=>false,'permissions'=>['settlement.bill','settlement.view']];
+        request()->todoPermissionSnapshot = ['tenant_id'=>self::TENANT_ID,'operator_id'=>self::ADMIN_ID,'identity'=>'tenant_admin','owner'=>false];
         self::assertFalse(CustomerReportLogic::saveWorkspace($this->command($f)));
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_delivery_employee_can_deliver_saved_facts_without_editing_quantities_or_prices(): void
+    public function test_operator_can_deliver_saved_facts_without_pricing(): void
     {
         $f = $this->fixture();
-        $employee = (int)Db::name('employee')->insertGetId(['tenant_id' => self::TENANT_ID, 'name' => '交付员工',
-            'mobile' => '13800004291', 'bind_user_id' => self::ADMIN_ID, 'is_enabled' => 1, 'create_time' => time(), 'update_time' => time()]);
-        Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee, 'permission_key' => 'delivery.confirm']);
-        request()->adminInfo = array_merge(request()->adminInfo, ['root' => 0]);
-        request()->todoPermissionSnapshot = ['tenant_id'=>self::TENANT_ID,'operator_id'=>self::ADMIN_ID,'identity'=>'tenant_admin','owner'=>false,'permissions'=>['delivery.confirm']];
         $params = $this->command($f); unset($params['sales']);
         $saved = CustomerReportLogic::saveWorkspace($params);
         self::assertNotFalse($saved, CustomerReportLogic::getError());
         self::assertSame('delivered_pending_settlement', $saved['status']);
         self::assertNull($saved['sales_document']);
+        self::assertSame(['sales.lines.0.settlement_quantity', 'sales.lines.0.price'], array_column($saved['workspace']['missing_fields'], 'path'));
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
-        $params['idempotency_key'] = 'employee-cannot-price'; $params['sales'] = $this->command($f)['sales'];
-        self::assertFalse(CustomerReportLogic::saveWorkspace($params));
     }
 }

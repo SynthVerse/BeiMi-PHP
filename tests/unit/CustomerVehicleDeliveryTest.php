@@ -9,7 +9,6 @@ use app\api\jxc\logic\DeliveryInventoryLogic;
 use app\api\jxc\logic\FulfillmentClock;
 use app\api\jxc\logic\ThirdPartyDriverLogic;
 use app\api\jxc\logic\WarehouseSkuBalanceService;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use tests\unit\WarehouseSkuBalanceForGoodsTestAdapter as WarehouseGoodsBalanceService;
 use think\facade\Db;
@@ -27,12 +26,6 @@ final class CustomerVehicleDeliveryTest extends TestCase
         $this->ensureCustomerReportTables();
         $this->cleanCustomerReportData();
         $this->createCustomerReportUnit('件');
-        self::assertNotFalse(WorkforceLogic::saveProcess([
-            'name' => '测试送货',
-            'trigger_type' => 'all_processing_completed',
-            'is_enabled' => 1,
-            'sort' => 900,
-        ]), WorkforceLogic::getError());
         FulfillmentClock::freezeForTesting(strtotime('2026-08-10 09:00:00'));
     }
 

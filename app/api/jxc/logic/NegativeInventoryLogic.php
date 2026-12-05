@@ -49,8 +49,7 @@ final class NegativeInventoryLogic extends BaseLogic
     public static function todos(array $params = []): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('inventory.negative.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $status = trim((string)($params['status'] ?? 'open'));
@@ -75,8 +74,7 @@ final class NegativeInventoryLogic extends BaseLogic
     public static function resolve(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('inventory.negative.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['id'] ?? 0);

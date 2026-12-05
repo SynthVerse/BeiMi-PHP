@@ -85,7 +85,11 @@ final class FinancePurchaseLegacySources
         $vendor = (int)$order['supplier_id']; $ledger = new FinanceLedger($tenant);
         $sources = $ledger->sources('payable', $vendor);
         if (!FinanceIntegration::active()) {
-            $sources = Db::name('finance_opening_item')->where('tenant_id', $tenant)->where('category', 'payable')->where('subject_id', $vendor)->order('id')->select()->toArray();
+            $sources = Db::name('finance_opening_item')->alias('i')
+                ->join('finance_opening_item_detail d', 'd.opening_item_id=i.id AND d.tenant_id=i.tenant_id')
+                ->where('i.tenant_id', $tenant)->where('i.category', 'payment')->where('i.subject_id', $vendor)
+                ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(d.details,'$.purpose'))='supplier_payable'")
+                ->field('i.*')->order('i.id')->select()->toArray();
             $sources = array_map(static fn(array $item): array => ['reference' => 'i:' . $item['id'], 'balance' => $item['amount'],
                 'confirmed_amount' => $item['amount'], 'snapshot' => ['source_reference' => $item['source_reference']]], $sources);
         }
@@ -124,7 +128,9 @@ final class FinancePurchaseLegacySources
         if (bccomp($linked, '0', 2) > 0) {
             if (preg_match('/^i:([1-9][0-9]{0,17})$/D', $source, $match) && !FinanceIntegration::active()) {
                 $item = Db::name('finance_opening_item')->where('tenant_id', $tenant)->where('id', $match[1])->lock(true)->find();
-                $payable = $item ? ['category' => $item['category'], 'subject_id' => (int)$item['subject_id'], 'confirmed_amount' => $item['amount']] : null;
+                $details = $item ? Db::name('finance_opening_item_detail')->where('tenant_id', $tenant)->where('opening_item_id', $item['id'])->value('details') : null;
+                $payable = $item ? ['category' => FinanceOpeningSourceCategory::semantic($item + ['details' => FinanceValue::decode($details ?? '{}')]),
+                    'subject_id' => (int)$item['subject_id'], 'confirmed_amount' => $item['amount']] : null;
             } else { $payable = str_starts_with($source, 'o:') ? $ledger->source($source) : null; }
             if (!$payable || $payable['category'] !== 'payable' || $payable['subject_id'] !== $state['subject_id']) { throw new \DomainException('旧欠款只能关联本供应商核实的期初应付'); }
             $already = (string)Db::name('finance_purchase_legacy_link')->where('tenant_id', $tenant)->where('payable_source', $source)->sum('linked_payable_amount');
@@ -177,7 +183,7 @@ final class FinancePurchaseLegacySources
             $source = Db::name('finance_opening_source')->where('tenant_id', $tenant)->where('opening_item_id', $item)->lock(true)->find();
             $basis = FinanceValue::decode($link['snapshot']);
             $linked = (string)Db::name('finance_purchase_legacy_link')->where('tenant_id', $tenant)->where('payable_source', $link['payable_source'])->sum('linked_payable_amount');
-            if (!$source || $source['category'] !== 'payable' || (int)$source['subject_id'] !== (int)$basis['subject_id'] || bccomp($linked, $source['amount'], 2) > 0) {
+            if (!$source || FinanceOpeningSourceCategory::semantic($source) !== 'payable' || (int)$source['subject_id'] !== (int)$basis['subject_id'] || bccomp($linked, $source['amount'], 2) > 0) {
                 throw new \DomainException('历史采购关联的期初欠款已变化，请重新核对');
             }
             $reference = 'o:' . $source['id']; $basis['payable_source'] = $reference;

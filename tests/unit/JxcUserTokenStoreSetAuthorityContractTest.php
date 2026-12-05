@@ -45,7 +45,7 @@ final class JxcUserTokenStoreSetAuthorityContractTest extends TestCase
         self::assertStringContainsString($marker, $enforce);
     }
 
-    public function test_user_token_storeset_requires_membership_then_owner_or_admin_before_tenant_write(): void
+    public function test_user_token_storeset_requires_owner_before_tenant_write(): void
     {
         $logic = self::source('app/api/jxc/logic/StoreLogic.php');
         $methodStart = strpos($logic, 'public static function setStore');
@@ -56,27 +56,22 @@ final class JxcUserTokenStoreSetAuthorityContractTest extends TestCase
         self::assertNotFalse($methodEnd);
         self::assertStringContainsString('if ($fromUserToken) {', $method);
         self::assertStringContainsString('StoreMembershipService::requireCurrentMembership($userId, $tenantId)', $method);
-        self::assertStringContainsString('StoreMembershipService::isTenantAdmin($userId, $tenantId)', $method);
         self::assertStringContainsString("self::setError('无权访问该店铺');", $method);
-        self::assertStringContainsString("self::setError('需要店铺管理员权限');", $method);
 
         $membership = strpos($method, 'StoreMembershipService::requireCurrentMembership($userId, $tenantId)');
-        $admin = strpos($method, 'StoreMembershipService::isTenantAdmin($userId, $tenantId)');
         $tenantUpdate = strpos(
             $method,
             "Db::name('tenant')->where('id', \$tenantId)->update(\$updateData);",
-            $admin,
+            $membership,
         );
 
         self::assertNotFalse($membership);
-        self::assertNotFalse($admin);
         self::assertNotFalse($tenantUpdate);
-        self::assertLessThan($admin, $membership);
-        self::assertLessThan($tenantUpdate, $admin);
+        self::assertLessThan($tenantUpdate, $membership);
 
         $membershipService = self::source('app/common/service/jxc/StoreMembershipService.php');
         self::assertStringContainsString(
-            'return in_array(self::memberRole($userId, $tenantId), [self::ROLE_OWNER, self::ROLE_ADMIN], true);',
+            'return self::isOperatingOwner($userId, $tenantId);',
             $membershipService,
         );
     }

@@ -71,7 +71,7 @@ final class PendingGoodsLogic extends BaseLogic
     public static function lists(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requireAnyPermission(['purchase.plan.view', 'purchase.plan.manage', 'report.edit'])) { return false; }
+        if (!FinanceAccess::requireOperator()) { return false; }
         $query = self::query();
         if ((int)($params['report_id'] ?? 0) > 0) { $query->where('report_id', (int)$params['report_id']); }
         $done = ($params['status'] ?? '') === 'done';
@@ -89,7 +89,7 @@ final class PendingGoodsLogic extends BaseLogic
     public static function detail(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requireAnyPermission(['purchase.plan.view', 'purchase.plan.manage', 'report.edit'])) { return false; }
+        if (!FinanceAccess::requireOperator()) { return false; }
         $row = self::query()->where('id', (int)($params['id'] ?? 0))->find();
         if (!$row) { self::setError('待定货物不存在或不属于当前门店'); return false; }
         return self::present($row);
@@ -114,7 +114,7 @@ final class PendingGoodsLogic extends BaseLogic
     public static function action(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { return false; }
+        if (!FinanceAccess::requireOperator()) { return false; }
         try {
             if ((int)($params['expected_tenant_id'] ?? 0) !== (int)request()->tenantId) { throw new \DomainException('门店已变化，请重新进入待定货物'); }
             $key = (string)($params['idempotency_key'] ?? '');
@@ -168,7 +168,7 @@ final class PendingGoodsLogic extends BaseLogic
     /** 原退货流程在同一事务内验证来源、释放且消耗对应锁定；失败时一起回滚。 */
     public static function consumeReturnWithinTransaction(int $id, array $order, array $lines, int $returnOrderId): void
     {
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { throw new \DomainException('无权处理待定货物'); }
+        if (!FinanceAccess::requireOperator()) { throw new \DomainException('无权处理待定货物'); }
         $reference = self::query('pending_goods_return')->where('id', $id)->find();
         $basis = $reference ? self::query()->where('id', $reference['pending_goods_id'])->find() : null;
         if ($basis) { WarehouseSkuBalanceService::lockBalanceWithinTransaction((int)$basis['warehouse_id'], (int)$basis['sku_id']); }
@@ -197,7 +197,7 @@ final class PendingGoodsLogic extends BaseLogic
     public static function recoveryPreview(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { return false; }
+        if (!FinanceAccess::requireOperator()) { return false; }
         try { return self::recoveryCandidates((int)($params['report_id'] ?? 0)); }
         catch (\DomainException $e) { self::setError($e->getMessage()); return false; }
     }
@@ -244,7 +244,7 @@ final class PendingGoodsLogic extends BaseLogic
     public static function recover(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { return false; }
+        if (!FinanceAccess::requireOperator()) { return false; }
         try {
             if ((int)($params['expected_tenant_id'] ?? 0) !== (int)request()->tenantId || ($params['physical_confirmed'] ?? 0) !== 1) { throw new \DomainException('请在当前门店确认这批实物仍在仓库'); }
             return Db::transaction(static function () use ($params) {

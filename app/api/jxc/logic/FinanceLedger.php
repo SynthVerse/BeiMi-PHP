@@ -40,12 +40,14 @@ final class FinanceLedger
         $row = Db::name($opening ? 'finance_opening_source' : 'finance_source')->where('tenant_id', $this->tenantId)->where('id', $match[2])->find();
         if (!$row) { throw FinanceBusinessException::classified('未结来源不存在或不属于本门店，请重新核对来源', 'FINANCE_SOURCE_CONFLICT'); }
         $snapshot = FinanceValue::decode($row[$opening ? 'source_snapshot' : 'snapshot']);
+        $category = $opening ? FinanceOpeningSourceCategory::semantic(['category' => $row['category'], 'details' => $snapshot['details'] ?? []]) : $row['category'];
+        if ($category === '') { throw FinanceBusinessException::classified('期初来源用途无效，请重新核对来源', 'FINANCE_SOURCE_CONFLICT'); }
         $change = (string)(Db::name('finance_entry')->where('tenant_id', $this->tenantId)->where('source_ref', $reference)->where('metric', 'balance')->sum('amount') ?: '0');
         $due = FinanceDueDates::forSources($this->tenantId, [$reference])[$reference] ?? null;
         $originalDue = $opening ? ($snapshot['due_date'] ?? null) : $row['due_date'];
-        $revision = $row['category'] === 'advance' ? (FinanceAdvanceRevisions::latest($this->tenantId, [$reference])[$reference] ?? null) : null;
+        $revision = $category === 'advance' ? (FinanceAdvanceRevisions::latest($this->tenantId, [$reference])[$reference] ?? null) : null;
         $originalDate = $opening ? ($snapshot['historical_date'] ?? null) : $row['business_date'];
-        return FinanceDeferredPlanChanges::project($this->tenantId, ['reference' => $reference, 'category' => $row['category'], 'subject_id' => (int)$row['subject_id'],
+        return FinanceDeferredPlanChanges::project($this->tenantId, ['reference' => $reference, 'category' => $category, 'subject_id' => (int)$row['subject_id'],
             'subject_name' => $snapshot['subject_name'] ?? '', 'confirmed_amount' => $revision['new_amount'] ?? $row['amount'], 'original_amount' => $row['amount'],
             'balance' => bcadd($row['amount'], $change, 2), 'business_date' => $revision['new_business_date'] ?? $originalDate, 'original_business_date' => $originalDate, 'advance_revision' => (int)($revision['id'] ?? 0),
             'due_date' => $due ? $due['new_due_date'] : $originalDue, 'original_due_date' => $originalDue, 'due_revision' => (int)($due['id'] ?? 0), 'snapshot' => $snapshot,
@@ -56,7 +58,7 @@ final class FinanceLedger
     {
         $sources = [];
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $prefix => $table) {
-            $query = Db::name($table)->where('tenant_id', $this->tenantId)->where('category', $category);
+            $query = FinanceOpeningSourceCategory::constrain(Db::name($table)->where('tenant_id', $this->tenantId), $prefix, $category);
             if ($subjectId) { $query->where('subject_id', $subjectId); }
             foreach ($query->order('id')->column('id') as $id) { $sources[] = $this->source($prefix . ':' . $id); }
         }
@@ -79,9 +81,12 @@ final class FinanceLedger
         }
         foreach ($positions as $kind => $indices) {
             $table = $kind === 'o' ? 'finance_opening_source' : 'finance_source';
-            $categories = Db::name($table)->where('tenant_id', $this->tenantId)->where('subject_id', $subjectId)
-                ->whereIn('category', FinanceDocumentPolicy::TYPES['supplier_payment']['sources'])
-                ->whereIn('id', array_keys($indices))->column('category', 'id');
+            $allowed = FinanceDocumentPolicy::TYPES['supplier_payment']['sources'];
+            $query = Db::name($table)->where('tenant_id', $this->tenantId)->where('subject_id', $subjectId)
+                ->whereIn('id', array_keys($indices));
+            $categoryField = FinanceOpeningSourceCategory::projection($kind, $allowed);
+            $categories = FinanceOpeningSourceCategory::constrain($query, $kind, $allowed)
+                ->field("id,{$categoryField} AS category")->select()->column('category', 'id');
             foreach ($categories as $id => $category) {
                 foreach ($indices[$id] as $index) { $allocations[$index]['category'] = $category; }
             }
@@ -110,10 +115,12 @@ final class FinanceLedger
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
             if ($openingOnly && $kind !== 'o') { continue; }
             $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                ->where('s.tenant_id', $this->tenantId)->whereIn('s.category', $categories);
+                ->where('s.tenant_id', $this->tenantId);
+            FinanceOpeningSourceCategory::constrain($query, $kind, $categories, 's.');
             if (!$openingOnly) { $query->whereRaw('s.amount+COALESCE(b.delta,0)>0'); }
             if ($subjectId) { $query->where('s.subject_id', $subjectId); }
-            $parts[] = $query->field("'{$kind}' AS source_kind,s.id AS source_id,CONCAT('{$kind}:',s.id) AS reference,s.category,s.subject_id,s.amount AS confirmed_amount,s.amount+COALESCE(b.delta,0) AS balance," .
+            $categoryField = FinanceOpeningSourceCategory::projection($kind, $categories, 's.');
+            $parts[] = $query->field("'{$kind}' AS source_kind,s.id AS source_id,CONCAT('{$kind}:',s.id) AS reference,{$categoryField} AS category,s.subject_id,s.amount AS confirmed_amount,s.amount+COALESCE(b.delta,0) AS balance," .
                 ($kind === 'o' ? 's.source_snapshot AS snapshot,NULL AS business_date,NULL AS due_date,NULL AS document_id' : 's.snapshot,s.business_date,s.due_date,s.document_id'))->buildSql();
         }
         $rows = Db::query(implode(' UNION ALL ', $parts) . ' ORDER BY source_kind,source_id LIMIT ' . (($page - 1) * 20) . ',21');
@@ -140,8 +147,9 @@ final class FinanceLedger
             ->field('source_ref,SUM(amount) AS delta')->group('source_ref')->buildSql();
         $total = '0.00';
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-            $row = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                ->where('s.tenant_id', $this->tenantId)->where('s.category', $category)->where('s.subject_id', $subjectId)
+            $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
+                ->where('s.tenant_id', $this->tenantId)->where('s.subject_id', $subjectId);
+            $row = FinanceOpeningSourceCategory::constrain($query, $kind, $category, 's.')
                 ->field('COALESCE(SUM(s.amount+COALESCE(b.delta,0)),0) AS balance')->find();
             $total = bcadd($total, (string)$row['balance'], 2);
         }

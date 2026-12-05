@@ -171,7 +171,8 @@ final class FinanceCustomerReturns
         $warehouse = FinanceValue::id($input['warehouse_id'] ?? null);
         $warehouseName = Db::name('warehouse')->where('tenant_id', FinanceAccess::tenant())->where('id', $warehouse)->value('name');
         if ($warehouseName === null) { throw new \DomainException('请选择本门店实际验收仓库'); }
-        $reason = FinanceValue::text($input['reason'] ?? null, 1000); $reference = FinanceValue::text($input['source_reference'] ?? null, 160);
+        $reason = FinanceValue::text($input['reason'] ?? null, 1000);
+        $reference = FinanceValue::text($input['source_reference'] ?? '', 160, false);
         $cost = new FinanceCostLedger(FinanceAccess::tenant());
         $disposition = self::disposition($input);
         $quantityFacts = FinanceCustomerReturnPricing::facts($source, $input, $quantity);
@@ -183,13 +184,15 @@ final class FinanceCustomerReturns
             $result = FinanceValue::decode(Db::name('finance_cost_event')->where('tenant_id', FinanceAccess::tenant())->where('reference', 'stock:' . $flow)->value('result'));
             if ($source['cost_basis'] !== 'pre_cutoff') { $valuation = self::returnedCost($result, $source['sku_id']); }
         } else {
-            $quantityFacts = array_merge($quantityFacts, FinanceCustomerReturnLoss::register($source, (int)$document['id'], $quantity, $date, $reason, $disposition));
+            $loss = FinanceCustomerReturnLoss::register($source, (int)$document['id'], $warehouse, $warehouseName, $quantity, $date, $reason);
+            $quantityFacts = array_merge($quantityFacts, $loss);
+            $valuation['pending'] = $loss['cost_pending'];
         }
         $pending = $valuation['pending']; $known = $valuation['known_cost'];
         $snapshot = array_replace($source, $quantityFacts, ['type' => 'customer_return_actual', 'warehouse_id' => $warehouse, 'warehouse_name' => $warehouseName, 'actual_date' => $date,
             'disposition' => $disposition, 'resalable_verified' => $disposition === 'resalable', 'saleable_stock_increase' => $disposition === 'resalable' ? $quantity : '0.0000',
-            'disposition_status' => $disposition === 'resalable' ? 'completed' : 'pending',
-            'disposition_notice' => $disposition === 'resalable' ? '' : '已验收，未加入可售库存；隔离实物和原销售成本继续待核，不代表已完成损失认定',
+            'disposition_status' => 'completed',
+            'disposition_notice' => $disposition === 'resalable' ? '' : '已登记腐坏报损，可售库存未增加',
             'quantity' => $quantity, 'returnable_quantity' => bcsub($source['returnable_quantity'], $quantity, 4), 'total_returnable_quantity' => bcsub($source['total_returnable_quantity'], $quantity, 4), 'stock_flow_id' => $flow, 'return_cost' => $pending ? null : $known,
             'known_return_cost' => $known, 'cost_pending' => $pending, 'cost_allocations' => $valuation['allocations'], 'cost_impacts' => $cost->documentImpacts((int)$document['id'], $pending ? [$source['sku_id'] => true] : []),
             'posting_month' => $month, 'reason' => $reason, 'source_reference' => $reference, 'received_verified' => true, 'confirmed_by' => FinanceAccess::actor(), 'confirmed_at' => time(), 'created_sources' => []]);
@@ -202,7 +205,7 @@ final class FinanceCustomerReturns
     public static function disposition(array $input): string
     {
         $disposition = $input['disposition'] ?? '';
-        if (!in_array($disposition, ['resalable', 'quarantine', 'loss'], true)) { throw new \DomainException('请选择退回实物的可售、隔离或损失待核去向'); }
+        if (!in_array($disposition, ['resalable', 'loss'], true)) { throw new \DomainException('请选择入库再次销售或腐坏报损'); }
         if ($disposition === 'resalable' && ($input['resalable_verified'] ?? null) !== 1) { throw new \DomainException('只有明确验收可再次销售的实物才能恢复可售库存'); }
         return $disposition;
     }

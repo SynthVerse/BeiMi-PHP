@@ -39,6 +39,7 @@ Route::group('', function () {
     Route::get('finance/workbench', 'jxc.FinanceSetup/workbench');
     Route::get('finance/preparation', 'jxc.FinanceSetup/preparation');
     Route::get('finance/opening/guide', 'jxc.FinanceSetup/openingGuide');
+    Route::post('finance/opening/account/include', 'jxc.FinanceSetup/includeOpeningAccount');
     Route::post('finance/opening/start', 'jxc.FinanceSetup/startOpening');
     Route::post('finance/opening/operate', 'jxc.FinanceSetup/startOperating');
     Route::get('finance/opening/customer/preview', 'jxc.FinanceSetup/customerOpeningPreview');
@@ -61,7 +62,6 @@ Route::group('', function () {
     Route::get('finance/business/catalog', 'jxc.FinanceBusiness/catalog');
     Route::get('finance/business/closingChecklist', 'jxc.FinanceBusiness/closingChecklist');
     Route::get('finance/business/monthlyReport', 'jxc.FinanceBusiness/monthlyReport');
-    Route::get('finance/business/managedReport', 'jxc.FinanceBusiness/managedReport');
     Route::post('finance/business/prepareReportExport', 'jxc.FinanceBusiness/prepareReportExport');
     Route::get('finance/business/reportTrace', 'jxc.FinanceBusiness/reportTrace');
     Route::get('finance/business/reportExportContent', 'jxc.FinanceBusiness/reportExportContent');
@@ -263,21 +263,11 @@ Route::group('', function () {
     Route::post('jxc/purchase_plans/revise', 'jxc.PurchasePlan/revise');
     Route::post('jxc/purchase_plans/attach_arrival', 'jxc.PurchasePlan/attachArrival');
 
-    // === 任务调度、纸质工票与员工系统 ===
+    // === 报货调度与履约变更 ===
     Route::get('jxc/tasks/dashboard', 'jxc.FulfillmentTask/dashboard');
-    Route::get('jxc/tasks/lists', 'jxc.FulfillmentTask/lists');
-    Route::get('jxc/tasks/detail', 'jxc.FulfillmentTask/detail');
-    Route::post('jxc/tasks/resolve', 'jxc.FulfillmentTask/resolve');
-    Route::post('jxc/tasks/print_data', 'jxc.FulfillmentTask/printData');
-    Route::get('jxc/tasks/pending_print', 'jxc.FulfillmentTask/pendingPrint');
-    Route::post('jxc/tasks/print_result', 'jxc.FulfillmentTask/printResult');
-    Route::post('jxc/tasks/paper_control', 'jxc.FulfillmentTask/paperControl');
-    Route::post('jxc/tasks/control_print_data', 'jxc.FulfillmentTask/controlPrintData');
-    Route::post('jxc/tasks/control_print_result', 'jxc.FulfillmentTask/controlPrintResult');
     Route::post('jxc/tasks/change_delivery_arrangement', 'jxc.FulfillmentTask/changeDeliveryArrangement');
     Route::post('jxc/tasks/reduce_item', 'jxc.FulfillmentTask/reduceItem');
     Route::post('jxc/tasks/mark_undelivered', 'jxc.FulfillmentTask/markUndelivered');
-    Route::post('jxc/tasks/bill', 'jxc.FulfillmentTask/bill');
 
     // === 真实交付出库与真负库存待办 ===
     Route::post('jxc/delivery/self_confirm', 'jxc.DeliveryInventory/confirmSelf');
@@ -312,19 +302,11 @@ Route::group('', function () {
     Route::post('jxc/line_vehicle/handoff_confirm', 'jxc.LineVehicle/handoffConfirm');
     Route::get('jxc/line_vehicle/loading_manifest', 'jxc.LineVehicle/manifest');
 
-    Route::get('jxc/workforce/me/permissions', 'jxc.Workforce/currentPermissions');
 
     // === 审计日志 ===
     Route::get('audit/lists', 'jxc.Audit/lists');
 
     // === 店铺管理 ===
-    Route::get('user/store/hierarchy', 'jxc.Store/hierarchy');
-    Route::get('user/store/hierarchy/children', 'jxc.Store/hierarchyChildren');
-    Route::get('user/store/hierarchy/tree', 'jxc.Store/hierarchyTree');
-    Route::get('user/store/hierarchy/invite/preview', 'jxc.Store/hierarchyInvitePreview');
-    Route::post('user/store/hierarchy/invite', 'jxc.Store/createHierarchyInvite');
-    Route::post('user/store/hierarchy/invite/accept', 'jxc.Store/acceptHierarchyInvite');
-    Route::post('user/store/hierarchy/unbind', 'jxc.Store/unbindHierarchy');
 
     Route::get('return/statistics', 'jxc.SalesReturnOrder/statistics');
 })->middleware(\app\api\jxc\middleware\JxcLoginMiddleware::class);

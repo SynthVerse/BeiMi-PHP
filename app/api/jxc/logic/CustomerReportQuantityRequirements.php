@@ -13,11 +13,11 @@ final class CustomerReportQuantityRequirements
         $latest = Db::name('customer_report_workspace_save')->where('tenant_id', $tenant)->where('report_id', $item['report_id'])->order('version desc')->find();
         $input = FinanceValue::decode($latest['input'] ?? '{}');
         foreach ($input['sales']['lines'] ?? [] as $line) {
-            if ((int)$line['report_item_id'] === (int)$item['id']) return (int)$line['price_unit_id'];
+            if ((int)$line['report_item_id'] === (int)$item['id']) return (int)($line['reference_price_unit_id'] ?? $line['price_unit_id']);
         }
         $doc = Db::name('customer_report_sales_document')->where('tenant_id', $tenant)->where('report_id', $item['report_id'])->find();
         foreach (FinanceValue::decode($doc['snapshot'] ?? '{}')['lines'] ?? [] as $line) {
-            if ((int)$line['report_item_id'] === (int)$item['id']) return (int)$line['price_unit_id'];
+            if ((int)$line['report_item_id'] === (int)$item['id']) return (int)($line['reference_price_unit_id'] ?? $line['price_unit_id']);
         }
         return (int)($item['pricing_unit_id'] ?: $item['base_unit_id']);
     }
@@ -28,7 +28,7 @@ final class CustomerReportQuantityRequirements
         $pricingId ??= (int)(($item['pricing_unit_id'] ?? 0) ?: $baseId);
         $weightOnly = ($units[$baseId]['measure_type'] ?? '') === 'weight' && ($units[$pricingId]['measure_type'] ?? '') === 'weight';
         $required = [];
-        foreach (array_unique([$baseId, $pricingId, ...(!$weightOnly || (int)($item['piece_weight_confirmed'] ?? 0) === 1 ? [$orderId] : [])]) as $id) {
+        foreach (array_unique([$baseId, $pricingId, ...((int)($item['piece_weight_confirmed'] ?? 0) === 1 ? [$orderId] : [])]) as $id) {
             if (($units[$id]['measure_type'] ?? '') === 'count') $required[] = ['id' => $id, 'name' => $units[$id]['unit_name']];
         }
         return ['weight_only_fulfillment' => $weightOnly, 'net_weight_required' => ($units[$baseId]['measure_type'] ?? '') === 'weight' || ($units[$pricingId]['measure_type'] ?? '') === 'weight',

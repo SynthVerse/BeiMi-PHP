@@ -11,7 +11,7 @@ final class FinanceBusinessValidationTest extends TestCase
 {
     public function test_all_receipt_payment_types_publish_the_same_rules_used_by_validation(): void
     {
-        $types = ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'advance_allocate', 'customer_credit_allocate', 'receivable_due', 'payable_due', 'supplier_payment', 'supplier_refund', 'supplier_credit_allocate', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund', 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'bad_debt', 'recovery_termination', 'salary_payment', 'reimbursement_payment', 'expense_refund', 'equipment_payment', 'equipment_refund', 'recovery_receipt'];
+        $types = ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'advance_allocate', 'customer_credit_allocate', 'receivable_due', 'payable_due', 'supplier_payment', 'supplier_refund', 'supplier_credit_allocate', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund', 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'bad_debt', 'recovery_termination', 'expense_refund', 'equipment_payment', 'equipment_refund', 'recovery_receipt'];
         foreach ($types as $type) {
             $rules = FinanceBusinessValidation::rules($type, false);
             self::assertSame(['record', 'confirm', 'correct'], $rules['reason']['required_actions'], $type);
@@ -83,21 +83,16 @@ final class FinanceBusinessValidationTest extends TestCase
         } finally { [$request->tenantId, $request->adminId, $request->adminInfo, $request->jxcFromUserToken] = $prior; }
     }
 
-    /** @dataProvider salaryPermissionFailures */
-    public function test_salary_authorization_distinguishes_view_loss_from_confirm_denial(array $permissions, string $expectedCode): void
+    public function test_retired_employee_document_types_are_unavailable_for_the_owner(): void
     {
         $request = request();
-        $prior = [$request->tenantId ?? null, $request->adminId ?? null, $request->adminInfo ?? null, $request->jxcFromUserToken ?? null, $request->todoPermissionSnapshot ?? null];
+        $prior = [$request->tenantId ?? null, $request->adminId ?? null, $request->adminInfo ?? null, $request->jxcFromUserToken ?? null];
         try {
-            $request->tenantId = 884260; $request->adminId = 99; $request->adminInfo = ['root' => 0, 'tenant_id' => 884260]; $request->jxcFromUserToken = false;
-            $request->todoPermissionSnapshot = ['tenant_id' => 884260, 'operator_id' => 99, 'identity' => 'tenant_admin', 'owner' => false, 'permissions' => $permissions];
-            try { \app\api\jxc\logic\FinanceDocumentPolicy::authorize('salary_payment', true); self::fail('must reject'); }
-            catch (\app\api\jxc\logic\FinanceBusinessException $error) { self::assertSame($expectedCode, $error->details()['error_code']); }
-        } finally { [$request->tenantId, $request->adminId, $request->adminInfo, $request->jxcFromUserToken, $request->todoPermissionSnapshot] = $prior; }
-    }
-
-    public static function salaryPermissionFailures(): array
-    {
-        return ['view permission revoked' => [[], 'FINANCE_ACCESS_DENIED'], 'view allowed but confirm denied' => [['finance.salary.view'], 'FINANCE_ACTION_FORBIDDEN']];
+            $request->tenantId = 884260; $request->adminId = 99; $request->adminInfo = ['root' => 1, 'tenant_id' => 884260]; $request->jxcFromUserToken = false;
+            foreach (['salary_expense', 'salary_adjustment', 'salary_payment', 'employee_expense', 'employee_expense_adjustment', 'reimbursement_payment'] as $type) {
+                self::assertFalse(FinanceBusinessLogic::options(['type' => $type]));
+                self::assertStringContainsString('不支持的财务业务类型', FinanceBusinessLogic::getError());
+            }
+        } finally { [$request->tenantId, $request->adminId, $request->adminInfo, $request->jxcFromUserToken] = $prior; }
     }
 }

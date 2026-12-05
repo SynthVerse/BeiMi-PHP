@@ -42,6 +42,14 @@ final class FinanceSalesPrecision
         return ['amount' => $rounded, 'raw_amount' => $raw, 'automatic_rounding_difference' => bcsub($rounded, $raw, 6)];
     }
 
+    public static function quantityDifferenceAmount(string $difference, string $unitPrice, string $mode): string
+    {
+        $negative = bccomp($difference, '0', 4) < 0;
+        $quantity = $negative ? bcsub('0', $difference, 4) : $difference;
+        $amount = self::amount($quantity, $unitPrice, $mode)['amount'];
+        return $negative ? bcsub('0', $amount, 2) : $amount;
+    }
+
     public static function save(array $params): array
     {
         FinanceAccess::require('', true); $tenant = FinanceAccess::tenant();

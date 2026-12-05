@@ -21,13 +21,13 @@ final class CustomerReportWorkspace
         return Db::name('customer_report_workspace_save')->where('tenant_id', FinanceAccess::tenant())->where('report_id', $reportId)->order('version desc')->lock($lock)->find();
     }
 
-    public static function hasIncomplete(int $reportId, bool $lock = false): bool { return (self::latest($reportId, $lock)['state'] ?? '') === 'incomplete'; }
+    public static function hasIncomplete(int $reportId, bool $lock = false): bool { return in_array(self::latest($reportId, $lock)['state'] ?? '', ['incomplete','draft'], true); }
 
     public static function present(int $reportId, array $report): array
     {
         $latest = self::latest($reportId); $state = $latest['state'] ?? 'empty';
-        $canQuantities = WorkforceLogic::hasPermission('settlement.weight'); $canSales = FinanceAccess::has('settlement.bill');
-        $input = $latest && (!$report['sales_document'] || $state === 'incomplete') ? FinanceValue::decode($latest['input']) : null;
+        $canQuantities = FinanceAccess::owner(); $canSales = FinanceAccess::has('settlement.bill');
+        $input = $latest && (!$report['sales_document'] || in_array($state, ['incomplete','draft'], true)) ? FinanceValue::decode($latest['input']) : null;
         $ticketNames = array_column($input['sales']['lines'] ?? $report['sales_document']['lines'] ?? [], 'ticket_goods_name', 'report_item_id');
         if ($input !== null) {
             if (!$canSales) { unset($input['sales']); }
@@ -35,25 +35,26 @@ final class CustomerReportWorkspace
         }
         $document = $report['sales_document'] ?? null;
         return ['version' => (int)($latest['version'] ?? 0), 'state' => $state, 'input' => $input,
+            'margin_summary' => FinanceReports::customerReportMargin($reportId),
             'ticket_goods_names' => array_filter($ticketNames, static fn($name): bool => is_string($name) && $name !== ''),
             'missing_fields' => $state === 'incomplete' ? array_values(array_filter(FinanceValue::decode($latest['missing_fields']), static fn($field) => str_starts_with($field['path'], 'sales.') ? $canSales : $canQuantities)) : [],
             'pending_notes' => ($canSales || FinanceAccess::has('settlement.view')) ? CustomerReportSalesNotes::pending($reportId) : [],
             'can_save_quantities' => $canQuantities && in_array($report['status'], ['submitted_ready','submitted_shortage','submitted_pending_measurement','submitted_pending_stock','partially_delivered_pending'], true),
-            'can_deliver' => WorkforceLogic::hasPermission('delivery.confirm'),
+            'can_deliver' => FinanceAccess::owner(),
             'can_save_sales' => $canSales && $report['status'] !== 'cancelled' && (!$document || !empty($document['can_revise']))];
     }
 
     public static function save(array $params): array
     {
         $intent = $params['intent'] ?? 'save';
-        if (!in_array($intent, ['save', 'save_and_deliver'], true)) { throw new \DomainException('保存意图无效'); }
+        if (!in_array($intent, ['save', 'save_draft', 'save_and_deliver'], true)) { throw new \DomainException('保存意图无效'); }
         $reportId = FinanceValue::id($params['id'] ?? 0); $version = FinanceValue::id($params['version'] ?? 0);
         $workspaceVersion = FinanceValue::id($params['workspace_version'] ?? null, true);
         $key = FinanceValue::text($params['idempotency_key'] ?? '', 96); $tenant = FinanceAccess::tenant();
         $fingerprint = hash('sha256', FinanceValue::json([$params, FinanceAccess::actor()]));
         $hasQuantities = array_key_exists('quantities', $params); $hasSales = array_key_exists('sales', $params);
         if (!$hasQuantities && !$hasSales && $intent !== 'save_and_deliver') { throw new \DomainException('请提交本次需要保存的数量或计价'); }
-        if ($hasQuantities && !WorkforceLogic::hasPermission('settlement.weight')) { throw new \DomainException('没有保存数量权限'); }
+        if ($hasQuantities && !FinanceAccess::owner()) { throw new \DomainException('没有保存数量权限'); }
         if ($hasSales) { FinanceAccess::require('settlement.bill'); }
         foreach (['quantities', 'sales'] as $section) {
             if (array_key_exists($section, $params) && !is_array($params[$section])) { throw new \DomainException('保存内容格式无效'); }
@@ -73,12 +74,37 @@ final class CustomerReportWorkspace
             $latest = self::latest($reportId, true);
             if ((int)$report['version'] !== $version || (int)($latest['version'] ?? 0) !== $workspaceVersion) { throw new \DomainException('报货或已保存输入已变化，请保留输入并核对最新版本'); }
             $document = Db::name('customer_report_sales_document')->where('tenant_id', $tenant)->where('report_id', $reportId)->lock(true)->find();
+            $input = $latest ? FinanceValue::decode($latest['input']) : [];
+            if ($intent === 'save_draft' && !$hasQuantities && !CustomerReportSalesDocument::closed($report) && !empty($input['quantities'])) {
+                $params['quantities'] = $input['quantities'];
+                $hasQuantities = true;
+            }
+            if ($intent === 'save_and_deliver' && (FinanceValue::decode($latest['result'] ?? '{}')['intent'] ?? '') === 'save_draft') {
+                if (!$hasQuantities && !empty($input['quantities'])) {
+                    $params['quantities'] = $input['quantities'];
+                    $hasQuantities = true;
+                }
+                if (!$hasSales && !empty($input['sales'])) {
+                    FinanceAccess::require('settlement.bill');
+                    $params['sales'] = $input['sales'];
+                    $hasSales = true;
+                }
+            }
+            if ($intent === 'save_and_deliver' && !$hasSales && !$document && empty($input['sales'])) {
+                $items = Db::name('customer_report_item')->where('tenant_id', $tenant)->where('report_id', $reportId)
+                    ->whereNull('delete_time')->where('fulfillment_status', '<>', 'undelivered')->order('sort,id')->select()->toArray();
+                $params['sales'] = ['lines' => array_map(static fn($item) => [
+                    'report_item_id' => (int)$item['id'], 'price_unit_id' => (int)($item['pricing_unit_id'] ?: $item['base_unit_id']),
+                    'reference_price_unit_id' => (int)CustomerReportQuantityRequirements::pricingUnit($item),
+                    'settlement_quantity' => '', 'price' => '',
+                ], $items)];
+                $hasSales = true;
+            }
             if ($hasSales) {
                 $documentVersion = FinanceValue::id($params['sales']['document_version'] ?? 0, true);
                 if ((int)($document['version'] ?? 0) !== $documentVersion) { throw new \DomainException('销售单版本已变化，请保留输入并核对最新版本'); }
                 if ($document && ($document['accounting_status'] === 'posted' || $document['status'] === 'voided')) { throw new \DomainException('已入账或作废的销售单请使用正式更正流程'); }
             }
-            $input = $latest ? FinanceValue::decode($latest['input']) : [];
             $missing = ($latest['state'] ?? '') === 'incomplete' ? FinanceValue::decode($latest['missing_fields']) : [];
             if ($hasSales) {
                 if (!is_array($params['sales']['lines'] ?? null) || !array_is_list($params['sales']['lines']) || count($params['sales']['lines']) > 200) throw new \DomainException('请核对商品计价明细');
@@ -86,25 +112,30 @@ final class CustomerReportWorkspace
                 foreach ($params['sales']['lines'] as $position => $line) {
                     if (!is_array($line)) throw new \DomainException('商品计价明细格式无效');
                     $previous = $previousLines[$line['report_item_id'] ?? 0] ?? [];
+                    if (CustomerReportSalesDocument::closed($report) && !empty($previous['reference_price_unit_id'])
+                        && array_key_exists('reference_price_unit_id', $line)
+                        && (int)$line['reference_price_unit_id'] !== (int)$previous['reference_price_unit_id']) {
+                        throw new \DomainException('本单已交付，实际打包单位已锁定');
+                    }
                     foreach (['quantity_mode', 'reference_price_unit_id', 'reference_price', 'ticket_goods_name'] as $field) {
                         if (!array_key_exists($field, $line) && array_key_exists($field, $previous)) $params['sales']['lines'][$position][$field] = $previous[$field];
                     }
                 }
             }
+            $draftFacts = [];
             if ($hasQuantities) {
                 $input['quantities'] = $params['quantities'];
                 $missing = array_values(array_filter($missing, static fn($field) => !str_starts_with($field['path'], 'quantities.')));
-                $pricingUnits = []; $referenceUnits = [];
+                $packingUnits = [];
                 foreach (($params['sales']['lines'] ?? $input['sales']['lines'] ?? []) as $line) {
-                    $pricingUnits[(int)$line['report_item_id']] = (int)$line['price_unit_id'];
-                    $referenceUnits[(int)$line['report_item_id']] = (int)($line['reference_price_unit_id'] ?? $line['price_unit_id']);
+                    $packingUnits[(int)$line['report_item_id']] = (int)($line['reference_price_unit_id'] ?? $line['price_unit_id'] ?? 0);
                 }
-                [$completeGroups, $quantityMissing, $groupPositions] = self::quantities($report, $params['quantities'], $pricingUnits, $referenceUnits);
+                [$completeGroups, $quantityMissing, $groupPositions, $draftFacts] = self::quantities($report, $params['quantities'], $packingUnits, $intent === 'save_draft');
                 $missing = array_merge($missing, $quantityMissing);
-                if ($completeGroups) {
+                if ($completeGroups && $intent !== 'save_draft') {
                     $savedIds = CustomerReportQuantityService::saveWithinTransaction(['id' => $reportId, 'version' => $version,
                         'idempotency_key' => 'workspace-quantity:' . hash('sha256', $key), 'groups' => $completeGroups,
-                        'specification_verifications' => $params['quantities']['specification_verifications'] ?? [], 'pricing_unit_ids' => $pricingUnits]);
+                        'specification_verifications' => $params['quantities']['specification_verifications'] ?? [], 'pricing_unit_ids' => $packingUnits]);
                     foreach ($savedIds as $position => $savedId) {
                         $originalPosition = $groupPositions[$position];
                         $input['quantities']['groups'][$originalPosition]['id'] = $savedId;
@@ -128,7 +159,7 @@ final class CustomerReportWorkspace
             if ($hasSales) {
                 $missing = array_values(array_filter($missing, static fn($field) => !str_starts_with($field['path'], 'sales.')));
                 FinanceValue::text($params['sales']['revision_reason'] ?? '', 1000, false);
-                $snapshot = CustomerReportSalesDocument::inspectWorkspace($report, $params['sales']);
+                $snapshot = CustomerReportSalesDocument::inspectWorkspace($report, $params['sales'], $draftFacts);
                 $input['sales'] = $snapshot['workspace_input'];
                 unset($snapshot['workspace_input']);
                 $missing = array_merge($missing, $snapshot['missing_fields'] ?? []);
@@ -137,7 +168,7 @@ final class CustomerReportWorkspace
                     // 不重新保存数量，也不替未交付分组补造称量。
                     [$input, $missing] = self::useDeliveredFacts($reportId, $input, $missing);
                 }
-                if (!$missing && in_array($report['status'], ['delivered_pending_settlement', 'settled', 'completed'], true)) {
+                if ($intent !== 'save_draft' && !$missing && in_array($report['status'], ['delivered_pending_settlement', 'settled', 'completed'], true)) {
                     if (!$document || $document['accounting_status'] === 'review_required' || !self::sameApproval(FinanceValue::decode($document['snapshot']), $snapshot)) {
                         CustomerReportSalesDocument::issueWithinTransaction(array_merge($params['sales'], ['id' => $reportId, 'version' => (int)$report['version'], 'idempotency_key' => 'workspace-sale:' . hash('sha256', $key)]));
                         $document = Db::name('customer_report_sales_document')->where('tenant_id', $tenant)->where('report_id', $reportId)->find();
@@ -149,8 +180,8 @@ final class CustomerReportWorkspace
             if ($notes) {
                 CustomerReportSalesNotes::supplementWithinTransaction(['id' => $reportId, 'idempotency_key' => 'workspace-note:' . hash('sha256', $key), 'notes' => $notes]);
             }
-            $state = $missing ? 'incomplete' : 'complete';
-            $outcome = ['state' => $missing ? 'incomplete' : ($hasSales ? 'complete' : 'quantities_saved')];
+            $state = $missing ? 'incomplete' : ($intent === 'save_draft' ? 'draft' : 'complete');
+            $outcome = ['state' => $state === 'complete' && !$hasSales ? 'quantities_saved' : $state, 'intent' => $intent];
             Db::name('customer_report_workspace_save')->insert(['tenant_id' => $tenant, 'report_id' => $reportId, 'version' => $workspaceVersion + 1,
                 'report_version' => (int)$report['version'], 'document_version' => (int)($document['version'] ?? 0), 'state' => $state,
                 'input' => FinanceValue::json($input), 'missing_fields' => FinanceValue::json($missing), 'actor' => FinanceValue::json(FinanceAccess::actor()),
@@ -158,7 +189,7 @@ final class CustomerReportWorkspace
             return $outcome + ['replayed' => false];
         });
         // 自动入账失败由原状态与待办承接，不撤销已成功的保存，也不制造第二笔金额。
-        try { CustomerReportSalesDocument::afterReportChange($reportId); }
+        try { if ($intent !== 'save_draft') CustomerReportSalesDocument::afterReportChange($reportId); }
         catch (\Throwable $error) { throw new \RuntimeException('保存已提交，后续状态尚未读取完成', 0, $error); }
         return $result;
     }
@@ -244,7 +275,7 @@ final class CustomerReportWorkspace
         if (array_column($before['lines'], 'ticket_goods_name', 'report_item_id') !== array_column($after['lines'], 'ticket_goods_name', 'report_item_id')) {
             return false;
         }
-        foreach (['issued_at', 'approval_permissions', 'approval_owner_required'] as $key) { unset($before[$key], $after[$key]); }
+        unset($before['issued_at'], $after['issued_at']);
         foreach (['before', 'after'] as $name) {
             unset($$name['precision']['actor'], $$name['precision']['confirmed_at']);
             foreach ($$name['lines'] as &$line) { unset($line['zero_price_reason'], $line['difference_reason']); }
@@ -278,7 +309,7 @@ final class CustomerReportWorkspace
     }
 
     /** 未完整分组保留输入；已完整分组仍复用原数量事实服务的全部业务校验。 */
-    private static function quantities(array $report, array $input, array $pricingUnits = [], array $referenceUnits = []): array
+    private static function quantities(array $report, array $input, array $packingUnits, bool $draft): array
     {
         $groups = $input['groups'] ?? null;
         if (!is_array($groups) || !array_is_list($groups) || count($groups) > 600) { throw new \DomainException('数量分组格式无效'); }
@@ -286,7 +317,7 @@ final class CustomerReportWorkspace
         $items = Db::name('customer_report_item')->where('tenant_id', $tenant)->where('report_id', $report['id'])->whereNull('delete_time')->select()->toArray();
         $items = array_column($items, null, 'id');
         $known = array_column(Db::name('customer_report_processing_group')->where('tenant_id', $tenant)->where('report_id', $report['id'])->select()->toArray(), null, 'id');
-        $complete = []; $positions = []; $missing = []; $seen = [];
+        $complete = []; $positions = []; $missing = []; $seen = []; $draftFacts = [];
         foreach ($groups as $position => $entry) {
             if (!is_array($entry)) { throw new \DomainException('数量分组格式无效'); }
             if (isset($entry['processing'])) { throw new \DomainException('本页只记录交付数量，加工损耗请使用独立库存处理'); }
@@ -295,15 +326,33 @@ final class CustomerReportWorkspace
             if ($id) { $seen[$id] = true; }
             $item = $items[$known[$sourceId]['report_item_id']];
             if ($item['fulfillment_status'] === 'undelivered') { throw new \DomainException('该商品已明确未交货，不能修改实际数量'); }
-            $item['pricing_unit_id'] = $pricingUnits[(int)$item['id']] ?? CustomerReportQuantityRequirements::pricingUnit($item);
+            $item['pricing_unit_id'] = $packingUnits[(int)$item['id']] ?? CustomerReportQuantityRequirements::pricingUnit($item);
             $units = TradeQuantityService::boundUnits($item);
             $path = 'quantities.groups.' . $position;
-            $fields = self::quantityMissing($entry, $item, $units, $path, $referenceUnits[(int)$item['id']] ?? 0);
+            $fields = self::quantityMissing($entry, $item, $units, $path);
+            foreach ($fields as &$field) {
+                $field['report_item_id'] = (int)$item['id'];
+                $field['group_id'] = $sourceId;
+            }
+            unset($field);
             if ($id && $fields) {
                 $existing = TradeQuantityService::snapshot($known[$id]);
                 if ($existing && Db::name('fulfillment_delivery_item')->where('tenant_id', $tenant)->where('delivery_group_key', $existing['delivery_group_key'])->count()) { throw new \DomainException('已交付分组不能覆盖，请新增剩余补交分组'); }
             }
             if ($fields) { $missing = array_merge($missing, $fields); continue; }
+            if ($draft && $id) {
+                $draftEntry = $entry;
+                if (isset($entry['packaging'])) {
+                    $package = GoodsPackagingSourceService::verify($entry['packaging'], $item);
+                    $draftEntry['net_weight_input'] = ['value' => $package['net_weight'], 'unit' => '斤'];
+                    if (!in_array($package['unit_id'], array_column($entry['quantity_facts'] ?? [], 'unit_id'))) {
+                        $draftEntry['quantity_facts'][] = ['unit_id' => $package['unit_id'], 'quantity' => $package['quantity']];
+                    }
+                }
+                $draftEntry['quantity_facts'] = array_values(array_filter($draftEntry['quantity_facts'] ?? [], static fn($count) => !self::blank($count['quantity'] ?? null)));
+                $draftFacts[$id] = TradeQuantityFacts::normalize($draftEntry, $item, $units);
+                continue;
+            }
             if ($id && !isset($entry['packaging']) && empty($input['specification_verifications'][$item['id']])) {
                 $normalized = TradeQuantityFacts::normalize($entry, $item, $units); $existing = TradeQuantityService::snapshot($known[$id]);
                 $keys = array_flip(['actual_delivery_weight','inventory_base_quantity','quantity_facts','processing']);
@@ -312,14 +361,13 @@ final class CustomerReportWorkspace
             $complete[] = $entry;
             $positions[] = $position;
         }
-        return [$complete, $missing, $positions];
+        return [$complete, $missing, $positions, $draftFacts];
     }
 
-    private static function quantityMissing(array $entry, array $item, array $units, string $path, int $referenceUnitId = 0): array
+    private static function quantityMissing(array $entry, array $item, array $units, string $path): array
     {
         $missing = []; $counts = []; $weightAvailable = false;
         $requiredCounts = CustomerReportQuantityRequirements::forItem($item, $units)['required_count_units'];
-        if (($units[$referenceUnitId]['measure_type'] ?? '') === 'count' && !in_array($referenceUnitId, array_column($requiredCounts, 'id'), true)) $requiredCounts[] = ['id' => $referenceUnitId, 'name' => $units[$referenceUnitId]['unit_name']];
         $requiredIds = array_column($requiredCounts, 'id');
         $rawCounts = $entry['quantity_facts'] ?? [];
         if (!is_array($rawCounts) || !array_is_list($rawCounts)) { throw new \DomainException('计数事实格式无效'); }
@@ -358,7 +406,7 @@ final class CustomerReportWorkspace
         foreach ($requiredCounts as $required) {
             if (empty($counts[$required['id']]) && !isset($entry['packaging'])) { $missing[] = ['path' => $path . '.quantity_facts', 'message' => '请补充' . $required['name'] . '的实际清点数量']; }
         }
-        if (CustomerReportQuantityRequirements::forItem($item, $units)['net_weight_required'] && !$weightAvailable) { $missing[] = ['path' => $path . '.net_weight_input.value', 'message' => '请补充交付净重']; }
+        if (CustomerReportQuantityRequirements::forItem($item, $units)['net_weight_required'] && !$weightAvailable) { $missing[] = ['path' => $path . '.net_weight_input.value', 'message' => '请补实际出库重量']; }
         // 空白是未完成；已填的附加数字仍须合法，不能借其他字段空白绕过校验。
         foreach (['inventory_base_quantity', 'processing_loss_weight'] as $field) {
             if (array_key_exists($field, $entry) && !self::blank($entry[$field])) TradeQuantityFacts::decimal($entry[$field], 4, $field === 'processing_loss_weight');

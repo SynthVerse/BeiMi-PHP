@@ -47,20 +47,23 @@ final class StrictTenantMembershipContractTest extends TestCase
         }
     }
 
-    public function test_wechat_onboarding_exposes_store_creation_and_defers_member_invites(): void
+    public function test_wechat_onboarding_exposes_store_creation_without_member_invites(): void
     {
         self::assertFileDoesNotExist(dirname(__DIR__, 2) . '/app/common/service/jxc/TenantProvisionService.php');
 
         $service = self::source('app/common/service/jxc/StoreMembershipService.php');
         self::assertStringContainsString('public static function createStore', $service);
-        self::assertStringContainsString('public static function joinByInviteCode', $service);
+        self::assertStringNotContainsString('joinByInviteCode', $service);
+        self::assertStringNotContainsString("Db::name('tenant_invite')", $service);
 
         $routes = self::source('app/api/route/jxc.php');
         self::assertStringContainsString("Route::post('user/store/create', 'jxc.Store/createStore');", $routes);
         foreach (["'store/invite/accept'", "'user/store/join'", "'user/store/invite'", "'user/store/member-invite'", "'user/store/member-invite/accept'"] as $path) {
             self::assertStringNotContainsString($path, $routes);
         }
-        self::assertStringContainsString("'user/store/hierarchy/invite/accept'", $routes);
+        self::assertStringNotContainsString('user/store/hierarchy', $routes);
+        self::assertStringNotContainsString('jxc/workforce/', $routes);
+        self::assertStringNotContainsString('finance/business/managedReport', $routes);
     }
 
     private static function source(string $path): string

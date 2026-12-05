@@ -12,16 +12,20 @@ final class FinanceLegacyReturnCosts
     public static function options(array $params): array
     {
         $page = FinanceValue::id($params['page'] ?? 1);
-        $query = Db::name('finance_cost_event')->where('tenant_id', FinanceAccess::tenant())->where('event_type', 'receive')
-            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.snapshot.cost_basis_pending')) = 'pre_cutoff_sales_return'");
+        $flow = FinanceValue::id($params['stock_flow_id'] ?? 0, true);
+        $loss = FinanceValue::id($params['loss_document_id'] ?? 0, true);
+        if ($flow && $loss) { throw new \DomainException('请选择一个退货成本来源'); }
+        $query = Db::name('finance_cost_event')->where('tenant_id', FinanceAccess::tenant())->whereRaw("((event_type = 'receive'
+            AND JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.snapshot.cost_basis_pending')) = 'pre_cutoff_sales_return')
+            OR (event_type = 'excluded_loss' AND JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.snapshot.customer_return_loss_recognized')) = 'true'))");
         $voids = Db::name('finance_cost_event')->where('tenant_id', FinanceAccess::tenant())->where('event_type', 'customer_return_void')
             ->field("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.return_reference'))")->buildSql();
         $query->whereRaw('reference NOT IN ' . $voids);
-        if (!empty($params['stock_flow_id'])) { $query->where('reference', 'stock:' . FinanceValue::id($params['stock_flow_id'])); }
+        if ($flow || $loss) { $query->where('reference', $flow ? 'stock:' . $flow : 'customer-return-loss:' . $loss); }
         $rows = $query->order('id desc')->limit(($page - 1) * 20, 21)->select()->toArray(); $sources = [];
         foreach (array_slice($rows, 0, 20) as $row) {
             $event = FinanceValue::decode($row['snapshot']);
-            $sources[] = self::source((int)$event['snapshot']['stock_flow_id']);
+            $sources[] = $row['event_type'] === 'excluded_loss' ? self::lossSource((int)$row['document_id']) : self::source((int)$event['snapshot']['stock_flow_id']);
         }
         return ['sources' => [], 'has_more' => false, 'cost_sources' => $sources, 'cost_has_more' => count($rows) > 20];
     }
@@ -45,13 +49,10 @@ final class FinanceLegacyReturnCosts
         }
         $origin = Db::name('finance_cost_origin')->where('tenant_id', $tenant)->where('origin_key', $reference)->lock($lock)->find();
         if (!$origin) { throw new \DomainException('旧售退回成本来源不完整，请重新核实'); }
-        $latest = Db::name('finance_cost_event')->where('tenant_id', $tenant)->where('sku_id', $row['sku_id'])
-            ->whereIn('event_type', ['adjust', 'reestimate'])->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.origin')) = ?", [$reference])
-            ->order('id desc')->lock($lock)->find();
         $sku = Db::name('goods_sku')->where('tenant_id', $tenant)->where('id', $row['sku_id'])->find() ?: [];
         $goods = $sku ? Db::name('goods')->where('tenant_id', $tenant)->where('id', $sku['goods_id'])->find() : [];
         $warehouse = Db::name('warehouse')->where('tenant_id', $tenant)->where('id', $event['warehouse_id'])->find() ?: [];
-        return ['stock_flow_id' => $flow, 'origin' => $reference, 'expected_cost_event_id' => (int)($latest['id'] ?? $row['id']),
+        return ['stock_flow_id' => $flow, 'origin' => $reference, 'expected_cost_event_id' => self::latestEventId($row, $lock),
             'warehouse_id' => (int)$event['warehouse_id'], 'warehouse_name' => $warehouse['name'] ?? '原仓库名称未留存',
             'sku_id' => (int)$row['sku_id'], 'goods_name' => $goods['name'] ?? '原商品名称未留存', 'sku_name' => $sku['sku_name'] ?? '',
             'base_unit_name' => $sku['base_unit_name'] ?? '', 'quantity' => bcadd($origin['quantity'], '0', 4),
@@ -59,9 +60,40 @@ final class FinanceLegacyReturnCosts
             'return_source' => $event['snapshot']['return_source'], 'original_flow' => $event['snapshot']['original_flow']];
     }
 
+    private static function lossSource(int $document, bool $lock = false): array
+    {
+        $tenant = FinanceAccess::tenant(); $reference = 'customer-return-loss:' . $document;
+        FinanceCustomerReturnCorrections::assertCurrent($document);
+        $row = Db::name('finance_cost_event')->where('tenant_id', $tenant)->where('reference', $reference)->where('event_type', 'excluded_loss')->lock($lock)->find();
+        $return = Db::name('finance_document')->where('tenant_id', $tenant)->where('id', $document)->where('type', 'customer_return_actual')->where('status', 'confirmed')->lock($lock)->find();
+        $fact = $return ? FinanceValue::decode($return['confirmed_result']) : [];
+        if (!$row || ($fact['loss_cost_event_reference'] ?? '') !== $reference || ($fact['cost_basis'] ?? '') !== 'pre_cutoff') {
+            throw new \DomainException('请选择本门店已确认且缺少原成本的销售退货报损');
+        }
+        $origin = Db::name('finance_cost_origin')->where('tenant_id', $tenant)->where('origin_key', $reference)->lock($lock)->find();
+        if (!$origin) { throw new \DomainException('退货报损成本来源不完整，请重新核实'); }
+        return array_intersect_key($fact, array_flip(['sku_id', 'goods_name', 'sku_name', 'base_unit_name', 'quantity', 'actual_date'])) + [
+            'stock_flow_id' => 0, 'loss_document_id' => $document, 'origin' => $reference, 'expected_cost_event_id' => self::latestEventId($row, $lock),
+            'warehouse_id' => (int)$fact['original_warehouse_id'], 'warehouse_name' => $fact['original_warehouse_name'], 'amount' => $origin['current_amount'],
+            'return_source' => ['order_sn' => '#' . $document, 'original_order_sn' => $fact['order_sn'], 'original_sales_order_id' => $fact['original_sales_order_id']],
+        ];
+    }
+
+    private static function latestEventId(array $row, bool $lock): int
+    {
+        $latest = Db::name('finance_cost_event')->where('tenant_id', FinanceAccess::tenant())->where('sku_id', $row['sku_id'])
+            ->whereIn('event_type', ['adjust', 'reestimate'])->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.origin')) = ?", [$row['reference']])
+            ->order('id desc')->lock($lock)->find();
+        return (int)($latest['id'] ?? $row['id']);
+    }
+
     public static function confirm(FinanceLedger $ledger, array $document, array $data): array
     {
-        FinanceAccess::require('', true); $source = self::source(FinanceValue::id($data['stock_flow_id'] ?? null), true);
+        FinanceAccess::require('', true);
+        $loss = FinanceValue::id($data['loss_document_id'] ?? 0, true);
+        $flow = FinanceValue::id($data['stock_flow_id'] ?? 0, true);
+        if (($loss === 0) === ($flow === 0)) { throw new \DomainException('请选择一个退货成本来源'); }
+        $source = $loss ? self::lossSource($loss, true) : self::source($flow, true);
         if (FinanceValue::id($data['expected_cost_event_id'] ?? null) !== $source['expected_cost_event_id']) { throw new \DomainException('原退回成本已更新，请核对最新金额和依据'); }
         if (($data['cost_verified'] ?? null) !== 1) { throw new \DomainException('请明确核实原退回商品的总成本及其凭据'); }
         $amount = FinanceValue::money($data['amount'] ?? null, true);

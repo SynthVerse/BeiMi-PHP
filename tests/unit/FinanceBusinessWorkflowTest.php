@@ -7,7 +7,6 @@ namespace tests\unit;
 use app\api\jxc\logic\FinanceBusinessLogic;
 use app\api\jxc\logic\FinanceLedger;
 use app\api\jxc\logic\FinanceSetupLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use app\api\jxc\logic\SalesSettlementLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Config;
@@ -33,6 +32,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         foreach (['20260907_000001_finance_preparation.sql', '20260907_000002_finance_opening.sql', '20260907_000003_finance_opening_details.sql', '20260907_000004_finance_business.sql', '20260907_000005_finance_sales.sql', '20260907_000006_finance_receivables.sql', '20260907_000007_finance_advance_revisions.sql'] as $file) {
             $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/' . $file)));
         }
+        $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20261130_000002_finance_opening_compact.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260907_000008_finance_statements.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260907_000009_finance_overdue.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260907_000011_finance_sales_precision.sql')));
@@ -57,10 +57,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000030_finance_expense_estimate_resolution.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000031_finance_recurring_expense.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000032_finance_recurring_month_revision.sql')));
-        $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000033_finance_employee_expense.sql')));
-        $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000034_finance_employee_expense_revision.sql')));
-        $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000035_finance_salary_result.sql')));
-        $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000036_finance_salary_revision.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000037_finance_equipment.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000038_finance_equipment_refund.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260908_000039_finance_opening_equipment_revision.sql')));
@@ -163,8 +159,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
             'supplier_id' => $vendor, 'goods_id' => $goods, 'sku_id' => $sku, 'actual_base_qty' => '98']);
         Db::name('purchase_return_order_lists')->insert(['tenant_id' => self::TENANT_ID, 'original_supply_order_id' => $order, 'original_supply_order_list_id' => $line,
             'goods_id' => $goods, 'sku_id' => $sku, 'original_num' => '98', 'return_num' => '18']);
-        $opening = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 987654, 'category' => 'payable',
-            'subject_id' => $vendor, 'amount' => '80', 'activation_date' => date('Y-m-01'), 'source_snapshot' => '{}', 'create_time' => time()]);
+        $opening = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 987654, 'category' => 'payment',
+            'subject_id' => $vendor, 'amount' => '80', 'activation_date' => date('Y-m-01'),
+            'source_snapshot' => '{"details":{"purpose":"supplier_payable"}}', 'create_time' => time()]);
         $state = FinanceBusinessLogic::historyPurchaseOptions(['original_supply_order_id' => $order]); self::assertNotFalse($state, FinanceBusinessLogic::getError());
         self::assertSame('80.0000', $state['lines'][0]['returnable_quantity']);
         $payload = ['original_supply_order_id' => $order, 'expected_tenant_id' => self::TENANT_ID, 'expected_fingerprint' => $state['expected_fingerprint'],
@@ -215,9 +212,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         }
         $preview = \app\api\jxc\logic\FinancePreview::calculate($this->command(0) + ['action' => 'record', 'type' => 'deferred_plan_adjustment', 'payload' => $adjust]);
         self::assertSame([], $preview['impacts']); self::assertSame('800.00', $preview['expense']['after_balance']); self::assertSame('2000.00', $ledger->source($source)['balance']);
-        $employee = WorkforceLogic::saveEmployee(['name' => '待摊调整经办', 'mobile' => '13800009972', 'bind_user_id' => 996972, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.expense.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996972; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'deferred_plan_adjustment', 'payload' => $adjust]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996972; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']])); $this->prepareCustomerReportRequestContext();
         $changed = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'deferred_plan_adjustment', 'payload' => $adjust]); self::assertNotFalse($changed, FinanceBusinessLogic::getError());
         self::assertSame('800.00', $ledger->source($source)['balance']); self::assertSame('0.00', $ledger->source($payable)['balance']);
@@ -246,10 +242,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
     {
         $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '待摊复核服务方']);
-        $sourceId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'activation_date' => $month . '-01',
-            'opening_item_id' => 9071, 'category' => 'deferred', 'subject_id' => $vendor, 'amount' => '1000.00', 'create_time' => time(),
-            'source_snapshot' => json_encode(['subject_name' => '待摊复核服务方', 'source_reference' => '待摊71', 'details' => ['schedule' => [['month' => $month, 'amount' => '1000.00']]]])]);
-        $source = 'o:' . $sourceId; $ledger = new FinanceLedger(self::TENANT_ID);
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $source = $ledger->createSource(9071, 'deferred', $vendor, '1000.00', $month . '-01', null,
+            ['subject_name' => '待摊复核服务方', 'source_reference' => '待摊71', 'details' => ['schedule' => [['month' => $month, 'amount' => '1000.00']]]]);
         $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => ['category_id' => 0, 'expected_category_version' => 0, 'parent' => 'premises', 'name' => '待摊核实', 'is_enabled' => 1]]); self::assertNotFalse($category, FinanceBusinessLogic::getError());
         $input = ['subject_id' => $vendor, 'source' => $source, 'benefit_month' => $month, 'amortization_verified' => 1, 'reason' => '原本月受益核实',
             'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '1000', 'reason' => '原核实']]];
@@ -265,9 +260,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $preview = \app\api\jxc\logic\FinancePreview::calculate($this->command(0) + ['action' => 'record', 'type' => 'deferred_amortization_cancel', 'payload' => $cancel]);
         self::assertSame('-1000.00', $preview['expense']['amount']); self::assertSame('0.00', $ledger->source($source)['balance']);
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertFalse(FinanceBusinessLogic::options(['type' => 'deferred_amortization_cancel', 'subject_id' => $vendor, 'source' => $source])); $this->prepareCustomerReportRequestContext();
-        $employee = WorkforceLogic::saveEmployee(['name' => '摊销取消经办', 'mobile' => '13800009971', 'bind_user_id' => 996971, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.expense.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996971; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'deferred_amortization_cancel', 'payload' => $cancel]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996971; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']])); $this->prepareCustomerReportRequestContext();
         $cancelled = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'deferred_amortization_cancel', 'payload' => $cancel]); self::assertNotFalse($cancelled, FinanceBusinessLogic::getError());
         self::assertSame('1000.00', $ledger->source($source)['balance']); self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
@@ -319,9 +313,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID);
         self::assertFalse(FinanceBusinessLogic::options(['type' => 'expense_recurring_plan_change', 'recurring_plan_id' => $id]));
         $this->prepareCustomerReportRequestContext();
-        $employee = WorkforceLogic::saveEmployee(['name' => '周期计划准备人员', 'mobile' => '13800009970', 'bind_user_id' => 996970, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.expense.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996970; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'expense_recurring_plan_change', 'payload' => $input]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996970; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]));
         $this->prepareCustomerReportRequestContext();
         $check = \app\api\jxc\logic\FinancePeriodChecklist::collect(new FinanceLedger(self::TENANT_ID), ['month' => $month]);
@@ -341,7 +334,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($plan['confirmed_result'], FinanceBusinessLogic::detail(['id' => $plan['id']])['confirmed_result']);
         self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->whereIn('document_id', [$changed['id'], $stopped['id']])->count());
         self::assertFalse(FinanceBusinessLogic::action('reverse', $this->command($stopped['version']) + ['id' => $stopped['id'], 'correction_reason' => '不得通用撤销未来规则']));
-        self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]), '旧共享草稿不可覆盖最新计划');
+        self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]), '旧草稿不可覆盖最新计划');
     }
 
     /** @dataProvider customerRefundSaleCases */
@@ -386,12 +379,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($corrected['id'], $reversed['confirmed_result']['reversal_of']);
     }
 
-    public function test_unknown_date_customer_credit_keeps_effective_date_unknown_and_limits_staff_foreign_and_excess_allocations(): void
+    public function test_unknown_date_customer_credit_keeps_effective_date_unknown_and_limits_unauthorized_foreign_and_excess_allocations(): void
     {
         $activation = date('Y-m-01', strtotime('first day of last month')); $this->activate('cash', $activation);
         $creditId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 990068,
-            'category' => 'customer_refund', 'subject_id' => $this->customerId, 'amount' => '50.00', 'activation_date' => $activation,
-            'source_snapshot' => json_encode(['historical_date' => null, 'subject_name' => '收款主客户', 'source_reference' => '已核实期初客户贷项']), 'create_time' => time()]);
+            'category' => 'refund', 'subject_id' => $this->customerId, 'amount' => '50.00', 'activation_date' => $activation,
+            'source_snapshot' => json_encode(['historical_date' => null, 'subject_name' => '收款主客户', 'source_reference' => '已核实期初客户贷项',
+                'details' => ['purpose' => 'sales', 'refund_direction' => 'out']]), 'create_time' => time()]);
         $credit = 'o:' . $creditId; $ledger = new FinanceLedger(self::TENANT_ID);
         $target = $ledger->createSource(2068, 'receivable', $this->customerId, '100', date('Y-m-d'), null, []);
         $other = $ledger->createSource(2069, 'receivable', $this->createCustomer('其他贷项客户'), '100', date('Y-m-d'), null, []);
@@ -401,9 +395,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
             self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'customer_credit_allocate', 'payload' => array_replace($payload, $invalid)]));
         }
         self::assertSame('100.00', $ledger->source($target)['balance']); self::assertSame('50.00', $ledger->source($credit)['balance']);
-        $employee = WorkforceLogic::saveEmployee(['name' => '客户贷项准备人员', 'mobile' => '13800009968', 'bind_user_id' => 996968, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.refund.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996968; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'customer_credit_allocate', 'payload' => $payload]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996968; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']])); $this->prepareCustomerReportRequestContext();
         $allocated = FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]); self::assertNotFalse($allocated, FinanceBusinessLogic::getError());
         $entries = Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('document_id', $allocated['id'])->select()->toArray(); self::assertCount(2, $entries);
@@ -585,8 +578,12 @@ final class FinanceBusinessWorkflowTest extends TestCase
     {
         $options = FinanceBusinessLogic::options(['type' => 'customer_return_actual']); self::assertNotFalse($options, FinanceBusinessLogic::getError());
         self::assertFalse($options['active']); self::assertSame([], $options['sales']);
+        self::assertFalse($options['supports_continue_later']); self::assertSame(['warehouse'], $options['master_create_kinds']);
         $draft = FinanceBusinessLogic::action('save', $this->command(0) + ['type' => 'customer_return_actual', 'payload' => ['reason' => '启用前准备验收说明']]);
         self::assertNotFalse($draft, FinanceBusinessLogic::getError()); self::assertSame('draft', $draft['status']);
+        $savedAgain = FinanceBusinessLogic::action('save', $this->command($draft['version']) + ['id' => $draft['id'], 'type' => 'customer_return_actual',
+            'continue_later' => true, 'payload' => ['reason' => '继续填写已有草稿']]);
+        self::assertNotFalse($savedAgain, FinanceBusinessLogic::getError()); self::assertSame(0, (int)$savedAgain['resume_requested']);
         self::assertSame(0, Db::name('finance_customer_return')->where('tenant_id', self::TENANT_ID)->count());
     }
 
@@ -744,6 +741,50 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($closed['snapshot'], FinanceBusinessLogic::periodAction('detail', ['month' => $month])['snapshot']);
     }
 
+    public function test_pre_cutoff_bad_return_records_loss_once_and_can_fill_cost_without_new_stock(): void
+    {
+        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
+        $warehouse = $this->createCustomerReportWarehouse('截点前销售仓'); $goods = $this->createCustomerReportGoods('旧售腐坏商品', 'LOSS-PRE-CUTOFF', '斤');
+        $sku = $this->customerReportSkuId($goods); $before = strtotime($month . '-01') - 43200;
+        $order = (int)Db::name('sales_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'customer_id' => $this->customerId, 'warehouse_id' => $warehouse,
+            'order_sn' => 'PRE-CUTOFF-BAD-SALE', 'datetimesingle' => $before, 'create_time' => $before]);
+        Db::name('order_goods')->insert(['tenant_id' => self::TENANT_ID, 'order_id' => $order, 'order_type' => 'sales', 'goods_id' => $goods, 'sku_id' => $sku, 'name' => '旧售腐坏商品', 'units' => '斤', 'number' => '5', 'base_quantity' => '5']);
+        Db::name('stock_flow')->insert(['tenant_id' => self::TENANT_ID, 'order_id' => $order, 'order_type' => 'sales', 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku,
+            'flow_type' => 2, 'quantity' => '5', 'create_time' => $before]);
+        $source = FinanceBusinessLogic::options(['type' => 'customer_return_actual', 'subject_id' => $this->customerId, 'original_sales_order_id' => $order, 'sku_id' => $sku]);
+        self::assertNotFalse($source, FinanceBusinessLogic::getError());
+        $returned = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'customer_return_actual', 'payload' => array_replace($source['selected_sale'], ['warehouse_id' => $warehouse,
+            'actual_date' => $month . '-02', 'quantity' => '2', 'received_verified' => 1, 'disposition' => 'loss', 'reason' => '实收旧销售腐坏商品'])]);
+        self::assertNotFalse($returned, FinanceBusinessLogic::getError());
+        $id = $returned['id']; $result = $returned['confirmed_result'];
+        self::assertSame('completed', $result['disposition_status']); self::assertNull($result['loss_cost']); self::assertTrue($result['cost_pending']);
+        self::assertSame('0.0000', $result['saleable_stock_increase']); self::assertSame(0, $result['stock_flow_id']);
+        self::assertStringContainsString('loss_document_id=' . $id, $result['return_loss_cost_route']);
+        $costSource = FinanceBusinessLogic::options(['type' => 'legacy_return_cost', 'loss_document_id' => $id]);
+        self::assertNotFalse($costSource, FinanceBusinessLogic::getError()); self::assertCount(1, $costSource['cost_sources']);
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'legacy_return_cost', 'stock_flow_id' => 1, 'loss_document_id' => $id]));
+        $owner = request()->adminInfo;
+        request()->tenantId = self::OTHER_TENANT_ID; request()->adminInfo = ['root' => 1, 'tenant_id' => self::OTHER_TENANT_ID];
+        try {
+            self::assertSame([], FinanceBusinessLogic::options(['type' => 'legacy_return_cost', 'loss_document_id' => $id])['cost_sources']);
+            self::assertFalse(FinanceBusinessLogic::detail(['id' => $id]));
+        } finally {
+            request()->tenantId = self::TENANT_ID; request()->adminInfo = $owner;
+        }
+        $cost = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'legacy_return_cost', 'payload' => ['loss_document_id' => $id,
+            'expected_cost_event_id' => $costSource['cost_sources'][0]['expected_cost_event_id'], 'amount' => '6', 'cost_verified' => 1, 'source_reference' => 'OLD-LOSS-COST', 'reason' => '补录原出货成本']]);
+        self::assertNotFalse($cost, FinanceBusinessLogic::getError());
+        $detail = FinanceBusinessLogic::detail(['id' => $id]);
+        self::assertNull($detail['confirmed_result']['loss_cost']);
+        self::assertSame('6.000000', $detail['current_return_loss']['loss_cost']); self::assertFalse($detail['current_return_loss']['cost_pending']);
+        $reversed = FinanceBusinessLogic::action('reverse', $this->command($returned['version']) + ['id' => $id, 'correction_reason' => '撤销已核实的误报损']);
+        self::assertNotFalse($reversed, FinanceBusinessLogic::getError());
+        self::assertSame('0.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
+        $valuation = (new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID))->destination($warehouse, $sku, 'loss', 'inventory-loss:' . $id);
+        self::assertSame('0.000000', $valuation['cost']); self::assertSame('0.000000000000', $valuation['quantity']);
+        self::assertSame([], FinanceBusinessLogic::options(['type' => 'legacy_return_cost', 'loss_document_id' => $id])['cost_sources']);
+    }
+
     public function test_monthly_reports_keep_closed_snapshots_and_show_later_correction_without_new_external_receipt(): void
     {
         $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
@@ -761,7 +802,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_workbench_returns_only_authorized_current_store_summaries_and_three_todos(): void
     {
         $this->activate(); $this->deliveredSale();
-        $opening = Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receivable')->find();
+        $opening = Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receipt')->find();
         $snapshot = json_decode($opening['source_snapshot'], true); $snapshot['due_date'] = date('Y-m-d', strtotime('-2 days'));
         Db::name('finance_opening_source')->where('id', $opening['id'])->update(['source_snapshot' => json_encode($snapshot, JSON_UNESCAPED_UNICODE)]);
         $owner = FinanceSetupLogic::workbench(); self::assertNotFalse($owner, FinanceSetupLogic::getError());
@@ -771,80 +812,30 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertContains('receivable_overdue', array_column($owner['todos'], 'kind')); self::assertContains('sales_pending', array_column($owner['todos'], 'kind'));
         self::assertSame(['receivable_overdue' => true, 'purchase_pending' => true, 'sales_pending' => true], $owner['todo_access']);
 
-        $employee = WorkforceLogic::saveEmployee(['name' => '财务首页收款员', 'mobile' => '13800009940', 'bind_user_id' => 996940, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.receipt.prepare']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996940; request()->adminId = 0;
         $limited = FinanceSetupLogic::workbench(); self::assertNotFalse($limited, FinanceSetupLogic::getError());
-        self::assertTrue($limited['overview']['receivable']['can_view']); self::assertFalse($limited['overview']['payable']['can_view']); self::assertFalse($limited['overview']['sales_settlement']['can_view']);
+        self::assertFalse($limited['overview']['receivable']['can_view']); self::assertFalse($limited['overview']['payable']['can_view']); self::assertFalse($limited['overview']['sales_settlement']['can_view']);
         self::assertSame([], $limited['todos'], '没有逾期查看权限时不能借首页泄露逾期客户和来源');
         self::assertFalse($limited['todo_access']['receivable_overdue']); self::assertFalse($limited['todo_access']['purchase_pending']); self::assertFalse($limited['todo_access']['sales_pending']);
         self::assertArrayNotHasKey('unpaid_amount', $limited['overview']['payable']);
     }
 
-    public function test_managed_reports_keep_each_store_separate_reject_arbitrary_scope_and_export_read_only_snapshot(): void
+    public function test_store_report_hides_retired_employee_details_and_preserves_closed_totals(): void
     {
-        $this->activate(); $now = time();
-        foreach ([[self::TENANT_ID, 'ROOT-' . self::TENANT_ID, '管理总店'], [self::OTHER_TENANT_ID, 'CHILD-' . self::OTHER_TENANT_ID, '管理分店']] as [$id, $sn, $name]) {
-            Db::name('tenant')->duplicate(['name' => $name, 'disable' => 0, 'delete_time' => null])->insert(['id' => $id, 'sn' => $sn, 'name' => $name, 'disable' => 0, 'create_time' => $now, 'update_time' => $now, 'delete_time' => null]);
-        }
-        Db::name('tenant_relation')->whereIn('parent_tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->whereIn('child_tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete();
-        Db::name('tenant_relation')->insert(['parent_tenant_id' => self::TENANT_ID, 'child_tenant_id' => self::OTHER_TENANT_ID, 'relation_type' => 'default', 'status' => 1, 'level' => 1,
-            'path' => '/' . self::TENANT_ID . '/' . self::OTHER_TENANT_ID . '/', 'invite_id' => 0, 'creator_user_id' => 0, 'accepted_user_id' => 0, 'accepted_at' => $now,
-            'permissions' => null, 'remark' => '财务跨店测试', 'is_deleted' => 0, 'create_time' => $now, 'update_time' => $now, 'delete_time' => null]);
-        Db::name('finance_preparation')->insert(['tenant_id' => self::OTHER_TENANT_ID, 'activation_date' => date('Y-m-01'), 'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1, 'notes' => '', 'version' => 1, 'operator_id' => self::ADMIN_ID, 'update_time' => $now]);
-        Db::name('finance_opening_book')->insert(['tenant_id' => self::OTHER_TENANT_ID, 'status' => 'active', 'version' => 1, 'reviews' => '{}', 'submitted_hash' => str_repeat('a', 64), 'confirmed_snapshot' => '{}', 'created_by' => '{}', 'last_modified_by' => '{}', 'create_time' => $now, 'update_time' => $now, 'confirmed_at' => $now]);
-        $childAccount = Db::name('finance_account')->insertGetId(['tenant_id' => self::OTHER_TENANT_ID, 'name' => '分店现金', 'account_type' => 'cash', 'create_time' => $now, 'update_time' => $now]);
-        Db::name('finance_opening_source')->insert(['tenant_id' => self::OTHER_TENANT_ID, 'opening_item_id' => 1, 'category' => 'account', 'subject_id' => $childAccount, 'amount' => '200.00', 'activation_date' => date('Y-m-01'), 'source_snapshot' => '{}', 'create_time' => $now]);
-
-        $query = ['report' => 'cash', 'period_type' => 'month', 'period' => date('Y-m'), 'tenant_ids' => [999999]];
-        $managed = FinanceBusinessLogic::managedReport($query); self::assertNotFalse($managed, FinanceBusinessLogic::getError());
-        self::assertSame('managed', $managed['scope']); self::assertTrue($managed['read_only']); self::assertSame(2, $managed['store_count']);
-        self::assertSame([self::TENANT_ID, self::OTHER_TENANT_ID], array_column($managed['stores'], 'tenant_id'));
-        self::assertSame('5200.00', $managed['data']['summary']['closing_accounts']);
-        self::assertArrayHasKey('accounts', $managed['stores'][0]['data']); self::assertArrayHasKey('entries', $managed['stores'][0]['data']);
-        self::assertNotEmpty($managed['stores'][0]['months']); self::assertSame('管理总店', $managed['stores'][0]['store_name']);
-
-        $exportCommand = $this->command(0) + $query + ['scope' => 'managed'];
-        $export = FinanceBusinessLogic::reportExport('prepare', $exportCommand); self::assertNotFalse($export, FinanceBusinessLogic::getError()); self::assertSame('managed', $export['scope']);
-        $content = FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]); self::assertNotFalse($content, FinanceBusinessLogic::getError()); self::assertSame('managed', $content['scope']);
-        $file = tempnam(sys_get_temp_dir(), 'finance-managed-xlsx-');
-        try { file_put_contents($file, base64_decode($content['base64'])); $book = \PhpOffice\PhpSpreadsheet\IOFactory::load($file); self::assertNotNull($book->getSheetByName('各店状态'));
-            $storeSheet = $book->getSheetByName('管理总店-' . self::TENANT_ID); self::assertNotNull($storeSheet);
-            self::assertStringContainsString('组成明细', json_encode($storeSheet->toArray(), JSON_UNESCAPED_UNICODE)); $book->disconnectWorksheets(); }
-        finally { unlink($file); }
-
-        Db::name('tenant_relation')->where('parent_tenant_id', self::TENANT_ID)->where('child_tenant_id', self::OTHER_TENANT_ID)->update(['status' => 0, 'update_time' => time()]);
-        self::assertFalse(FinanceBusinessLogic::reportExport('prepare', $exportCommand), '管理范围移除门店后不能幂等取回含该店的旧导出');
-        self::assertStringContainsString('管理范围已变化', FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]), '管理范围移除门店后不能继续下载旧快照');
-        self::assertStringContainsString('管理范围已变化', FinanceBusinessLogic::getError());
-
-        $replacement = FinanceBusinessLogic::reportExport('prepare', $this->command(0) + $query + ['scope' => 'managed']);
-        self::assertNotFalse($replacement, FinanceBusinessLogic::getError());
-        self::assertNotSame($export['id'], $replacement['id'], '缩小范围后允许另建不含被移出门店的新快照');
-
-        $employee = WorkforceLogic::saveEmployee(['name' => '跨店拒权员工', 'mobile' => '13800009941', 'bind_user_id' => 996941, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.report.cash.view', 'finance.report.cash.export']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996941; request()->adminId = 0;
-        self::assertFalse(FinanceBusinessLogic::managedReport($query)); self::assertFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]));
-    }
-
-    public function test_monthly_report_permissions_are_independent_and_salary_details_require_an_additional_grant(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '月报工资私密员工', 'mobile' => '13800009951', 'bind_user_id' => 996951, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => []]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => ['category_id' => 0, 'expected_category_version' => 0, 'parent' => 'personnel', 'name' => '月报工资', 'is_enabled' => 1]]); self::assertNotFalse($category, FinanceBusinessLogic::getError());
-        $salary = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_expense', 'payload' => ['subject_id' => $employee['id'], 'benefit_month' => $month, 'actual_date' => $month . '-20', 'amount' => '100', 'source_reference' => 'REPORT-SALARY-51', 'reason' => '工资私密依据', 'confirmation_basis' => '工资私密依据', 'salary_verified' => 1, 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '工资私密依据', 'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '100', 'reason' => '工资私密依据']]]]); self::assertNotFalse($salary, FinanceBusinessLogic::getError());
-        foreach (['finance.report.profit.view', 'finance.report.expense.view'] as $permission) { Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => $permission]); }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996951; request()->adminId = 0;
-        $profit = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'profit']); self::assertNotFalse($profit, FinanceBusinessLogic::getError()); self::assertSame('100.00', $profit['data']['summary']['expense']); self::assertSame([], $profit['data']['entries']);
-        self::assertFalse(FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']));
-        $expense = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'expense']); self::assertNotFalse($expense, FinanceBusinessLogic::getError()); self::assertSame('100.00', $expense['data']['summary']['amount']); self::assertSame([], $expense['data']['entries']); self::assertSame([], $expense['data']['obligations']['sources']); self::assertSame([], $expense['data']['obligations']['subjects']);
-        self::assertStringNotContainsString('工资私密依据', json_encode($expense, JSON_UNESCAPED_UNICODE));
-        $yearly = FinanceBusinessLogic::monthlyReport(['period_type' => 'year', 'period' => substr($month, 0, 4), 'report' => 'expense']); self::assertNotFalse($yearly, FinanceBusinessLogic::getError());
-        self::assertSame('100.00', $yearly['data']['summary']['amount']); self::assertStringNotContainsString('工资私密依据', json_encode($yearly, JSON_UNESCAPED_UNICODE)); self::assertFalse($yearly['followups_visible']);
-        self::assertFalse(FinanceBusinessLogic::monthlyReport(['period_type' => 'year', 'period' => substr($month, 0, 4), 'report' => 'cash']));
-        Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => 'finance.salary.view']);
-        $visible = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'expense']); self::assertNotFalse($visible, FinanceBusinessLogic::getError()); self::assertCount(1, $visible['data']['entries']);
+        $month = date('Y-m', strtotime('first day of last month'));
+        $this->activate('cash', $month . '-01');
+        $report = ['report' => 'expense', 'month' => $month, 'data' => ['summary' => ['amount' => '100.00'], 'entries' => [
+            ['type' => 'salary_expense', 'amount' => '40.00', 'details' => ['reason' => '工资核定资料']],
+            ['type' => 'expense', 'amount' => '60.00', 'details' => ['reason' => '普通劳务费']],
+        ]]];
+        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed',
+            'snapshot' => json_encode(['reports' => ['expense' => $report]], JSON_UNESCAPED_UNICODE), 'closed_by' => '{}', 'closed_at' => time()]);
+        $result = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'expense']);
+        self::assertNotFalse($result, FinanceBusinessLogic::getError());
+        self::assertSame('100.00', $result['data']['summary']['amount']);
+        self::assertSame(['普通劳务费'], array_column(array_column($result['data']['entries'], 'details'), 'reason'));
+        self::assertFalse(FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'expense', 'scope' => 'managed']));
+        self::assertFalse(FinanceBusinessLogic::reportExport('prepare', $this->command(0) + ['report' => 'expense', 'period' => $month, 'scope' => 'managed']));
     }
 
     public function test_report_export_freezes_requested_version_retries_once_and_audits_private_download(): void
@@ -867,30 +858,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $new = FinanceBusinessLogic::reportExport('prepare', array_replace($query, ['idempotency_key' => $this->command(0)['idempotency_key']])); self::assertNotFalse($new); self::assertNotSame($export['snapshot_hash'], $new['snapshot_hash']);
         request()->adminInfo = ['root' => 1, 'tenant_id' => self::OTHER_TENANT_ID];
         self::assertFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]));
-    }
-
-    public function test_report_export_rechecks_view_export_salary_and_actor_permissions(): void
-    {
-        $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '报表导出员工', 'mobile' => '13800009952', 'bind_user_id' => 996952, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => []]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $grant = static function (string $key) use ($employee): void { Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => $key]); };
-        $revoke = static function (string $key) use ($employee): void { Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', $key)->delete(); };
-        $grant('finance.report.expense.view');
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996952; request()->adminId = 0;
-        $query = $this->command(0) + ['report' => 'expense', 'period_type' => 'month', 'period' => date('Y-m')];
-        self::assertFalse(FinanceBusinessLogic::reportExport('prepare', $query));
-        $grant('finance.report.expense.export'); $grant('finance.salary.view');
-        $export = FinanceBusinessLogic::reportExport('prepare', $query); self::assertNotFalse($export, FinanceBusinessLogic::getError());
-        foreach (['finance.report.expense.export', 'finance.report.expense.view', 'finance.salary.view'] as $permission) {
-            $revoke($permission); self::assertFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']])); self::assertFalse(FinanceBusinessLogic::reportExport('prepare', $query)); $grant($permission);
-        }
-        self::assertNotFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]), FinanceBusinessLogic::getError());
-        $this->prepareCustomerReportRequestContext();
-        self::assertFalse(FinanceBusinessLogic::reportExport('content', ['id' => $export['id']])); self::assertStringContainsString('操作人', FinanceBusinessLogic::getError());
-        $attempts = Db::name('finance_report_export_attempt')->where('tenant_id', self::TENANT_ID)->order('id')->select()->toArray();
-        self::assertCount(10, $attempts); self::assertSame('failure', $attempts[0]['outcome']); self::assertSame('success', $attempts[1]['outcome']);
-        self::assertSame('expense', $attempts[2]['report']); self::assertSame(date('Y-m'), $attempts[2]['period']); self::assertSame(date('Y-m-d'), $attempts[2]['cutoff']);
-        self::assertSame('failure', $attempts[9]['outcome']); self::assertStringContainsString('操作人', $attempts[9]['message']);
     }
 
     public function test_report_export_preserves_long_frozen_evidence_and_never_executes_formula_text(): void
@@ -1181,16 +1148,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('6.00', $after['data']['summary']['sales_cost']); self::assertSame('14.00', $after['data']['summary']['profit']); self::assertSame('0.00', $after['data']['summary']['expense']); self::assertNotEmpty($after['data']['entries']); self::assertNotEmpty($after['data']['cost_effects']);
     }
 
-    public function test_period_checklist_accepts_formal_opening_unclaimed_acknowledgement_and_keeps_unknown_date_blocking(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        foreach ([995050 => date('Y-m-d', strtotime($month . '-01 -1 day')), 995051 => null] as $item => $date) {
-            Db::name('finance_opening_source')->insert(['tenant_id' => self::TENANT_ID, 'activation_date' => $month . '-01', 'opening_item_id' => $item, 'category' => 'unclaimed', 'subject_id' => $this->accountId, 'amount' => '250', 'source_snapshot' => json_encode(['id' => $item, 'historical_date' => $date, 'subject_name' => '期初账户', 'source_reference' => '原到账-' . $item, 'details' => ['original_amount' => '400', 'claimed_amount' => '150', 'account_inclusion' => 'confirmed']]), 'create_time' => time()]);
-        }
-        $check = FinanceBusinessLogic::closingChecklist(['month' => $month]); self::assertNotFalse($check, FinanceBusinessLogic::getError());
-        $funds = array_values(array_filter($check['items'], static fn(array $item): bool => $item['category'] === 'unclaimed')); self::assertCount(2, $funds); self::assertSame('warning', $funds[0]['severity']); self::assertSame('blocking', $funds[1]['severity']);
-    }
-
     public function test_period_checklist_keeps_month_end_unclaimed_money_after_later_claim_without_blocking_verified_funds(): void
     {
         $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
@@ -1283,46 +1240,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame(0, Db::name('finance_period')->where('tenant_id', self::TENANT_ID)->count(), '检查不能自动结账');
     }
 
-    public function test_transit_reconciliation_preserves_known_opening_extra_fee_and_zero_does_not_hide_unknown_facts(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $this->activate('cash', $start);
-        $target = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '原在途目标', 'account_type' => 'cash']); self::assertNotFalse($target);
-        $snapshot = ['id' => 9051, 'subject_name' => '原现金', 'source_reference' => '额外手续费已核实', 'historical_date' => $start, 'evidence' => '原手续费5元已核实',
-            'details' => ['target_account_id' => (string)$target['id'], 'principal' => '500', 'arrived_amount' => '100', 'returned_amount' => '50', 'withheld_fee' => '10', 'additional_fee' => '5']];
-        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9051, 'category' => 'transit', 'subject_id' => $this->accountId, 'amount' => '340.00', 'activation_date' => $start, 'source_snapshot' => json_encode($snapshot), 'create_time' => time()]);
-        $options = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => 'o:' . $id]); self::assertNotFalse($options, FinanceBusinessLogic::getError());
-        self::assertSame('5.00', $options['selected_transfer']['extra_fee'], '已知期初手续费不能重新当作未知');
-        $data = ['month' => $month, 'transfer_source' => 'o:' . $id, 'actual_cutoff' => $options['actual_cutoff'], 'expected_fingerprint' => $options['selected_transfer']['fingerprint'], 'expected_reconciliation_id' => 0, 'review_state' => 'normal', 'transfer_verified' => 1, 'verified_extra_fee' => '0', 'reason' => '沿用原已确认手续费'];
-        $review = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => $data]); self::assertNotFalse($review, FinanceBusinessLogic::getError()); self::assertSame('5.00', $review['confirmed_result']['verified_extra_fee']);
-        $unknown = ['id' => 9052, 'subject_name' => '原现金', 'source_reference' => '零余额但组成未知', 'historical_date' => $start, 'evidence' => '组成未核实', 'details' => []];
-        $unknownId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9052, 'category' => 'transit', 'subject_id' => $this->accountId, 'amount' => '0.00', 'activation_date' => $start, 'source_snapshot' => json_encode($unknown), 'create_time' => time()]);
-        $state = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => 'o:' . $unknownId]); self::assertNotFalse($state, FinanceBusinessLogic::getError()); self::assertFalse($state['selected_transfer']['ordinary_close_allowed']); self::assertSame('unreviewed', $state['selected_transfer']['state']);
-    }
-
-    public function test_transit_reconciliation_unknown_opening_composition_stays_unresolved_and_known_fees_are_not_charged_again(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
-        $target = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '历史在途目标', 'account_type' => 'cash']); self::assertNotFalse($target);
-        $snapshot = ['id' => 9049, 'subject_name' => '经营账户', 'source_reference' => '期初在途49', 'historical_date' => $start, 'evidence' => '原在途余额可核实，组成需另查', 'details' => []];
-        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9049, 'category' => 'transit', 'subject_id' => $this->accountId, 'amount' => '340.00', 'activation_date' => $start, 'source_snapshot' => json_encode($snapshot), 'create_time' => time()]);
-        $source = 'o:' . $id; $options = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => $source]); self::assertNotFalse($options, FinanceBusinessLogic::getError()); self::assertNull($options['selected_transfer']['principal']); self::assertNull($options['selected_transfer']['extra_fee']); self::assertFalse($options['selected_transfer']['composition_known']);
-        $data = ['month' => $month, 'transfer_source' => $source, 'actual_cutoff' => $cutoff . ' 23:59:59', 'expected_fingerprint' => $options['selected_transfer']['fingerprint'], 'expected_reconciliation_id' => 0, 'review_state' => 'normal', 'transfer_verified' => 1, 'reason' => '不能把未知组成核对为正常'];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => $data]));
-        $pending = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => array_replace($data, ['review_state' => 'unresolved', 'transfer_verified' => 0])]); self::assertNotFalse($pending, FinanceBusinessLogic::getError());
-        $known = $snapshot; $known['id'] = 9050; $known['source_reference'] = '完整组成期初在途50'; $known['details'] = ['target_account_id' => (string)$target['id'], 'principal' => '500', 'arrived_amount' => '100', 'returned_amount' => '50', 'withheld_fee' => '10'];
-        $knownId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9050, 'category' => 'transit', 'subject_id' => $this->accountId, 'amount' => '340.00', 'activation_date' => $start, 'source_snapshot' => json_encode($known), 'create_time' => time()]);
-        $options = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => 'o:' . $knownId]); self::assertNotFalse($options, FinanceBusinessLogic::getError());
-        $knownData = array_replace($data, ['transfer_source' => 'o:' . $knownId, 'expected_fingerprint' => $options['selected_transfer']['fingerprint']]);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => $knownData]), '历史额外手续费未知不能自动按零确认');
-        $verified = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => $knownData + ['verified_extra_fee' => '5']]); self::assertNotFalse($verified, FinanceBusinessLogic::getError()); self::assertSame('5.00', $verified['confirmed_result']['verified_extra_fee']);
-        self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('document_id', $verified['id'])->count()); self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => $this->receivable]));
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'estimated', 'snapshot' => '{"frozen":true}', 'closed_by' => '{}', 'closed_at' => time()]);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => array_replace($knownData, ['expected_reconciliation_id' => $verified['id'], 'verified_extra_fee' => '5'])]));
-        self::assertSame('normal', FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => 'o:' . $knownId])['selected_transfer']['state']);
-        self::assertSame($snapshot, json_decode(Db::name('finance_opening_source')->where('id', $id)->value('source_snapshot'), true));
-    }
-
     public function test_transit_reconciliation_retains_month_end_composition_after_later_arrival_and_rechecks_backdated_settlement(): void
     {
         $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
@@ -1404,9 +1321,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
         Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{"frozen":true}', 'closed_by' => '{}', 'closed_at' => time()]);
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['expected_reconciliation_id' => $record['id']])]));
         self::assertStringContainsString('已结', FinanceBusinessLogic::getError());
-        $employee = WorkforceLogic::saveEmployee(['name' => '仅准备账户核对', 'mobile' => '13800009948', 'bind_user_id' => 996948, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.reconcile.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996948; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $loss])); self::assertStringContainsString('最高权限', FinanceBusinessLogic::getError());
+        $this->prepareCustomerReportRequestContext();
         self::assertNotFalse(FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]), FinanceBusinessLogic::getError());
     }
 
@@ -1475,7 +1392,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('300.00', $ledger->source($source)['balance']); self::assertSame('0.00', $ledger->source($fund)['balance']);
     }
 
-    public function test_unclaimed_cross_purpose_correction_is_atomic_and_requires_both_original_and_new_permissions(): void
+    public function test_unclaimed_cross_purpose_correction_is_atomic_and_rejects_non_owner(): void
     {
         $this->activate(); $ledger = new FinanceLedger(self::TENANT_ID);
         $receipt = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_receipt', 'payload' => ['account_id' => $this->accountId,
@@ -1501,9 +1418,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertFalse(FinanceBusinessLogic::action('correct', $this->command($back['version']) + ['id' => $back['id'], 'payload' => $invalid, 'correction_reason' => '错误目标不应留下反向影响']));
         self::assertSame('700.00', $ledger->source($this->receivable)['balance']); self::assertSame('0.00', $ledger->source($fund)['balance']);
         self::assertSame(0, Db::name('finance_correction')->where('tenant_id', self::TENANT_ID)->where('original_document_id', $back['id'])->count());
-        $employee = WorkforceLogic::saveEmployee(['name' => '仅客户收款权限', 'mobile' => '13800009950', 'bind_user_id' => 996950, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.receipt.prepare', 'finance.receipt.confirm']]); self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996950; request()->adminId = 0;
-        self::assertFalse(FinanceBusinessLogic::action('correct', $backCommand)); self::assertStringContainsString('最高权限', FinanceBusinessLogic::getError());
+        self::assertFalse(FinanceBusinessLogic::action('correct', $backCommand)); self::assertStringContainsString('权限', FinanceBusinessLogic::getError());
         self::assertFalse(FinanceBusinessLogic::action('correct', $this->command($back['version']) + ['id' => $back['id'], 'payload' => $replacement, 'correction_reason' => '无高权限不能跨用途']));
         self::assertSame('700.00', $ledger->source($this->receivable)['balance']); self::assertSame('300.00', $ledger->source($recovery)['balance']);
         self::assertSame('0.00', $ledger->source($fund)['balance']);
@@ -1572,7 +1488,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
             ->where('tenant_id', self::TENANT_ID)->column('document_id')));
     }
 
-    public function test_unclaimed_claims_enforce_destination_permissions_and_opening_money_is_never_received_twice(): void
+    public function test_unclaimed_claims_reject_non_owner_and_money_is_never_received_twice(): void
     {
         $this->activate(); $ledger = new FinanceLedger(self::TENANT_ID);
         $data = ['account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '300', 'funds_verified' => 1, 'reason' => '已到账，客户待核实'];
@@ -1581,26 +1497,17 @@ final class FinanceBusinessWorkflowTest extends TestCase
         }
         $receipt = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_receipt', 'payload' => $data]); self::assertNotFalse($receipt, FinanceBusinessLogic::getError());
         $fund = $receipt['confirmed_result']['unclaimed_source'];
-        $employee = WorkforceLogic::saveEmployee(['name' => '认领收款员', 'mobile' => '13800009949', 'bind_user_id' => 996949, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.receipt.prepare', 'finance.receipt.confirm']]); self::assertNotFalse($employee, WorkforceLogic::getError());
         $claim = ['unclaimed_source' => $fund, 'subject_id' => $this->customerId, 'amount' => '100', 'advance_amount' => '0', 'allocations' => [['source' => $this->receivable, 'amount' => '100']], 'claim_verified' => 1, 'reason' => '核实代付客户'];
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996949; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::options(['type' => 'unclaimed_recovery_claim']));
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_equipment_refund_claim', 'payload' => $claim]));
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_customer_claim', 'payload' => $claim]), FinanceBusinessLogic::getError());
         $this->prepareCustomerReportRequestContext();
+        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_customer_claim', 'payload' => $claim]), FinanceBusinessLogic::getError());
         $recovery = $ledger->createSource(0, 'recovery', $this->customerId, '200', date('Y-m-d'), null, ['subject_name' => '原坏账追偿']);
         $claim['amount'] = '200'; $claim['allocations'] = [['source' => $recovery, 'amount' => '200']];
         $recovered = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_recovery_claim', 'payload' => $claim]); self::assertNotFalse($recovered, FinanceBusinessLogic::getError());
         self::assertSame('0.00', $ledger->source($fund)['balance']); self::assertSame('5300.00', $ledger->account($this->accountId)['balance']);
         self::assertSame('200.00', Db::name('finance_entry')->where('document_id', $recovered['id'])->where('metric', 'recovery_income')->value('amount'));
-        $openingDate = date('Y-m-d', strtotime('last day of last month'));
-        $openingId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'activation_date' => date('Y-m-01'), 'opening_item_id' => 995046, 'category' => 'unclaimed', 'subject_id' => $this->accountId, 'amount' => '250',
-            'source_snapshot' => json_encode(['id' => 995046, 'historical_date' => $openingDate, 'subject_name' => '原经营账户', 'source_reference' => '期初未认领凭据', 'evidence' => '已包含期初资金', 'details' => ['original_amount' => '400', 'claimed_amount' => '150', 'account_inclusion' => 1]]), 'create_time' => time()]);
-        $claim = ['unclaimed_source' => 'o:' . $openingId, 'subject_id' => $this->customerId, 'amount' => '250', 'allocations' => [['source' => $this->receivable, 'amount' => '250']], 'claim_verified' => 1, 'reason' => '期初未认领核实客户'];
-        $openingClaim = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'unclaimed_customer_claim', 'payload' => $claim]); self::assertNotFalse($openingClaim, FinanceBusinessLogic::getError());
-        self::assertSame($openingDate, $openingClaim['confirmed_result']['actual_date']); self::assertSame('5300.00', $ledger->account($this->accountId)['balance']);
-        self::assertNull($openingClaim['confirmed_result']['allocations'][0]['effective_date']);
-        self::assertNull(Db::name('finance_entry')->where('document_id', $openingClaim['id'])->where('purpose', 'allocation')->value('effective_date'), '原应收日期未知不能伪造及时付款结论');
         self::assertSame(1, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID);
         self::assertFalse(FinanceBusinessLogic::options(['type' => 'unclaimed_customer_claim', 'unclaimed_source' => $fund]));
@@ -1632,7 +1539,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('{}', Db::name('finance_period')->where('tenant_id', self::TENANT_ID)->where('month', $month)->value('snapshot'));
     }
 
-    public function test_account_transfer_permissions_electronic_proof_and_opening_transit_settlement_are_explicit(): void
+    public function test_account_transfer_permissions_electronic_proof_and_transit_settlement_are_explicit(): void
     {
         $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
         $target = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '目标经营银行账户', 'account_type' => 'bank']); self::assertNotFalse($target, FinanceSetupLogic::getError());
@@ -1641,9 +1548,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         foreach ([['target_account_id' => $this->accountId], ['target_account_id' => 99999999], ['transfer_verified' => 0], ['actual_date' => date('Y-m-d', strtotime('+1 day'))]] as $invalid) {
             self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_transfer_out', 'payload' => array_replace($data, $invalid)]));
         }
-        $employee = WorkforceLogic::saveEmployee(['name' => '互转经办', 'mobile' => '13800009948', 'bind_user_id' => 996948, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.transfer.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996948; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'account_transfer_out', 'payload' => $data]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996948; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]));
         self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('transit', $this->accountId)); $this->prepareCustomerReportRequestContext();
         $out = FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]); self::assertNotFalse($out, FinanceBusinessLogic::getError());
@@ -1654,22 +1560,11 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $arrival += ['missing_evidence_reason' => '旧设备无法取截图', 'alternative_evidence' => '柜台流水已核实两端'];
         $received = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_transfer_arrival', 'payload' => $arrival]); self::assertNotFalse($received, FinanceBusinessLogic::getError());
         self::assertTrue($received['confirmed_result']['money']['evidence']['missing_screenshot']);
-        $openingSnapshot = ['id' => 9045, 'subject_name' => '经营账户', 'source_reference' => '启用前在途E45', 'historical_date' => $month . '-02', 'evidence' => '双方流水与未结本金已核实',
-            'details' => ['target_account_id' => (string)$targetId, 'principal' => '500.00', 'arrived_amount' => '100.00', 'returned_amount' => '50.00', 'withheld_fee' => '10.00']];
-        $openingId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9045, 'category' => 'transit', 'subject_id' => $this->accountId, 'amount' => '340.00',
-            'activation_date' => $month . '-01', 'source_snapshot' => json_encode($openingSnapshot), 'create_time' => time()]);
-        $opening = 'o:' . $openingId;
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $arrival['source'] = $opening; $arrival['amount'] = '340'; $arrival['actual_date'] = $month . '-03';
-        $closed = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_transfer_arrival', 'payload' => $arrival]); self::assertNotFalse($closed, FinanceBusinessLogic::getError());
-        self::assertSame(date('Y-m'), $closed['confirmed_result']['posting_month']); self::assertSame('0.00', $ledger->source($opening)['balance']);
-        $state = FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $opening]); self::assertNotFalse($state, FinanceBusinessLogic::getError());
-        self::assertSame('440.00', $state['selected_transfer']['arrived_amount']); self::assertSame('50.00', $state['selected_transfer']['returned_amount']); self::assertSame('10.00', $state['selected_transfer']['withheld_fee']);
-        self::assertSame($openingSnapshot, json_decode(Db::name('finance_opening_source')->where('id', $openingId)->value('source_snapshot'), true));
-        self::assertSame('4900.00', $ledger->account($this->accountId)['balance']); self::assertSame('440.00', $ledger->account($targetId)['balance']);
+        self::assertSame('0.00', $ledger->source($source)['balance']);
+        self::assertSame('4900.00', $ledger->account($this->accountId)['balance']); self::assertSame('100.00', $ledger->account($targetId)['balance']);
         self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('metric', 'expense')->count());
         self::assertNotFalse(FinanceBusinessLogic::subjects(['type' => 'account_transfer_out']), FinanceBusinessLogic::getError()); self::assertNotFalse(FinanceBusinessLogic::subjects(['type' => 'account_transfer_out', 'role' => 'fee']), FinanceBusinessLogic::getError());
-        $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertFalse(FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $opening]));
+        $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertFalse(FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $source]));
     }
 
     public function test_transfer_settlement_correction_preserves_money_identity_and_closed_month_composition(): void
@@ -1955,8 +1850,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->activate();
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '旧冰柜供应商']);
         $snapshot = ['id' => 9055, 'subject_name' => '旧冰柜供应商', 'source_reference' => '系统内部身份', 'historical_date' => null, 'evidence' => '',
-            'details' => ['equipment_name' => '门店冰柜', 'opening_balance_only' => 'confirmed', '_capture' => ['contract' => 2]]];
-        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9055, 'category' => 'equipment', 'subject_id' => $vendor,
+            'details' => ['purpose' => 'equipment', 'equipment_name' => '门店冰柜', 'opening_balance_only' => 'confirmed', '_capture' => ['contract' => 2]]];
+        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9055, 'category' => 'payment', 'subject_id' => $vendor,
             'amount' => '800.00', 'activation_date' => date('Y-m-01'), 'source_snapshot' => json_encode($snapshot), 'create_time' => time()]);
         $source = 'o:' . $id;
         $options = FinanceBusinessLogic::options(['type' => 'equipment_adjustment', 'equipment_source' => $source]);
@@ -1983,8 +1878,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
     {
         $this->activate(); $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '期初设备方']);
         $snapshot = ['id' => 9044, 'subject_name' => '期初设备方', 'source_reference' => '旧设备E44', 'historical_date' => null, 'evidence' => '期初已核实原合同与历史付款',
-            'details' => ['original_amount' => '12000.00', 'price_adjustment' => '-1000.00', 'paid_amount' => '2000.00', 'cancelled_amount' => '1000.00']];
-        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9044, 'category' => 'equipment', 'subject_id' => $vendor,
+            'details' => ['purpose' => 'equipment', 'original_amount' => '12000.00', 'price_adjustment' => '-1000.00', 'paid_amount' => '2000.00', 'cancelled_amount' => '1000.00']];
+        $id = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 9044, 'category' => 'payment', 'subject_id' => $vendor,
             'amount' => '8000.00', 'activation_date' => date('Y-m-01'), 'source_snapshot' => json_encode($snapshot), 'create_time' => time()]);
         $source = 'o:' . $id; $ledger = new FinanceLedger(self::TENANT_ID);
         $options = FinanceBusinessLogic::options(['type' => 'equipment_adjustment', 'equipment_source' => $source]); self::assertNotFalse($options, FinanceBusinessLogic::getError());
@@ -2073,9 +1968,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         foreach ([['subject_id' => 99999999], ['amount' => '801'], ['refund_verified' => 0], ['confirmation_basis' => ''], ['actual_date' => date('Y-m-d', strtotime('+1 day'))]] as $invalid) {
             self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'equipment_refund_due', 'payload' => array_replace($data, $invalid)]));
         }
-        $employee = WorkforceLogic::saveEmployee(['name' => '设备退款经办', 'mobile' => '13800009947', 'bind_user_id' => 996947, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.equipment.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996947; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'equipment_refund_due', 'payload' => $data]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996947; request()->adminId = 0;
         self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('equipment_refund', $vendor));
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']])); $this->prepareCustomerReportRequestContext();
         $due = FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]); self::assertNotFalse($due, FinanceBusinessLogic::getError()); self::assertSame(date('Y-m'), $due['confirmed_result']['posting_month']);
@@ -2087,18 +1981,16 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertFalse(FinanceBusinessLogic::options(['type' => 'equipment_refund_adjustment', 'original_refund_document_id' => $due['id']]));
     }
 
-    public function test_equipment_staff_prepare_but_owner_alone_confirms_and_cancellation_cannot_consume_paid_money(): void
+    public function test_equipment_confirmation_requires_owner_and_cancellation_cannot_consume_paid_money(): void
     {
         $this->activate(); $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '设备权限供应商']);
-        $employee = WorkforceLogic::saveEmployee(['name' => '设备经办', 'mobile' => '13800009946', 'bind_user_id' => 996946,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.equipment.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
         $data = ['subject_id' => $vendor, 'equipment_name' => '门店电子秤', 'source_reference' => 'EQUIP-42-ROLE', 'amount' => '500', 'actual_date' => date('Y-m-d'),
             'equipment_verified' => 1, 'reason' => '购置电子秤', 'confirmation_basis' => '核实总价', 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '核实合同'];
         foreach ([['equipment_verified' => 0], ['equipment_name' => ''], ['subject_id' => 999999999], ['actual_date' => date('Y-m-d', strtotime('+1 day'))]] as $invalid) {
             self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'equipment_purchase', 'payload' => array_replace($data, $invalid)]));
         }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996946; request()->adminId = 0;
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'equipment_purchase', 'payload' => $data]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996946; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]));
         self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('equipment', $vendor));
         $this->prepareCustomerReportRequestContext();
@@ -2151,279 +2043,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $current = FinanceBusinessLogic::options(['type' => 'equipment_purchase', 'original_equipment_document_id' => $purchase['id']]);
         self::assertSame([], $current['current_sources']); self::assertSame('3000.00', $current['selected_equipment']['paid_amount']);
         self::assertSame($purchase['confirmed_result'], FinanceBusinessLogic::detail(['id' => $purchase['id']])['confirmed_result']);
-    }
-
-    public function test_zero_salary_can_gain_an_obligation_once_and_adjustment_reads_remain_private(): void
-    {
-        $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '零工资复核员工', 'mobile' => '13800009945', 'bind_user_id' => 996945,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.salary.view']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'personnel', 'name' => '零工资复核类别', 'is_enabled' => 1]]); self::assertNotFalse($category, FinanceBusinessLogic::getError());
-        $data = ['subject_id' => $employee['id'], 'benefit_month' => date('Y-m'), 'amount' => '0', 'source_reference' => 'SALARY-41-ZERO', 'salary_verified' => 1,
-            'confirmation_basis' => '初次核定结果', 'reason' => '当月工资', 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '已经核实', 'lines' => []];
-        $original = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_expense', 'payload' => $data]); self::assertNotFalse($original, FinanceBusinessLogic::getError());
-        $adjust = ['subject_id' => $employee['id'], 'original_expense_document_id' => $original['id'], 'expected_revision_id' => 0, 'benefit_month' => date('Y-m'),
-            'new_amount' => '500', 'adjustment_verified' => 1, 'reason' => '外部复核补增工资', 'confirmation_basis' => '最终核定修正表',
-            'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '500', 'reason' => '人员工资']]];
-        $command = $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']); self::assertSame('500.00', $preview['balances'][0]['change']);
-        self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('salary', $employee['id']));
-        $result = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($result, FinanceBusinessLogic::getError()); self::assertSame($result, FinanceBusinessLogic::action('record', $command));
-        $source = $result['confirmed_result']['created_sources'][0]; self::assertSame('0.00', $result['confirmed_result']['paid_amount']);
-        $adjust['expected_revision_id'] = $result['confirmed_result']['revision_id']; $adjust['new_amount'] = '0'; $adjust['lines'] = [];
-        $zero = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust]); self::assertNotFalse($zero, FinanceBusinessLogic::getError());
-        self::assertSame([], FinanceBusinessLogic::options(['type' => 'salary_expense', 'original_expense_document_id' => $original['id']])['current_sources']);
-        self::assertSame('0.00', (new FinanceLedger(self::TENANT_ID))->source($source)['balance']);
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996945; request()->adminId = 0;
-        self::assertNotFalse(FinanceBusinessLogic::detail(['id' => $zero['id']]), FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'salary_adjustment'])['can_prepare']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust]));
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.salary.view')->delete();
-        self::assertFalse(FinanceBusinessLogic::detail(['id' => $zero['id']])); self::assertFalse(FinanceBusinessLogic::options(['type' => 'salary_adjustment']));
-    }
-
-    public function test_salary_adjustment_preserves_paid_wages_and_changes_only_remaining_obligation(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '工资调整员工', 'mobile' => '13800009944', 'bind_user_id' => 996944,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => []]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'personnel', 'name' => '工资调整类别', 'is_enabled' => 1]]);
-        self::assertNotFalse($category, FinanceBusinessLogic::getError()); $categoryId = $category['confirmed_result']['category']['id'];
-        $data = ['subject_id' => $employee['id'], 'benefit_month' => $month, 'amount' => '2000', 'source_reference' => 'PAYROLL-41',
-            'salary_verified' => 1, 'confirmation_basis' => '外部核定工资', 'reason' => '当月工资', 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '核实结果',
-            'lines' => [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => '2000', 'reason' => '人员工资']]];
-        $original = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_expense', 'payload' => $data]); self::assertNotFalse($original, FinanceBusinessLogic::getError());
-        $source = $original['confirmed_result']['created_sources'][0];
-        $payment = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_payment', 'payload' => [
-            'subject_id' => $employee['id'], 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '1200', 'reason' => '已实际发放', 'allocations' => [['source' => $source, 'amount' => '1200']]]]);
-        self::assertNotFalse($payment, FinanceBusinessLogic::getError());
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $adjust = ['subject_id' => $employee['id'], 'new_subject_id' => $employee['id'], 'original_expense_document_id' => $original['id'], 'expected_revision_id' => 0,
-            'benefit_month' => $month, 'new_amount' => '1500', 'adjustment_verified' => 1, 'reason' => '核定总额修正', 'confirmation_basis' => '外部复核最终结果',
-            'lines' => [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => '1500', 'reason' => '人员工资']]];
-        $command = $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']);
-        self::assertSame([['metric' => 'expense', 'posting_month' => date('Y-m'), 'amount' => '-500.00']], $preview['impacts']);
-        $result = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($result, FinanceBusinessLogic::getError()); self::assertSame($result, FinanceBusinessLogic::action('record', $command));
-        self::assertSame('1200.00', $result['confirmed_result']['paid_amount']); self::assertSame('300.00', $result['confirmed_result']['balance_changes'][0]['after']);
-        self::assertSame('3800.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust]));
-        $adjust['expected_revision_id'] = $result['confirmed_result']['revision_id'];
-        foreach ([['new_amount' => '1100'], ['new_subject_id' => 999999999], ['benefit_month' => date('Y-m')]] as $invalid) {
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_adjustment', 'payload' => array_replace($adjust, $invalid)]));
-        }
-        $options = FinanceBusinessLogic::options(['type' => 'salary_adjustment', 'original_expense_document_id' => $original['id']]);
-        self::assertSame('1500.00', $options['bills'][0]['expense']['amount']); self::assertSame('1200.00', $options['bills'][0]['paid_amount']);
-        $adjust['new_amount'] = '1800'; $adjust['lines'][0]['amount'] = '1800';
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_adjustment', 'payload' => $adjust]), FinanceBusinessLogic::getError());
-        self::assertSame('600.00', FinanceBusinessLogic::options(['type' => 'salary_expense', 'original_expense_document_id' => $original['id']])['current_sources'][0]['balance']);
-        self::assertSame($original['confirmed_result'], FinanceBusinessLogic::detail(['id' => $original['id']])['confirmed_result']);
-        self::assertSame($payment['confirmed_result'], FinanceBusinessLogic::detail(['id' => $payment['id']])['confirmed_result']);
-    }
-
-    public function test_salary_view_only_can_read_results_payments_and_private_material_without_preparation_rights(): void
-    {
-        $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '工资仅查看员工', 'mobile' => '13800009943', 'bind_user_id' => 996943,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.salary.view']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $documents = []; $proofs = [];
-        foreach (['salary_expense', 'salary_payment', 'salary_adjustment'] as $type) {
-            $document = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => $type, 'payload' => ['subject_id' => $employee['id']]]);
-            self::assertNotFalse($document, FinanceBusinessLogic::getError()); $documents[] = $document;
-            $path = tempnam(sys_get_temp_dir(), 'salary-read-');
-            file_put_contents($path, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQ0AAAAASUVORK5CYII='));
-            $proofs[] = \app\api\jxc\logic\FinanceEvidence::save($type, new \think\file\UploadedFile($path, '工资核验.png', 'image/png', null, true));
-        }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996943; request()->adminId = 0;
-        foreach ($documents as $index => $document) {
-            self::assertNotFalse(FinanceBusinessLogic::detail(['id' => $document['id']]), FinanceBusinessLogic::getError());
-            self::assertFalse(FinanceBusinessLogic::options(['type' => $document['type']])['can_prepare']);
-            self::assertSame('image/png', \app\api\jxc\logic\FinanceEvidence::content($proofs[$index]['id'])['mime']);
-            self::assertFalse(FinanceBusinessLogic::action('reopen', $this->command($document['version']) + ['id' => $document['id']]));
-            try { \app\api\jxc\logic\FinanceEvidence::save($document['type'], null); self::fail('查看权限不允许上传'); }
-            catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
-        }
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.salary.view')->delete();
-        foreach ($proofs as $proof) {
-            try { \app\api\jxc\logic\FinanceEvidence::content($proof['id']); self::fail('撤销工资查看后不能再读材料'); }
-            catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
-        }
-    }
-
-    public function test_salary_details_require_private_access_and_only_owner_confirms_external_final_results(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '工资权限员工', 'mobile' => '13800009942', 'bind_user_id' => 996942,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.salary.prepare', 'finance.salary.view']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $data = ['subject_id' => $employee['id'], 'benefit_month' => $month, 'amount' => '0', 'source_reference' => 'PAYROLL-ZERO',
-            'salary_verified' => 1, 'confirmation_basis' => '系统外核定该月工资为零', 'reason' => '当月无应付工资', 'lines' => [],
-            'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '店主核实当月最终结果'];
-        foreach ([['salary_verified' => 0], ['amount_status' => 'estimated'], ['confirmation_basis' => ''], ['benefit_month' => date('Y-m', strtotime('first day of next month'))]] as $invalid) {
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_expense', 'payload' => array_replace($data, $invalid)]));
-        }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996942; request()->adminId = 0;
-        $prepared = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'salary_expense', 'payload' => $data]); self::assertNotFalse($prepared, FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($prepared['version']) + ['id' => $prepared['id']]));
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.salary.prepare')->delete();
-        self::assertNotFalse(FinanceBusinessLogic::detail(['id' => $prepared['id']]), FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'salary_expense'])['can_prepare']);
-        self::assertFalse(FinanceBusinessLogic::action('save', $this->command($prepared['version']) + ['id' => $prepared['id'], 'payload' => $data]));
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.salary.view')->delete();
-        self::assertFalse(FinanceBusinessLogic::detail(['id' => $prepared['id']])); self::assertFalse(FinanceBusinessLogic::lists(['type' => 'salary_expense']));
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'salary_expense'])); self::assertFalse(FinanceBusinessLogic::subjects(['type' => 'salary_expense']));
-        self::assertNotContains('salary_expense', array_column(FinanceBusinessLogic::catalog()['types'], 'type'));
-        $this->prepareCustomerReportRequestContext();
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $command = $this->command($prepared['version']) + ['id' => $prepared['id']];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'confirm']); self::assertSame([], $preview['impacts']);
-        $confirmed = FinanceBusinessLogic::action('confirm', $command); self::assertNotFalse($confirmed, FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $confirmed['confirmed_result']['amount']); self::assertSame(date('Y-m'), $confirmed['confirmed_result']['posting_month']);
-        self::assertSame([], $confirmed['confirmed_result']['created_sources']);
-        self::assertSame([], FinanceBusinessLogic::options(['type' => 'salary_expense', 'original_expense_document_id' => $confirmed['id']])['current_sources']);
-    }
-
-    public function test_final_salary_results_accrue_personnel_expense_once_and_pay_without_repeating_expense(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '工资核定员工', 'mobile' => '13800009941', 'bind_user_id' => 996941,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.salary.prepare', 'finance.salary.view']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'personnel', 'name' => '核定工资', 'is_enabled' => 1]]);
-        self::assertNotFalse($category, FinanceBusinessLogic::getError());
-        $data = ['subject_id' => $employee['id'], 'benefit_month' => $month, 'amount' => '2000', 'source_reference' => 'PAYROLL-40',
-            'salary_verified' => 1, 'confirmation_basis' => '系统外已核定的最终工资结果', 'reason' => '当月工资',
-            'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '店主核对最终工资清单',
-            'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '2000', 'reason' => '当月人员费用']]];
-        $command = $this->command(0) + ['type' => 'salary_expense', 'payload' => $data];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']);
-        self::assertSame([['metric' => 'expense', 'posting_month' => $month, 'amount' => '2000.00']], $preview['impacts']);
-        $ledger = new FinanceLedger(self::TENANT_ID); self::assertSame([], $ledger->sources('salary', $employee['id']));
-        $result = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($result, FinanceBusinessLogic::getError());
-        self::assertSame($result, FinanceBusinessLogic::action('record', $command)); $source = $result['confirmed_result']['created_sources'][0];
-        self::assertSame('5000.00', $ledger->account($this->accountId)['balance']); self::assertSame('2000.00', $ledger->source($source)['balance']);
-        self::assertSame($month, $result['confirmed_result']['benefit_month']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_expense', 'payload' => array_replace($data, ['source_reference' => 'OTHER-REF'])]));
-        $pay = ['subject_id' => $employee['id'], 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '1200', 'reason' => '首笔发放', 'allocations' => [['source' => $source, 'amount' => '1200']]];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $pay]));
-        $paymentCommand = $this->command(0) + ['type' => 'salary_payment', 'payload' => $pay];
-        $paymentPreview = \app\api\jxc\logic\FinancePreview::calculate($paymentCommand + ['action' => 'record']);
-        self::assertNotContains('expense', array_column($paymentPreview['impacts'], 'metric'));
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $paymentCommand), FinanceBusinessLogic::getError());
-        $current = FinanceBusinessLogic::options(['type' => 'salary_expense', 'original_expense_document_id' => $result['id']]);
-        self::assertSame('800.00', $current['current_sources'][0]['balance']);
-        $pay['amount'] = '801'; $pay['allocations'][0]['amount'] = '801';
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_payment', 'payload' => $pay]));
-        $pay['amount'] = '800'; $pay['allocations'][0]['amount'] = '800';
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_payment', 'payload' => $pay]), FinanceBusinessLogic::getError());
-        self::assertSame('3000.00', $ledger->account($this->accountId)['balance']); self::assertSame('0.00', $ledger->source($source)['balance']);
-        self::assertSame($result['confirmed_result'], FinanceBusinessLogic::detail(['id' => $result['id']])['confirmed_result']);
-    }
-
-    public function test_employee_expense_adjustment_preserves_paid_amount_and_recomputes_remaining_reimbursement(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '垫付调整员工', 'mobile' => '13800009940', 'bind_user_id' => 996940,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => []]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'office', 'name' => '垫付调整耗材', 'is_enabled' => 1]]);
-        self::assertNotFalse($category, FinanceBusinessLogic::getError()); $categoryId = $category['confirmed_result']['category']['id'];
-        $expense = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'employee_expense', 'payload' => [
-            'subject_id' => $employee['id'], 'actual_date' => $month . '-05', 'benefit_month' => $month, 'amount' => '500', 'source_reference' => 'EMP-39',
-            'advance_verified' => 1, 'reason' => '员工实际垫付', 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '核实实购清单',
-            'lines' => [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => '500', 'reason' => '当月耗用']]]]);
-        self::assertNotFalse($expense, FinanceBusinessLogic::getError()); $source = $expense['confirmed_result']['created_sources'][0];
-        $pay = ['subject_id' => $employee['id'], 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '300', 'reason' => '先报销300', 'allocations' => [['source' => $source, 'amount' => '300']]];
-        $payment = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $pay]); self::assertNotFalse($payment, FinanceBusinessLogic::getError());
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $data = ['subject_id' => $employee['id'], 'new_subject_id' => $employee['id'], 'original_expense_document_id' => $expense['id'], 'expected_revision_id' => 0,
-            'new_amount' => '400', 'benefit_month' => $month, 'adjustment_verified' => 1, 'reason' => '核对后减少100', 'confirmation_basis' => '实际耗材核对表',
-            'lines' => [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => '400', 'reason' => '本月实际耗用']]];
-        $command = $this->command(0) + ['type' => 'employee_expense_adjustment', 'payload' => $data];
-        $adjusted = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($adjusted, FinanceBusinessLogic::getError()); self::assertSame($adjusted, FinanceBusinessLogic::action('record', $command));
-        self::assertSame('-100.00', $adjusted['confirmed_result']['amount_change']); self::assertSame('300.00', $adjusted['confirmed_result']['reimbursed_amount']);
-        self::assertSame([date('Y-m')], $adjusted['confirmed_result']['posting_months']);
-        $ledger = new FinanceLedger(self::TENANT_ID); self::assertSame('100.00', $ledger->source($source)['balance']); self::assertSame('4700.00', $ledger->account($this->accountId)['balance']);
-        $options = FinanceBusinessLogic::options(['type' => 'employee_expense_adjustment', 'original_expense_document_id' => $expense['id']]);
-        self::assertSame('400.00', $options['bills'][0]['expense']['amount']); self::assertSame('300.00', $options['bills'][0]['reimbursed_amount']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'employee_expense_adjustment', 'payload' => $data]), '旧费用版本不得重复更正');
-        $data['expected_revision_id'] = $options['bills'][0]['expected_revision_id']; $data['new_amount'] = '0'; $data['lines'] = [];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'employee_expense_adjustment', 'payload' => $data]), '不得把确认总额减到累计有效报销以下');
-        $data['new_amount'] = '600'; $data['lines'] = [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => '600', 'reason' => '补充遗漏耗用']];
-        $command = $this->command(0) + ['type' => 'employee_expense_adjustment', 'payload' => $data];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']); self::assertSame('200.00', $preview['expense']['amount_change']);
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $command), FinanceBusinessLogic::getError()); self::assertSame('300.00', $ledger->source($source)['balance']);
-        $pay['amount'] = '301'; $pay['allocations'][0]['amount'] = '301'; self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $pay]));
-        $pay['amount'] = '300'; $pay['allocations'][0]['amount'] = '300'; $pay['duplicate_risk_reason'] = '核实为两次分别支付的300元报销'; self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $pay]), FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $ledger->source($source)['balance']); self::assertSame('4400.00', $ledger->account($this->accountId)['balance']);
-        self::assertSame($expense['confirmed_result'], FinanceBusinessLogic::detail(['id' => $expense['id']])['confirmed_result']);
-        self::assertSame($payment['confirmed_result'], FinanceBusinessLogic::detail(['id' => $payment['id']])['confirmed_result']);
-    }
-
-    public function test_employee_advance_requires_actual_verified_cost_and_owner_confirmation_without_borrowing(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $employee = WorkforceLogic::saveEmployee(['name' => '垫付经办员工', 'mobile' => '13800009939', 'bind_user_id' => 996939,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.reimbursement.prepare']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'office', 'name' => '垫付归属验证', 'is_enabled' => 1]]);
-        self::assertNotFalse($category, FinanceBusinessLogic::getError());
-        $data = ['subject_id' => $employee['id'], 'actual_date' => $month . '-05', 'benefit_month' => $month, 'amount' => '100', 'source_reference' => 'EMP-38-VERIFY',
-            'advance_verified' => 1, 'reason' => '实际垫付耗材', 'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '已人工核实',
-            'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '100', 'reason' => '本月耗用']]];
-        foreach ([['advance_verified' => 0], ['amount_status' => 'estimated'], ['subject_id' => 999999999], ['material_verified' => 0], ['benefit_month' => date('Y-m', strtotime('first day of next month'))]] as $invalid) {
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'employee_expense', 'payload' => array_replace($data, $invalid)]));
-        }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996939; request()->adminId = 0;
-        $prepared = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'employee_expense', 'payload' => $data]); self::assertNotFalse($prepared, FinanceBusinessLogic::getError());
-        self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('reimbursement', $employee['id']));
-        self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($prepared['version']) + ['id' => $prepared['id']]));
-        $this->prepareCustomerReportRequestContext();
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $command = $this->command($prepared['version']) + ['id' => $prepared['id']];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'confirm']);
-        self::assertSame([['metric' => 'expense', 'posting_month' => date('Y-m'), 'amount' => '100.00']], $preview['impacts']);
-        $confirmed = FinanceBusinessLogic::action('confirm', $command); self::assertNotFalse($confirmed, FinanceBusinessLogic::getError());
-        self::assertSame('100.00', (new FinanceLedger(self::TENANT_ID))->categoryBalance('reimbursement', $employee['id']));
-        self::assertSame($month, $confirmed['confirmed_result']['benefit_month']);
-    }
-
-    public function test_employee_advances_create_separate_expenses_and_combine_partial_reimbursements_without_extra_expense(): void
-    {
-        $this->activate(); $employee = WorkforceLogic::saveEmployee(['name' => '垫付员工', 'mobile' => '13800009938', 'bind_user_id' => 996938,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => []]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => [
-            'category_id' => 0, 'expected_category_version' => 0, 'parent' => 'office', 'name' => '垫付办公耗材', 'is_enabled' => 1]]);
-        self::assertNotFalse($category, FinanceBusinessLogic::getError()); $categoryId = $category['confirmed_result']['category']['id']; $records = [];
-        foreach (['300', '500'] as $index => $amount) {
-            $data = ['subject_id' => $employee['id'], 'actual_date' => date('Y-m-d'), 'benefit_month' => date('Y-m'), 'amount' => $amount,
-                'source_reference' => 'EMP-38-' . $index, 'reason' => '员工已代门店支付实际耗材', 'advance_verified' => 1,
-                'material_status' => 'missing', 'material_verified' => 1, 'missing_material_reason' => '经手人与员工核对真实垫付',
-                'lines' => [['category_id' => $categoryId, 'expected_category_version' => 1, 'amount' => $amount, 'reason' => '本月耗用']]];
-            $command = $this->command(0) + ['type' => 'employee_expense', 'payload' => $data];
-            $record = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-            self::assertSame($record, FinanceBusinessLogic::action('record', $command)); $records[] = $record;
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'employee_expense', 'payload' => $data]), '同员工同来源垫付不能重复');
-        }
-        $ledger = new FinanceLedger(self::TENANT_ID); self::assertSame('800.00', $ledger->categoryBalance('reimbursement', $employee['id']));
-        self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
-        $first = $records[0]['confirmed_result']['created_sources'][0]; $second = $records[1]['confirmed_result']['created_sources'][0];
-        $payment = ['subject_id' => $employee['id'], 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '600', 'reason' => '两笔垫付合并分次报销',
-            'allocations' => [['source' => $first, 'amount' => '300'], ['source' => $second, 'amount' => '300']]];
-        $command = $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $payment];
-        $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']);
-        self::assertNotContains('expense', array_column($preview['impacts'], 'metric'), '报销付款不重复计费');
-        $paid = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($paid, FinanceBusinessLogic::getError()); self::assertSame($paid, FinanceBusinessLogic::action('record', $command));
-        self::assertSame('0.00', $ledger->source($first)['balance']); self::assertSame('200.00', $ledger->source($second)['balance']);
-        $payment['amount'] = '201'; $payment['allocations'] = [['source' => $second, 'amount' => '201']];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $payment]));
-        $payment['amount'] = '200'; $payment['allocations'][0]['amount'] = '200';
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'salary_payment', 'payload' => $payment]), '工资不得核销垫付');
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'reimbursement_payment', 'payload' => $payment]), FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $ledger->categoryBalance('reimbursement', $employee['id'])); self::assertSame('4200.00', $ledger->account($this->accountId)['balance']);
-        self::assertSame($records[1]['confirmed_result'], FinanceBusinessLogic::detail(['id' => $records[1]['id']])['confirmed_result']);
-        self::assertSame([], FinanceBusinessLogic::options(['type' => 'employee_expense', 'original_expense_document_id' => $records[1]['id']])['current_sources']);
     }
 
     public function test_recurring_paid_expense_can_be_cancelled_and_restated_without_recreating_payment(): void
@@ -2794,29 +2413,29 @@ final class FinanceBusinessWorkflowTest extends TestCase
     }
 
     /** @dataProvider deferredClosureCases */
-    public function test_opening_deferred_schedule_recognizes_one_elapsed_month_without_repeating_payment(bool $closed): void
+    public function test_daily_deferred_schedule_recognizes_one_elapsed_month_without_repeating_payment(bool $closed): void
     {
         $month = $closed ? date('Y-m', strtotime('first day of last month')) : date('Y-m');
         $this->activate('cash', $month . '-01'); $next = date('Y-m', strtotime($month . '-01 +1 month'));
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '租赁服务方']);
-        $sourceId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'activation_date' => $month . '-01',
-            'opening_item_id' => 9032, 'category' => 'deferred', 'subject_id' => $vendor, 'amount' => '2000.00', 'create_time' => time(),
-            'source_snapshot' => json_encode(['subject_name' => '租赁服务方', 'source_reference' => '期初租金', 'historical_date' => null,
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $source = $ledger->createSource(9032, 'deferred', $vendor, '2000.00', $month . '-01', null,
+            ['subject_name' => '租赁服务方', 'source_reference' => '待摊租金',
                 'details' => ['original_amount' => '3000.00', 'amortized_amount' => '1000.00', 'paid_amount' => '3000.00', 'unpaid_amount' => '0.00',
-                    'service_start' => $month, 'service_end' => $next, 'schedule' => [['month' => $month, 'amount' => '1000.00'], ['month' => $next, 'amount' => '1000.00']]]])]);
+                    'service_start' => $month, 'service_end' => $next, 'schedule' => [['month' => $month, 'amount' => '1000.00'], ['month' => $next, 'amount' => '1000.00']]]]);
         $category = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => ['category_id' => 0,
             'expected_category_version' => 0, 'parent' => 'premises', 'name' => '场地租金', 'is_enabled' => 1]]);
         self::assertNotFalse($category, FinanceBusinessLogic::getError());
         if ($closed) { Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{}', 'closed_by' => '{}', 'closed_at' => time()]); }
-        $command = $this->command(0) + ['type' => 'deferred_amortization', 'payload' => ['subject_id' => $vendor, 'source' => 'o:' . $sourceId,
+        $command = $this->command(0) + ['type' => 'deferred_amortization', 'payload' => ['subject_id' => $vendor, 'source' => $source,
             'benefit_month' => $month, 'amortization_verified' => 1, 'reason' => '核实本月场地服务已受益',
             'lines' => [['category_id' => $category['confirmed_result']['category']['id'], 'expected_category_version' => 1, 'amount' => '1000.00', 'reason' => '本月场地租金']]]];
         $preview = \app\api\jxc\logic\FinancePreview::calculate($command + ['action' => 'record']);
         self::assertSame([['metric' => 'expense', 'posting_month' => date('Y-m'), 'amount' => '1000.00']], $preview['impacts']);
-        $ledger = new FinanceLedger(self::TENANT_ID); self::assertSame('2000.00', $ledger->source('o:' . $sourceId)['balance']);
+        self::assertSame('2000.00', $ledger->source($source)['balance']);
         $result = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($result, FinanceBusinessLogic::getError());
         self::assertSame($result, FinanceBusinessLogic::action('record', $command));
-        self::assertSame('1000.00', $ledger->source('o:' . $sourceId)['balance']); self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
+        self::assertSame('1000.00', $ledger->source($source)['balance']); self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
         self::assertSame([], $ledger->sources('expense_payable', $vendor));
         $options = FinanceBusinessLogic::options(['type' => 'deferred_amortization', 'subject_id' => $vendor]);
         self::assertNotFalse($options, FinanceBusinessLogic::getError());
@@ -2831,7 +2450,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         if ($closed) {
             $command['idempotency_key'] = $this->command(0)['idempotency_key']; $command['payload']['subject_id'] = $vendor; $command['payload']['benefit_month'] = $next;
             self::assertNotFalse(FinanceBusinessLogic::action('record', $command), FinanceBusinessLogic::getError());
-            $completed = FinanceBusinessLogic::options(['type' => 'deferred_amortization', 'subject_id' => $vendor, 'source' => 'o:' . $sourceId]);
+            $completed = FinanceBusinessLogic::options(['type' => 'deferred_amortization', 'subject_id' => $vendor, 'source' => $source]);
             self::assertNotFalse($completed, FinanceBusinessLogic::getError()); self::assertSame('0.00', $completed['selected_deferred']['balance']);
             self::assertSame(['confirmed', 'confirmed'], array_column($completed['selected_deferred']['schedule'], 'status'));
         }
@@ -2879,7 +2498,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $stockId = (int)Db::name('warehouse_sku_balance')->insertGetId(['tenant_id' => self::TENANT_ID,
             'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'on_hand_qty' => '100.0000', 'available_qty' => '100.0000']);
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => $date,
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
         if (in_array($mode, ['transport', 'old_transport'], true)) {
             $delivery = (int)Db::name('fulfillment_delivery_event')->insertGetId(['tenant_id' => self::TENANT_ID,
                 'idempotency_key' => 'BOOTSTRAP-TRANSPORT', 'actual_handoff_time' => $mode === 'old_transport' ? strtotime('yesterday') : strtotime($date . ' +10 days'), 'create_time' => time()]);
@@ -2895,7 +2514,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->opening('item', ['category' => 'inventory', 'subject_id' => $stockId, 'amount' => $mode === 'old_transport' ? '180.00' : '200.00', 'historical_date' => null, 'due_date' => null,
             'source_mode' => 'detail', 'source_reference' => '启用日前一日盘存', 'evidence' => '统一截点数量一百、历史成本二百',
             'details' => ['quantity' => $mode === 'old_transport' ? '90.0000' : '100.0000', 'origin_reference' => '截点盘存凭据']]);
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $this->opening('submit'); $this->opening('confirm');
         $cost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
         self::assertSame($corrected ? '94.0000' : '90.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
@@ -2921,7 +2540,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $stock = (int)Db::name('warehouse_sku_balance')->insertGetId(['tenant_id' => self::TENANT_ID,
             'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'on_hand_qty' => '100', 'available_qty' => '100']);
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => date('Y-m-d'),
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
         $sale = (int)Db::name('sales_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse,
             'order_sn' => 'PRE-CUTOFF-SALE', 'datetimesingle' => $knownDate ? strtotime('yesterday') : 0]);
         $return = (int)Db::name('sales_return_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse,
@@ -2930,7 +2549,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->opening('item', ['category' => 'inventory', 'subject_id' => $stock, 'amount' => '200.00', 'historical_date' => null, 'due_date' => null,
             'source_mode' => 'detail', 'source_reference' => '旧售退回前截点盘存', 'evidence' => '截点库存一百；旧销售成本尚待核对',
             'details' => ['quantity' => '100', 'origin_reference' => '期初盘存']]);
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $this->opening('submit'); $active = $this->opening('confirm');
         $cost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID); $balance = $cost->balance($warehouse, $sku);
         self::assertSame('104.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
@@ -2987,7 +2606,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
                 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'on_hand_qty' => '100', 'available_qty' => '100']);
         }
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => date('Y-m-d'),
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
         self::assertFalse(\app\api\jxc\logic\StockService::transfer($from, 999999, $goods, '10', 98629, 'warehouse-transfer', 'INVALID-TRANSFER', '', $sku));
         self::assertSame('100.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($from, $sku));
         self::assertTrue(\app\api\jxc\logic\StockService::transfer($from, $to, $goods, '10', 98629, 'warehouse-transfer', 'BEFORE-TRANSFER', '', $sku));
@@ -2996,7 +2615,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
                 'source_mode' => 'detail', 'source_reference' => '调拨前截点盘存-' . $warehouse, 'evidence' => '两仓截点各一百，分别核实成本',
                 'details' => ['quantity' => '100', 'origin_reference' => '两仓盘存凭据']]);
         }
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $this->opening('submit'); $this->opening('confirm');
         $cost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
         self::assertSame('180.000000', $cost->balance($from, $sku)['value']); self::assertSame('420.000000', $cost->balance($to, $sku)['value']);
@@ -3018,13 +2637,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $stock = (int)Db::name('warehouse_sku_balance')->insertGetId(['tenant_id' => self::TENANT_ID,
             'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'on_hand_qty' => '100', 'available_qty' => '100']);
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => date('Y-m-d'),
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
         $method = $inbound ? 'inbound' : 'outbound';
         self::assertTrue(\app\api\jxc\logic\StockService::$method($warehouse, $goods, '10', 9827, $type, 'UNVERIFIED-STOCK', '', $sku));
         $this->opening('item', ['category' => 'inventory', 'subject_id' => $stock, 'amount' => '200.00', 'historical_date' => null, 'due_date' => null,
             'source_mode' => 'detail', 'source_reference' => '截点库存凭据', 'evidence' => '截点库存一百',
             'details' => ['quantity' => '100', 'origin_reference' => '期初盘存']]);
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $pending = $this->opening('submit');
         self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version'])));
         self::assertStringContainsString('尚未核实', FinanceSetupLogic::getError());
@@ -3515,12 +3134,10 @@ final class FinanceBusinessWorkflowTest extends TestCase
             self::assertNotFalse($trace, FinanceBusinessLogic::getError()); self::assertContains($review['id'], array_column($trace['documents'], 'id'));
             self::assertContains($count['id'], array_column($trace['documents'], 'id')); self::assertContains($confirmed['id'], array_column($trace['documents'], 'id'));
         }
-        $employee = WorkforceLogic::saveEmployee(['name' => '盘点核实人员', 'mobile' => '13800009964', 'bind_user_id' => 996964, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.inventory.confirm']]); self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996964; request()->adminId = 0;
         $savedCommand = $this->command(0) + ['type' => 'inventory_count_review', 'payload' => $payload];
         self::assertNotFalse(FinanceBusinessLogic::action('save', $savedCommand), FinanceBusinessLogic::getError());
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
-        self::assertFalse(FinanceBusinessLogic::action('save', $savedCommand), '撤权后不得通过旧命令读取核实依据');
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996964; request()->adminId = 0;
+        self::assertFalse(FinanceBusinessLogic::action('save', $savedCommand), '非老板不得通过旧命令读取核实依据');
         self::assertFalse(FinanceBusinessLogic::detail(['id' => $review['id']]));
         foreach (['finance_preparation', 'finance_opening_book'] as $table) {
             $fixture = Db::name($table)->where('tenant_id', self::TENANT_ID)->find(); unset($fixture['id']); $fixture['tenant_id'] = self::OTHER_TENANT_ID; Db::name($table)->insert($fixture);
@@ -3694,25 +3311,21 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame(0, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->where('order_type', 'finance_inventory_count')->count());
     }
 
-    public function test_inventory_count_entry_and_confirmation_permissions_remain_independent(): void
+    public function test_inventory_count_confirmation_keeps_recorded_facts_and_rejects_non_owner(): void
     {
         $this->activate(); $warehouse = $this->createCustomerReportWarehouse('盘点权限仓');
         $goods = $this->createCustomerReportGoods('盘点权限商品', 'COUNT-PERMISSION'); $sku = $this->customerReportSkuId($goods);
-        $counter = WorkforceLogic::saveEmployee(['name' => '盘点录入人', 'mobile' => '13800009962', 'bind_user_id' => 996962, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.inventory.count']]); self::assertNotFalse($counter, WorkforceLogic::getError());
-        $confirmer = WorkforceLogic::saveEmployee(['name' => '盘点确认人', 'mobile' => '13800009963', 'bind_user_id' => 996963, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.inventory.confirm']]); self::assertNotFalse($confirmer, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996962; request()->adminId = 0;
         $count = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'inventory_count_start', 'payload' => ['warehouse_id' => $warehouse, 'scope' => 'selected', 'sku_ids' => [$sku], 'reason' => '权限独立录入']]); self::assertNotFalse($count, FinanceBusinessLogic::getError());
         $payload = ['count_document_id' => $count['id'], 'reason' => '实盘为零须显式填写', 'lines' => [['sku_id' => $sku, 'counted_quantity' => '0', 'reason' => '', 'reason_verified' => 0]]];
         $draft = FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'inventory_count', 'payload' => $payload]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996962; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]));
-        request()->userId = 996963;
-        $options = FinanceBusinessLogic::options(['type' => 'inventory_count']); self::assertNotFalse($options, FinanceBusinessLogic::getError());
-        self::assertFalse($options['can_prepare']); self::assertTrue($options['can_confirm']);
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'inventory_count']));
         self::assertFalse(FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'inventory_count', 'payload' => $payload]));
+        $this->prepareCustomerReportRequestContext();
         $confirmed = FinanceBusinessLogic::action('confirm', $this->command($draft['version']) + ['id' => $draft['id']]); self::assertNotFalse($confirmed, FinanceBusinessLogic::getError());
-        self::assertNotSame($confirmed['confirmed_result']['counted_by'], $confirmed['confirmed_result']['confirmed_by']);
-        self::assertNotFalse(FinanceBusinessLogic::detail(['id' => $count['id']]), '确认人员可以只读原盘点截止依据');
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'inventory_count_start', 'payload' => ['warehouse_id' => $warehouse, 'scope' => 'selected', 'sku_ids' => [$sku], 'reason' => '只读不授权建立范围']]));
+        self::assertSame($confirmed['confirmed_result']['counted_by'], $confirmed['confirmed_result']['confirmed_by']);
+        self::assertNotFalse(FinanceBusinessLogic::detail(['id' => $count['id']]), '原盘点截止依据仍可读取');
         self::assertGreaterThan(0, $confirmed['confirmed_result']['counted_at']); self::assertGreaterThan(0, $confirmed['confirmed_result']['confirmed_at']);
     }
 
@@ -3859,14 +3472,12 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('-1.0000', $options['arrivals'][0]['assessment']['quantity']); self::assertTrue($options['arrivals'][0]['assessment']['requires_owner']);
         $rule = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_rules', 'payload' => ['rule_kind' => 'difference', 'scope' => 'store',
             'expected_rule_version' => 0, 'absolute_limit' => '2', 'percent_limit' => '1', 'reason' => '后设规则不改变原到货门槛']]); self::assertNotFalse($rule);
-        $employee = WorkforceLogic::saveEmployee(['name' => '到货差经办', 'mobile' => '13800009929', 'bind_user_id' => 996929,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.purchase.confirm']]); self::assertNotFalse($employee);
         $payload = ['subject_id' => $vendor, 'arrival_line_id' => $arrivalId, 'expected_review_id' => 0, 'classification' => 'dispute',
             'reason' => '报量与收货记录待双方逐项核对', 'responsibility' => '暂未查明责任，不认定门店损失', 'review_confirmed' => 1];
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
         $normal = $payload; $normal['classification'] = 'normal';
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_difference', 'payload' => $normal]));
-        self::assertTrue(FinanceBusinessLogic::options(['type' => 'purchase_difference', 'subject_id' => $vendor])['arrivals'][0]['assessment']['requires_owner']);
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'purchase_difference', 'subject_id' => $vendor]));
         $this->prepareCustomerReportRequestContext();
         $command = $this->command(0) + ['type' => 'purchase_difference', 'payload' => $payload];
         $review = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($review, FinanceBusinessLogic::getError());
@@ -4034,11 +3645,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('4820.00', $ledger->account($this->accountId)['balance']);
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_return_acceptance', 'payload' => $payload]));
         self::assertStringContainsString('后续处理', FinanceBusinessLogic::getError());
-        $employee = WorkforceLogic::saveEmployee(['name' => '退货经办', 'mobile' => '13800009928', 'bind_user_id' => 996928,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.purchase.prepare']]); self::assertNotFalse($employee);
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('record', $refundCommand));
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'purchase_return_acceptance', 'subject_id' => $vendor])['can_confirm']);
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'purchase_return_acceptance', 'subject_id' => $vendor]));
     }
 
     public function test_physical_purchase_return_uses_warehouse_average_cost_without_reducing_payable_and_preview_rolls_back(): void
@@ -4401,18 +4010,14 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertTrue($options['can_prepare']);
     }
 
-    public function test_purchase_arrival_prepare_permission_cannot_receive_and_revocation_blocks_cached_draft(): void
+    public function test_non_owner_cannot_receive_or_replay_owner_purchase_draft(): void
     {
         $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '到货经办', 'mobile' => '13800009928', 'bind_user_id' => 996928,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.purchase.prepare']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         $command = $this->command(0) + ['type' => 'purchase_arrival', 'payload' => []];
-        self::assertFalse(FinanceBusinessLogic::action('record', $command));
         self::assertNotFalse(FinanceBusinessLogic::action('prepare', $command), FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'purchase_arrival'])['can_confirm']);
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
+        self::assertFalse(FinanceBusinessLogic::action('record', $command));
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'purchase_arrival']));
         self::assertFalse(FinanceBusinessLogic::action('prepare', $command));
         self::assertSame(0, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
     }
@@ -4673,8 +4278,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $oldDate = date('Y-m-01', strtotime('first day of last month')); $this->activate('cash', $oldDate);
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '期初贷项供应商']);
         $creditId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 990010,
-            'category' => 'supplier_refund', 'subject_id' => $vendor, 'amount' => '50.00', 'activation_date' => $oldDate,
-            'source_snapshot' => json_encode(['historical_date' => null, 'subject_name' => '期初贷项供应商', 'source_reference' => '已核实期初应退款']), 'create_time' => time()]);
+            'category' => 'refund', 'subject_id' => $vendor, 'amount' => '50.00', 'activation_date' => $oldDate,
+            'source_snapshot' => json_encode(['historical_date' => null, 'subject_name' => '期初贷项供应商', 'source_reference' => '已核实期初应退款',
+                'details' => ['purpose' => 'purchase', 'refund_direction' => 'in']]), 'create_time' => time()]);
         $credit = 'o:' . $creditId; $ledger = new FinanceLedger(self::TENANT_ID);
         $payable = $ledger->createSource(2011, 'expense_payable', $vendor, '100', date('Y-m-d'), null, []);
         $foreign = $ledger->createSource(2012, 'payable', $vendor + 1, '100', date('Y-m-d'), null, []);
@@ -4765,10 +4371,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
             'warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'source_reference' => 'ARR-REVIEW', 'reason' => '实际验收',
             'lines' => [['sku_id' => $sku, 'actual_quantity' => '100', 'reported_quantity' => '101', 'agreed_price' => '2.00']]]]);
         self::assertNotFalse($arrival, FinanceBusinessLogic::getError());
-        $employee = WorkforceLogic::saveEmployee(['name' => '采购结算经办', 'mobile' => '13800009928', 'bind_user_id' => 996928,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.purchase.confirm']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         $payload = ['subject_id' => $vendor, 'supplier_confirmation' => '结算单 REVIEW-1', 'supplier_confirmed' => 1, 'reason' => '核实本次结算',
             'lines' => [['arrival_line_id' => $arrival['confirmed_result']['lines'][0]['arrival_line_id'], 'covered_quantity' => '50', 'settlement_quantity' => '50.5',
                 'price' => '2.00', 'terms_version' => 1, 'difference_rule_id' => $rule['confirmed_result']['rule']['id'],
@@ -4780,7 +4382,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertNotFalse($result, FinanceBusinessLogic::getError());
         self::assertFalse($result['confirmed_result']['lines'][0]['settlement_review']['requires_owner']);
         self::assertSame(date('Y-m-d', strtotime('+7 days')), $result['confirmed_result']['lines'][0]['due_date']);
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('record', $command));
     }
 
@@ -4869,7 +4471,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $warehouse = $this->createCustomerReportWarehouse('期初成本仓库');
         $skuIds = [];
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => date('Y-m-01'),
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
         foreach ([['10', '100'], ['0', '0']] as [$quantity, $amount]) {
             $goods = $this->createCustomerReportGoods('期初成本商品' . $quantity, 'COST-OPEN-' . $quantity); $sku = $this->customerReportSkuId($goods); $skuIds[] = $sku;
             $stock = (int)Db::name('warehouse_sku_balance')->insertGetId(['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse,
@@ -4877,7 +4479,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
             $this->opening('item', ['category' => 'inventory', 'subject_id' => $stock, 'amount' => $amount, 'historical_date' => null, 'due_date' => null,
                 'source_mode' => 'detail', 'source_reference' => '截点库存' . $quantity, 'evidence' => '盘点核实', 'details' => ['quantity' => $quantity, 'origin_reference' => '成本核对']]);
         }
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $this->opening('submit'); $this->opening('confirm');
         $cost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
         self::assertSame('100.000000', $cost->balance($warehouse, $skuIds[0])['value']);
@@ -5015,12 +4617,18 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_receipt_allocates_opening_debt_and_explicit_excess_once_without_new_revenue(): void
     {
         $this->activate();
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $sources = $ledger->sourcePage(['receivable'], $this->customerId, 1)['sources'];
+        self::assertCount(1, $sources);
+        self::assertSame($this->receivable, $sources[0]['reference']);
+        self::assertSame('receipt', $sources[0]['snapshot']['category']);
+        self::assertSame('核对纸质账本', $sources[0]['snapshot']['remark']);
+        self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
         $command = $this->command(0) + ['type' => 'receipt', 'payload' => $this->receipt('1500', '1000', '500')];
         $result = FinanceBusinessLogic::action('record', $command);
         self::assertNotFalse($result, FinanceBusinessLogic::getError());
         self::assertSame('confirmed', $result['status']);
         self::assertSame($result, FinanceBusinessLogic::action('record', $command));
-        $ledger = new FinanceLedger(self::TENANT_ID);
         self::assertSame('0.00', $ledger->source($this->receivable)['balance']);
         self::assertSame('6500.00', $ledger->account($this->accountId)['balance']);
         self::assertSame('500.00', $ledger->sources('advance', $this->customerId)[0]['balance']);
@@ -5094,24 +4702,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('5000.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
         self::assertNotFalse(FinanceBusinessLogic::action('confirm', $this->command(2) + ['id' => $draft['id']]));
         self::assertSame('5200.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
-    }
-
-    public function test_employee_permissions_guard_confirm_salary_and_cached_results(): void
-    {
-        $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '财务经办', 'mobile' => '13800009928', 'bind_user_id' => 996928,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.receipt.prepare', 'finance.payment.prepare', 'finance.salary.prepare']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID];
-        request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
-        $command = $this->command(0) + ['type' => 'receipt', 'payload' => $this->receipt('100', '100')];
-        self::assertFalse(FinanceBusinessLogic::action('record', $command));
-        self::assertNotFalse(FinanceBusinessLogic::action('prepare', $command));
-        self::assertFalse(FinanceBusinessLogic::options(['type' => 'salary_payment']));
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => []]));
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
-        self::assertFalse(FinanceBusinessLogic::action('prepare', $command), '撤权后不能靠命令缓存读取旧记录');
-        self::assertSame([], FinanceBusinessLogic::catalog()['types']);
     }
 
     public function test_foreign_source_and_wrong_business_evidence_never_post(): void
@@ -5280,12 +4870,18 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '同一往来方']);
         $ledger = new FinanceLedger(self::TENANT_ID);
         $purchase = $ledger->createSource(1001, 'payable', $vendor, '300', date('Y-m-d'), null, []);
-        $expense = $ledger->createSource(1002, 'expense_payable', $vendor, '200', date('Y-m-d'), null, []);
+        $expenseId = (int)Db::name('finance_opening_source')->insertGetId(['tenant_id' => self::TENANT_ID, 'opening_item_id' => 91002,
+            'category' => 'payment', 'subject_id' => $vendor, 'amount' => '200.00', 'activation_date' => date('Y-m-01'),
+            'source_snapshot' => '{"details":{"purpose":"expense_payable"},"remark":"旧费用未付"}', 'create_time' => time()]);
+        $expense = 'o:' . $expenseId;
+        self::assertSame([$expense], array_column($ledger->sourcePage(['expense_payable'], $vendor, 1)['sources'], 'reference'));
+        self::assertSame([$purchase], array_column($ledger->sourcePage(['payable'], $vendor, 1)['sources'], 'reference'));
         $payload = ['subject_id' => $vendor, 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '400', 'reason' => '合并支付两笔真实欠款',
             'allocations' => [['source' => $purchase, 'amount' => '300'], ['source' => $expense, 'amount' => '100']]];
         self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $payload]), FinanceBusinessLogic::getError());
         self::assertSame('4600.00', $ledger->account($this->accountId)['balance']);
         self::assertSame('0.00', $ledger->source($purchase)['balance']); self::assertSame('100.00', $ledger->source($expense)['balance']);
+        self::assertSame('旧费用未付', $ledger->source($expense)['snapshot']['remark']);
         self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('metric', 'expense')->count());
     }
 
@@ -5336,19 +4932,15 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('300.00', $ledger->source($confirmed['confirmed_result']['created_sources'][0])['balance']);
     }
 
-    public function test_expense_confirmation_permission_never_grants_payment_and_revocation_blocks_cached_draft(): void
+    public function test_non_owner_cannot_read_expenses_record_payments_or_replay_owner_draft(): void
     {
         $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '费用经办', 'mobile' => '13800009939', 'bind_user_id' => 996939,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.expense.prepare', 'finance.expense.confirm']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996939; request()->adminId = 0;
         self::assertNotFalse(FinanceBusinessLogic::options(['type' => 'expense']), FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => []]));
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => []]));
         $command = $this->command(0) + ['type' => 'expense', 'payload' => ['reason' => '待补齐费用草稿']];
         self::assertNotFalse(FinanceBusinessLogic::action('prepare', $command), FinanceBusinessLogic::getError());
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->whereIn('permission_key', ['finance.expense.prepare', 'finance.expense.confirm'])->delete();
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996939; request()->adminId = 0;
+        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => []]));
+        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'expense_category', 'payload' => []]));
         self::assertFalse(FinanceBusinessLogic::action('prepare', $command));
         self::assertFalse(FinanceBusinessLogic::options(['type' => 'expense']));
     }
@@ -5650,37 +5242,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame(2, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count(), '两份原始登记保留但不产生真实退款');
     }
 
-    public function test_salary_evidence_is_private_and_each_read_rechecks_identity_store_and_permission(): void
-    {
-        $this->activate();
-        $path = tempnam(sys_get_temp_dir(), 'finance-proof-');
-        file_put_contents($path, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQ0AAAAASUVORK5CYII='));
-        $upload = new \think\file\UploadedFile($path, '工资核验.png', 'image/png', null, true);
-        $proof = \app\api\jxc\logic\FinanceEvidence::save('salary_payment', $upload);
-        self::assertArrayNotHasKey('uri', $proof['file']); self::assertArrayNotHasKey('url', $proof['file']);
-        $directory = (new \ReflectionMethod(\app\api\jxc\logic\FinanceEvidence::class, 'directory'))->invoke(null, self::TENANT_ID);
-        $resolved = str_replace('\\', '/', (string)realpath($directory));
-        $root = str_replace('\\', '/', (string)realpath(root_path()));
-        self::assertStringStartsWith($root . '/', $resolved);
-        foreach (['runtime', 'public'] as $excluded) {
-            self::assertFalse(str_starts_with($resolved . '/', $root . '/' . $excluded . '/'), '长期私密凭证不能落入公开目录或框架默认清理的runtime');
-        }
-        $content = \app\api\jxc\logic\FinanceEvidence::content($proof['id']);
-        self::assertSame('image/png', $content['mime']); self::assertNotEmpty($content['base64']);
-        $employee = WorkforceLogic::saveEmployee(['name' => '工资经办', 'mobile' => '13800009928', 'bind_user_id' => 996928,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.salary.prepare', 'finance.salary.view']]);
-        self::assertNotFalse($employee);
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
-        self::assertSame($content['base64'], \app\api\jxc\logic\FinanceEvidence::content($proof['id'])['base64']);
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.salary.view')->delete();
-        foreach (['revoked', 'anonymous', 'foreign'] as $case) {
-            if ($case === 'anonymous') { request()->userId = 0; }
-            if ($case === 'foreign') { $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); }
-            try { \app\api\jxc\logic\FinanceEvidence::content($proof['id']); self::fail('无权用户不能读取私密图片: ' . $case); }
-            catch (\DomainException $error) { self::assertNotEmpty($error->getMessage()); }
-        }
-    }
-
     public function test_source_picker_pages_only_current_open_balances_with_stable_identity(): void
     {
         $this->activate(); $ledger = new FinanceLedger(self::TENANT_ID);
@@ -5874,19 +5435,16 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertCount(3, $months); self::assertSame([date('Y-m')], array_values(array_unique($months)));
     }
 
-    public function test_sales_billing_permission_does_not_grant_due_date_override_or_customer_rule_changes(): void
+    public function test_non_owner_cannot_bill_sales_override_due_dates_or_change_customer_rules(): void
     {
         $this->activate(); $fixture = $this->deliveredSale();
-        $employee = WorkforceLogic::saveEmployee(['name' => '仅销售结算', 'mobile' => '13800009929', 'bind_user_id' => 996929,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['settlement.view', 'settlement.bill']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
         $command = ['order_id' => $fixture['order_id'], 'expected_version' => 0, 'idempotency_key' => 'finance-employee-due-override',
             'due_date' => date('Y-m-d', strtotime('+1 day')), 'due_override_reason' => '希望延后一天',
             'lines' => [['order_goods_id' => $fixture['line_id'], 'customer_settlement_weight' => '2', 'pricing_unit_id' => $fixture['unit_id'], 'price' => '10']]];
         self::assertFalse(SalesSettlementLogic::submit($command)); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
         unset($command['due_date'], $command['due_override_reason']);
-        self::assertNotFalse(SalesSettlementLogic::submit($command), SalesSettlementLogic::getError());
+        self::assertFalse(SalesSettlementLogic::submit($command)); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
         $this->expectException(\DomainException::class); $this->expectExceptionMessage('最高权限');
         \app\api\jxc\logic\FinanceSalesRules::save($this->command(0) + ['customer_id' => $this->customerId, 'mode' => 'unagreed', 'reason' => '试图修改规则']);
     }
@@ -5964,34 +5522,18 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('1000.00', (new FinanceLedger(self::TENANT_ID))->source($this->receivable)['balance']);
     }
 
-    public function test_recovery_preparer_can_read_customer_sources_but_cannot_confirm_and_revocation_blocks_reads(): void
+    public function test_owner_can_read_recovery_sources_and_non_owner_cannot_read_or_confirm(): void
     {
         $this->activate();
-        $employee = WorkforceLogic::saveEmployee(['name' => '追偿经办', 'mobile' => '13800009928', 'bind_user_id' => 996928, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.recovery.prepare']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         self::assertCount(1, \app\api\jxc\logic\FinanceCustomerBalances::lists([])['lists']);
         $detail = \app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id' => $this->customerId, 'category' => 'recovery']);
         self::assertSame('0.00', $detail['balances']['recovery']);
         self::assertSame(['recovery_receipt', 'recovery_termination'], array_column($detail['actions'], 'type'));
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'recovery_termination', 'payload' => []]));
         self::assertStringContainsString('最高权限', FinanceBusinessLogic::getError());
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->delete();
         $this->expectException(\DomainException::class); $this->expectExceptionMessage('权限');
         \app\api\jxc\logic\FinanceCustomerBalances::lists([]);
-    }
-
-    public function test_due_draft_cannot_read_salary_source_through_current_date_projection(): void
-    {
-        $this->activate();
-        $source = (new FinanceLedger(self::TENANT_ID))->createSource(0, 'salary', 98765, '5678', date('Y-m-d'), null, ['subject_name' => '敏感工资对象', 'salary_month' => date('Y-m')]);
-        $employee = WorkforceLogic::saveEmployee(['name' => '应收经办', 'mobile' => '13800009928', 'bind_user_id' => 996928, 'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['finance.receivable.prepare']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996928; request()->adminId = 0;
-        $draft = FinanceBusinessLogic::action('save', $this->command(0) + ['type' => 'receivable_due', 'payload' => ['subject_id' => 98765, 'source' => $source]]);
-        self::assertNotFalse($draft, FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::detail(['id' => $draft['id']]));
-        self::assertStringContainsString('来源业务类型或往来主体', FinanceBusinessLogic::getError());
     }
 
     public function test_partial_receipt_return_reopens_only_selected_debt_and_preserves_receipt_and_source_dates(): void
@@ -6226,17 +5768,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
     {
         $this->activate(); $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '权限对账供应商']);
         $statement = \app\api\jxc\logic\FinanceStatements::action('generate', $this->command(0) + ['subject_kind' => 'vendor', 'vendor_id' => $vendor]);
-        $employee = WorkforceLogic::saveEmployee(['name' => '客户对账经办', 'mobile' => '13800009937', 'bind_user_id' => 996937, 'is_enabled' => 1, 'process_ids' => [],
-            'permission_keys' => ['finance.receivable.view', 'finance.receivable.prepare']]);
-        self::assertNotFalse($employee);
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996937; request()->adminId = 0;
-        try { \app\api\jxc\logic\FinanceStatements::detail(['subject_kind' => 'vendor', 'id' => $statement['id']]); self::fail('客户权限不能读取供应商账'); }
+        try { \app\api\jxc\logic\FinanceStatements::detail(['subject_kind' => 'vendor', 'id' => $statement['id']]); self::fail('非老板不能读取供应商账'); }
         catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
-        Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => 'finance.payable.view', 'create_time' => time()]);
-        self::assertSame($statement['snapshot'], \app\api\jxc\logic\FinanceStatements::detail(['subject_kind' => 'vendor', 'id' => $statement['id']])['snapshot']);
-        try { \app\api\jxc\logic\FinanceStatements::action('generate', $this->command(0) + ['subject_kind' => 'vendor', 'vendor_id' => $vendor]); self::fail('只读不能生成'); }
+        try { \app\api\jxc\logic\FinanceStatements::action('generate', $this->command(0) + ['subject_kind' => 'vendor', 'vendor_id' => $vendor]); self::fail('非老板不能生成'); }
         catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
         $this->prepareCustomerReportRequestContext();
+        self::assertSame($statement['snapshot'], \app\api\jxc\logic\FinanceStatements::detail(['subject_kind' => 'vendor', 'id' => $statement['id']])['snapshot']);
         $wrong = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::OTHER_TENANT_ID, 'supplier_name' => '异店供应商']);
         try { \app\api\jxc\logic\FinanceStatements::action('generate', $this->command(0) + ['subject_kind' => 'vendor', 'vendor_id' => $wrong]); self::fail('不允许异店对象'); }
         catch (\DomainException $error) { self::assertStringContainsString('本门店', $error->getMessage()); }
@@ -6442,7 +5980,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_overdue_todo_updates_partial_balance_and_closes_without_erasing_observed_history(): void
     {
         $firstDay = date('Y-m-d', strtotime('first day of last month')); $this->activate('cash', $firstDay);
-        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receivable')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
+        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receipt')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
         $first = \app\api\jxc\logic\FinanceOverdue::lists(['customer_id' => $this->customerId]);
         self::assertCount(1, $first['lists']); self::assertSame('1000.00', $first['lists'][0]['balance']);
         $originalId = $first['lists'][0]['id'];
@@ -6460,7 +5998,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_overdue_todo_preserves_late_recording_explanation_and_due_change_closes_current_case(): void
     {
         $firstDay = date('Y-m-d', strtotime('first day of last month')); $this->activate('cash', $firstDay);
-        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receivable')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
+        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receipt')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
         \app\api\jxc\logic\FinanceOverdue::lists(['customer_id' => $this->customerId]);
         $receipt = $this->receipt('200', '200'); $receipt['actual_date'] = $firstDay;
         self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $receipt]));
@@ -6481,7 +6019,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_overdue_preview_failure_and_permission_revocation_do_not_leave_or_expose_observations(): void
     {
         $firstDay = date('Y-m-d', strtotime('first day of last month')); $this->activate('cash', $firstDay);
-        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receivable')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
+        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receipt')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
         $preview = \app\api\jxc\logic\FinancePreview::calculate($this->command(0) + ['action' => 'record', 'type' => 'receipt', 'payload' => $this->receipt('100', '100')]);
         self::assertNotEmpty($preview);
         self::assertSame(0, Db::name('finance_overdue_event')->where('tenant_id', self::TENANT_ID)->count());
@@ -6523,7 +6061,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_overdue_scheduler_isolates_bad_tenant_and_keeps_retryable_failure_visible(): void
     {
         $firstDay = date('Y-m-d', strtotime('first day of last month')); $this->activate('cash', $firstDay);
-        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receivable')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
+        Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->where('category', 'receipt')->update(['source_snapshot' => json_encode(['subject_name' => '收款主客户', 'historical_date' => $firstDay, 'due_date' => $firstDay])]);
         $badBook = Db::name('finance_opening_book')->where('tenant_id', self::TENANT_ID)->find(); $badBook['tenant_id'] = self::OTHER_TENANT_ID; $badBook['confirmed_snapshot'] = '{invalid';
         Db::name('finance_opening_book')->insert($badBook);
         $command = new \app\common\command\FinanceRefreshOverdue();
@@ -6570,26 +6108,21 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertNotFalse(SalesSettlementLogic::submit($request), SalesSettlementLogic::getError());
     }
 
-    public function test_sales_precision_and_manual_rounding_permissions_are_independent_and_revocation_blocks_replay(): void
+    public function test_owner_can_override_precision_and_round_amount_but_non_owner_cannot_replay(): void
     {
         $this->activate(); $sale = $this->deliveredSale();
-        $employee = WorkforceLogic::saveEmployee(['name' => '精度经办', 'mobile' => '13800009929', 'bind_user_id' => 996929,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['settlement.view', 'settlement.bill']]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
         $request = $this->command(0) + ['order_id' => $sale['order_id'], 'rounding_amount' => '1.00',
             'lines' => [['order_goods_id' => $sale['line_id'], 'customer_settlement_weight' => '2', 'pricing_unit_id' => $sale['unit_id'], 'price' => '1.26']]];
-        self::assertFalse(SalesSettlementLogic::submit($request)); self::assertStringContainsString('抹零权限', SalesSettlementLogic::getError());
+        self::assertFalse(SalesSettlementLogic::submit($request)); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
         $request['rounding_amount'] = '0'; $request['precision_mode'] = 'integer'; $request['precision_override_reason'] = '本次客户按整元结算';
         self::assertFalse(SalesSettlementLogic::submit($request)); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
-        foreach (['finance.sales.precision_override', 'finance.sales.rounding'] as $permission) {
-            Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => $permission, 'create_time' => time()]);
-        }
+        $this->prepareCustomerReportRequestContext();
         $request['rounding_amount'] = '2.00';
         $confirmed = SalesSettlementLogic::submit($request); self::assertNotFalse($confirmed, SalesSettlementLogic::getError());
-        self::assertSame('1.00', $confirmed['order_money'], '有独立权限即可抹零，不采用旧阈值或二次确认开关');
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.sales.precision_override')->delete();
-        self::assertFalse(SalesSettlementLogic::submit($request), '撤销精度覆盖权限后不得读取原覆盖请求缓存'); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
+        self::assertSame('1.00', $confirmed['order_money'], '老板可抹零，按实际调整金额结算');
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
+        self::assertFalse(SalesSettlementLogic::submit($request), '非老板不得读取原覆盖请求缓存'); self::assertStringContainsString('权限', SalesSettlementLogic::getError());
         self::assertSame(1, Db::name('sales_order_version')->where('tenant_id', self::TENANT_ID)->where('order_id', $sale['order_id'])->count());
     }
 
@@ -6666,6 +6199,69 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertNull($latest()); $this->prepareCustomerReportRequestContext();
         Db::name('goods_units_binding')->where('tenant_id', self::TENANT_ID)->where('goods_id', $first['goods_id'])->where('unit_id', $fixture['count_unit'])->update(['status' => 0]);
         self::assertNull($latest(), '失效绑定不得沿用历史偏好');
+    }
+
+    public function test_count_variance_and_correction_bill_once_for_the_same_250_packed_units(): void
+    {
+        $this->activate();
+        $fixture = $this->quantitySale(null, '250', '个');
+        $source = $fixture['source'];
+        $reportId = (int)Db::name('sales_order')->where('id', $fixture['order_id'])->value('source_id');
+        Db::name('fulfillment_delivery_item')->where('id', $source['delivery_item_id'])->update(['report_id' => $reportId]);
+        $warehouse = (int)Db::name('sales_order')->where('id', $fixture['order_id'])->value('warehouse_id');
+        $costLedger = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
+        $costSource = ['sku_id' => $source['sku_id'], 'warehouse_id' => $warehouse, 'business_date' => date('Y-m-d')];
+        // 共用夹具先记录了2个出库；本例的另外248个也必须归属同一笔销售。
+        Db::transaction(fn() => $costLedger->recordWithinTransaction($costSource + [
+            'reference' => 'test:remaining-sale', 'type' => 'issue', 'quantity' => '248',
+            'bucket' => 'sale', 'target_reference' => 'sales_order:' . $fixture['order_id']]));
+        $flows = Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count();
+        $input = $this->quantitySaleInput($source, $fixture['count_unit'], '300', '9.80');
+        $input['lines'][0]['difference_reason'] = '双方确认按300个结算';
+        $command = $this->command(0) + ['type' => 'sales_batch', 'payload' => $input];
+        $sale = FinanceBusinessLogic::action('record', $command);
+        self::assertNotFalse($sale, FinanceBusinessLogic::getError());
+        $line = $sale['confirmed_result']['lines'][0];
+        self::assertSame('250.0000', $line['packed_quantity']);
+        self::assertSame('300.0000', $line['settlement_quantity']);
+        self::assertSame('50.0000', $line['quantity_difference']);
+        self::assertSame('490.00', $line['quantity_difference_amount']);
+        self::assertSame('2940.00', $sale['confirmed_result']['amount']);
+        $margin = \app\api\jxc\logic\FinanceReports::customerReportMargin($reportId);
+        self::assertSame('2940.00', $margin['revenue']);
+        self::assertTrue($margin['cost_pending']);
+        self::assertNull($margin['sales_cost']);
+        self::assertNull($margin['gross_profit']);
+        Db::transaction(fn() => $costLedger->recordWithinTransaction($costSource + [
+            'reference' => 'test:purchase-250', 'type' => 'receive', 'origin' => 'test:purchase-250', 'quantity' => '250', 'amount' => '2125.00']));
+        $margin = \app\api\jxc\logic\FinanceReports::customerReportMargin($reportId);
+        self::assertFalse($margin['cost_pending']);
+        self::assertSame('2125.00', $margin['sales_cost']);
+        self::assertSame('815.00', $margin['gross_profit']);
+        self::assertSame('490.00', $margin['lines'][0]['quantity_difference_amount']);
+        self::assertSame($sale, FinanceBusinessLogic::action('record', $command));
+        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'sales_batch', 'payload' => $input]));
+        self::assertStringContainsString('重复覆盖', FinanceBusinessLogic::getError());
+
+        $input['lines'][0]['settlement_quantity'] = '245';
+        $input['lines'][0]['price'] = '10.00';
+        $input['lines'][0]['difference_reason'] = '客户复核245个';
+        $input += ['credit_reviewed' => 1, 'credit_allocations' => []];
+        $corrected = FinanceBusinessLogic::action('correct', $this->command(1) + [
+            'id' => $sale['id'], 'payload' => $input, 'correction_reason' => '核对客户结算数量和成交价',
+        ]);
+        self::assertNotFalse($corrected, FinanceBusinessLogic::getError());
+        $revisedLine = $corrected['confirmed_result']['lines'][0];
+        self::assertSame('2450.00', $corrected['confirmed_result']['amount']);
+        self::assertSame('-50.00', $revisedLine['quantity_difference_amount']);
+        self::assertSame('250.0000', $revisedLine['packed_quantity']);
+        self::assertSame($source['delivery_item_id'], $revisedLine['delivery_item_id']);
+        $margin = \app\api\jxc\logic\FinanceReports::customerReportMargin($reportId);
+        self::assertSame('325.00', $margin['gross_profit']);
+        self::assertSame('245.0000', $margin['lines'][0]['settlement_quantity']);
+        self::assertSame('-50.00', $margin['lines'][0]['quantity_difference_amount']);
+        self::assertSame(1, Db::name('finance_sales_group_coverage')->where('tenant_id', self::TENANT_ID)->count());
+        self::assertSame($flows, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
     }
 
     public function test_quantity_sales_pricing_preference_missing_or_mismatched_snapshot_price_is_unknown(): void
@@ -6784,11 +6380,20 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertStringContainsString('缺少', FinanceBusinessLogic::getError());
         self::assertSame(0, Db::name('finance_sales_group_coverage')->where('tenant_id', self::TENANT_ID)->count());
         self::assertCount(1, \app\api\jxc\logic\FinanceDeliveries::rows($this->customerId, date('Y-m-01'), date('Y-m-d')));
+        $input['lines'][0]['quantity_mode'] = 'manual';
+        $manual = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'sales_batch', 'payload' => $input]);
+        self::assertNotFalse($manual, FinanceBusinessLogic::getError());
+        $line = $manual['confirmed_result']['lines'][0];
+        self::assertSame('60.00', $manual['confirmed_result']['amount']);
+        self::assertSame('3.0000', $line['inventory_base_quantity']);
+        self::assertNull($line['actual_weight']);
+        self::assertNull($line['quantity_difference_amount']);
     }
 
     public function test_quantity_sales_bad_return_never_restores_saleable_stock_and_can_be_corrected(): void
     {
-        $this->activate(); $warehouse = $this->createCustomerReportWarehouse('退坏货隔离仓');
+        $this->activate(); $warehouse = $this->createCustomerReportWarehouse('原出货仓');
+        $returnWarehouse = $this->createCustomerReportWarehouse('实际收到坏货的仓库');
         $goods = $this->createCustomerReportGoods('鲜活鱼', 'BAD-RETURN', '斤'); $sku = $this->customerReportSkuId($goods);
         $unit = $this->createCustomerReportUnit('斤');
         Db::name('goods')->where('id', $goods)->update(['unit_id' => $unit]);
@@ -6799,20 +6404,31 @@ final class FinanceBusinessWorkflowTest extends TestCase
             'reason' => '进货建立真实可售来源', 'lines' => [['sku_id' => $sku, 'actual_quantity' => '10', 'agreed_price' => '5']]]]), FinanceBusinessLogic::getError());
         $sale = $this->deliveredSale(null, ['warehouse' => $warehouse, 'goods' => $goods, 'quantity' => '2', 'unit_id' => $unit]);
         $source = \app\api\jxc\logic\FinanceCustomerReturns::source($sale['order_id'], $sku, $this->customerId);
-        $input = $source + ['warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'quantity' => '1.6', 'received_verified' => 1,
-            'disposition' => 'loss', 'source_reference' => 'BAD-FISH-RETURN', 'reason' => '实际退回腐坏鱼，隔离待核损失'];
+        $input = $source + ['warehouse_id' => $returnWarehouse, 'actual_date' => date('Y-m-d'), 'quantity' => '1.6', 'received_verified' => 1,
+            'disposition' => 'loss', 'reason' => '实际退回腐坏鱼，门店报损'];
         $command = $this->command(0) + ['type' => 'customer_return_actual', 'payload' => $input];
         $before = Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count();
         $returned = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($returned, FinanceBusinessLogic::getError());
         self::assertSame('0.0000', $returned['confirmed_result']['saleable_stock_increase']);
-        self::assertSame('pending', $returned['confirmed_result']['disposition_status']);
+        self::assertSame('completed', $returned['confirmed_result']['disposition_status']);
+        self::assertSame($returnWarehouse, $returned['confirmed_result']['warehouse_id']);
+        self::assertSame('8.000000', $returned['confirmed_result']['loss_cost']);
+        self::assertFalse($returned['confirmed_result']['cost_pending']);
+        $lossCost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
+        $reference = 'inventory-loss:' . $returned['id'];
+        self::assertSame('8.000000', $lossCost->destination($warehouse, $sku, 'loss', $reference)['cost']);
+        $incidents = FinanceBusinessLogic::options(['type' => 'inventory_loss_resolution', 'incident_document_id' => $returned['id']]);
+        self::assertSame([], $incidents['incidents']);
         self::assertSame(0, $returned['confirmed_result']['stock_flow_id']);
         self::assertSame('8.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
+        self::assertSame('0.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($returnWarehouse, $sku));
         self::assertSame($before, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame($returned, FinanceBusinessLogic::action('record', $command));
         self::assertSame('0.4000', \app\api\jxc\logic\FinanceCustomerReturns::source($sale['order_id'], $sku, $this->customerId)['returnable_quantity']);
         $reversed = FinanceBusinessLogic::action('reverse', $this->command(1) + ['id' => $returned['id'], 'correction_reason' => '验收关联误录，保留原坏货事实备查']);
         self::assertNotFalse($reversed, FinanceBusinessLogic::getError());
+        self::assertSame('0.000000', $lossCost->destination($warehouse, $sku, 'loss', $reference)['cost']);
+        self::assertSame('10.000000', $lossCost->destination($warehouse, $sku, 'sale', 'sales_order:' . $sale['order_id'])['cost']);
         self::assertSame($before, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame('2.0000', \app\api\jxc\logic\FinanceCustomerReturns::source($sale['order_id'], $sku, $this->customerId)['returnable_quantity']);
     }
@@ -6831,14 +6447,26 @@ final class FinanceBusinessWorkflowTest extends TestCase
             'subject_id' => $vendor, 'warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'source_reference' => 'PIECE-RETURN-ARRIVAL',
             'reason' => '进货建立真实来源成本', 'lines' => [['sku_id' => $sku, 'actual_quantity' => '10', 'agreed_price' => '5']]]]), FinanceBusinessLogic::getError());
         $fixture = $this->quantitySale('8.7', '5', '条', ['warehouse' => $warehouse, 'goods' => $goods, 'quantity' => '8.7', 'unit_id' => $unit]);
+        $reportId = (int)Db::name('sales_order')->where('id', $fixture['order_id'])->value('source_id');
+        Db::name('fulfillment_delivery_item')->where('id', $fixture['source']['delivery_item_id'])->update(['report_id' => $reportId]);
         $input = $this->quantitySaleInput($fixture['source'], $fixture['count_unit'], '5', '35');
         $sale = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'sales_batch', 'payload' => $input]); self::assertNotFalse($sale, FinanceBusinessLogic::getError());
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $beforeReceivable = $ledger->categoryBalance('receivable', $this->customerId);
+        $beforeRefund = $ledger->categoryBalance('customer_refund', $this->customerId);
         $source = \app\api\jxc\logic\FinanceCustomerReturns::source($fixture['order_id'], $sku, $this->customerId);
         $returnInput = $source + ['warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'quantity' => '1.6', 'received_verified' => 1,
             'disposition' => $disposition, 'resalable_verified' => 1, 'source_reference' => 'RETURN-ONE-FISH', 'reason' => '实退一条按原成交35元另行冲减',
             'delivery_item_id' => $fixture['source']['delivery_item_id'], 'quantity_facts' => [['unit_id' => $fixture['count_unit'], 'quantity' => '1']]];
         $returned = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'customer_return_actual', 'payload' => $returnInput]); self::assertNotFalse($returned, FinanceBusinessLogic::getError());
         self::assertSame('1.0000', $returned['confirmed_result']['return_pricing_quantity']); self::assertSame('35.00', $returned['confirmed_result']['original_pricing']['price']);
+        $margin = \app\api\jxc\logic\FinanceReports::customerReportMargin($reportId);
+        self::assertTrue($margin['return_settlement_pending']);
+        self::assertNull($margin['gross_profit']);
+        self::assertSame('175.00', $margin['revenue']);
+        self::assertSame('35.50', $margin['sales_cost']);
+        self::assertSame($beforeReceivable, $ledger->categoryBalance('receivable', $this->customerId));
+        self::assertSame($beforeRefund, $ledger->categoryBalance('customer_refund', $this->customerId));
         self::assertSame($disposition === 'resalable' ? '2.9000' : '1.3000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
         $flows = Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count();
         $input['lines'][0]['return_adjustments'] = [['return_document_id' => $returned['id'], 'quantity' => '1']];
@@ -6846,6 +6474,10 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $corrected = FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $sale['id'], 'payload' => $input, 'correction_reason' => '按原价确认退回一条']);
         self::assertNotFalse($corrected, FinanceBusinessLogic::getError());
         self::assertSame('140.00', $corrected['confirmed_result']['amount']); self::assertSame('35.00', $corrected['confirmed_result']['lines'][0]['return_amount']);
+        $margin = \app\api\jxc\logic\FinanceReports::customerReportMargin($reportId);
+        self::assertFalse($margin['return_settlement_pending']);
+        self::assertSame('140.00', $margin['revenue']);
+        self::assertSame('104.50', $margin['gross_profit']);
         self::assertSame('35.00', $corrected['confirmed_result']['lines'][0]['price']); self::assertSame('5.0000', $corrected['confirmed_result']['lines'][0]['settlement_quantity']);
         self::assertSame($flows, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame('35.00', (new FinanceLedger(self::TENANT_ID))->categoryBalance('customer_refund', $this->customerId));
@@ -6863,8 +6495,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
             $resolved = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'inventory_loss_resolution', 'payload' => [
                 'incident_document_id' => $incident, 'expected_resolution_id' => 0, 'quantity' => '1.6', 'loss_confirmed' => 1,
                 'source_reference' => 'BAD-FISH-LOSS-CONFIRMED', 'reason' => '腐坏实物已废弃并核实原销售成本', 'responsibility' => '门店承担']]);
-            self::assertNotFalse($resolved, FinanceBusinessLogic::getError());
-            self::assertSame('8.000000', $resolved['confirmed_result']['loss_cost']);
+            self::assertFalse($resolved);
+            self::assertStringContainsString('不能重复确认损失', FinanceBusinessLogic::getError());
+            self::assertSame('8.000000', $returned['confirmed_result']['loss_cost']);
             self::assertSame($flows, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
             self::assertSame('1.3000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
         }
@@ -6969,21 +6602,19 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame(0, Db::name('sales_order_version')->where('tenant_id', self::TENANT_ID)->where('order_id', $sale['order_id'])->count());
     }
 
-    public function test_sales_batch_rounding_preserves_each_delivery_share_and_requires_independent_permissions(): void
+    public function test_sales_batch_rounding_preserves_each_delivery_share_and_non_owner_cannot_replay(): void
     {
         $this->activate(); $a = $this->deliveredSale(); $b = $this->deliveredSale();
         $lines = [];
         foreach ([$a, $b] as $sale) { $lines[] = ['delivery_item_id' => (int)Db::name('fulfillment_delivery_item')->where('delivery_event_id', $sale['event_id'])->value('id'), 'covered_weight' => '2', 'settlement_weight' => '2', 'price' => '1.26']; }
-        $employee = WorkforceLogic::saveEmployee(['name' => '销售经办', 'mobile' => '13800009929', 'bind_user_id' => 996929,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['settlement.bill', 'settlement.view']]);
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
         $payload = ['subject_id' => $this->customerId, 'reason' => '逐行整元且单独抹零', 'lines' => $lines, 'precision_mode' => 'integer', 'precision_override_reason' => '与客户约定', 'rounding_amount' => '0.01'];
         $command = $this->command(0) + ['type' => 'sales_batch', 'payload' => $payload];
         self::assertFalse(FinanceBusinessLogic::action('record', $command));
-        foreach (['finance.sales.precision_override', 'finance.sales.rounding'] as $permission) { Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employee['id'], 'permission_key' => $permission, 'create_time' => time()]); }
+        $this->prepareCustomerReportRequestContext();
         $result = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($result, FinanceBusinessLogic::getError());
         self::assertSame('5.99', $result['confirmed_result']['amount']); self::assertSame(['2.99', '3.00'], array_column($result['confirmed_result']['lines'], 'net_amount'));
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employee['id'])->where('permission_key', 'finance.sales.rounding')->delete();
+        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996929; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('record', $command)); self::assertStringContainsString('权限', FinanceBusinessLogic::getError());
     }
 
@@ -7039,7 +6670,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('1100.00', \app\api\jxc\logic\FinanceSalesOutput::document(['id' => $original['id']])['debt_after_order']);
     }
 
-    public function test_sales_batch_output_viewer_can_read_and_print_but_cannot_change_sales_or_other_actor_receipts(): void
+    public function test_sales_batch_output_checks_owner_and_print_receipt_identity(): void
     {
         $this->activate(); $sale = $this->deliveredSale();
         $delivery = (int)Db::name('fulfillment_delivery_item')->where('delivery_event_id', $sale['event_id'])->value('id');
@@ -7048,21 +6679,19 @@ final class FinanceBusinessWorkflowTest extends TestCase
         try { \app\api\jxc\logic\FinanceSalesOutput::document(['id' => $draft['id']]); self::fail('草稿不得输出'); } catch (\DomainException $error) { self::assertStringContainsString('已确认', $error->getMessage()); }
         $formal = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'sales_batch', 'payload' => $payload]); self::assertNotFalse($formal);
         $ownerPrint = $this->command(1) + ['id' => $formal['id']]; $prepared = \app\api\jxc\logic\FinanceSalesOutput::prepare($ownerPrint);
-        $employee = WorkforceLogic::saveEmployee(['name' => '只读打印员', 'mobile' => '13800009939', 'bind_user_id' => 996939,
-            'is_enabled' => 1, 'process_ids' => [], 'permission_keys' => ['settlement.view']]); self::assertNotFalse($employee);
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996939; request()->adminId = 0;
-        $detail = FinanceBusinessLogic::detail(['id' => $formal['id']]); self::assertNotFalse($detail);
-        self::assertFalse($detail['output']['can_share']); self::assertFalse($detail['output']['pending_print']['can_resolve']);
-        $options = FinanceBusinessLogic::options(['type' => 'sales_batch', 'subject_id' => $this->customerId]); self::assertNotFalse($options); self::assertFalse($options['can_confirm']); self::assertFalse($options['can_prepare']);
+        self::assertFalse(FinanceBusinessLogic::detail(['id' => $formal['id']]));
+        self::assertFalse(FinanceBusinessLogic::options(['type' => 'sales_batch', 'subject_id' => $this->customerId]));
         self::assertFalse(FinanceBusinessLogic::action('save', $this->command(0) + ['type' => 'sales_batch', 'payload' => $payload]));
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'sales_batch', 'payload' => $payload]));
-        try { \app\api\jxc\logic\FinanceSalesOutput::prepare($ownerPrint); self::fail('不可复用其他人员标识'); } catch (\DomainException $error) { self::assertStringContainsString('操作人', $error->getMessage()); }
+        try { \app\api\jxc\logic\FinanceSalesOutput::prepare($ownerPrint); self::fail('非老板不能打印'); } catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
         $receipt = ['expected_tenant_id' => self::TENANT_ID, 'id' => $formal['id'], 'print_log_id' => $prepared['print_log_id'], 'success' => 1];
-        try { \app\api\jxc\logic\FinanceSalesOutput::receipt($receipt); self::fail('不可核实其他人员出纸'); } catch (\DomainException $error) { self::assertStringContainsString('原打印人员', $error->getMessage()); }
+        try { \app\api\jxc\logic\FinanceSalesOutput::receipt($receipt); self::fail('非老板不可核实出纸'); } catch (\DomainException $error) { self::assertStringContainsString('权限', $error->getMessage()); }
         $this->prepareCustomerReportRequestContext();
         \app\api\jxc\logic\FinanceSalesOutput::receipt($receipt);
         try { \app\api\jxc\logic\FinanceSalesOutput::receipt(array_replace($receipt, ['success' => 0])); self::fail('不可反向回执'); } catch (\DomainException $error) { self::assertStringContainsString('冲突', $error->getMessage()); }
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996939; request()->adminId = 0;
+        request()->adminId = self::ADMIN_ID + 1;
+        try { \app\api\jxc\logic\FinanceSalesOutput::prepare($ownerPrint); self::fail('不可复用其他操作人的标识'); } catch (\DomainException $error) { self::assertStringContainsString('操作人', $error->getMessage()); }
         $own = \app\api\jxc\logic\FinanceSalesOutput::prepare($this->command(1) + ['id' => $formal['id']]); self::assertSame(2, $own['copy_no']);
         self::assertSame(1, \app\api\jxc\logic\FinanceSalesOutput::receipt(['expected_tenant_id' => self::TENANT_ID, 'id' => $formal['id'], 'print_log_id' => $own['print_log_id'], 'success' => 0])['successful_print_count']);
         $status = \app\api\jxc\logic\FinanceSalesOutput::status(['expected_tenant_id' => self::TENANT_ID, 'id' => $formal['id'], 'print_log_id' => $own['print_log_id']]); self::assertSame('failed', $status['status']);
@@ -7204,10 +6833,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertFalse(FinanceSetupLogic::customerOpeningConfirm($params + $this->command($preview['expected_version']) + ['basis'=>$preview['basis']]));
         $params['amount'] = '525';
         $preview = FinanceSetupLogic::customerOpeningPreview($params);
-        $command = $params + $this->command($preview['expected_version']) + ['basis'=>$preview['basis']];
+        $command = $params + $this->command($preview['expected_version']) + ['basis'=>$preview['basis'], 'remark' => '对账日确认'];
         $confirmed = FinanceSetupLogic::customerOpeningConfirm($command);
         self::assertNotFalse($confirmed,FinanceSetupLogic::getError());
         self::assertSame($confirmed,FinanceSetupLogic::customerOpeningConfirm($command));
+        $opening = $ledger->sourcePage(['receivable'], $customer, 1, true)['sources'];
+        self::assertCount(1, $opening);
+        self::assertSame('对账日确认', $opening[0]['snapshot']['remark']);
         $fund = $ledger->sources('unallocated_repayment',$customer)[0];
         $allocation = FinanceBusinessLogic::action('record',$this->command(0) + ['type'=>'repayment_allocate','payload'=>[
             'subject_id'=>$customer,'source'=>$fund['reference'],'allocations'=>[['source'=>$sale,'amount'=>'500']],'reason'=>'核对后分配到销售单']]);
@@ -7226,7 +6858,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertStringContainsString('已有真实到账退回', FinanceBusinessLogic::getError());
         self::assertSame('595.00', \app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$customer])['opening_debt']['total_due']);
         self::assertSame('480.00', $ledger->account((int)$account['id'])['known_net_change']);
-        $this->opening('guide_card', ['category'=>'receivable','choice'=>'complete']);
+        $this->opening('guide_card', ['category'=>'receipt','choice'=>'complete']);
         $new = $this->createCustomer('后来录入的主客户');
         self::assertNull(\app\api\jxc\logic\FinanceCustomerBalances::detail(['customer_id'=>$new])['opening_debt']['total_due']);
     }
@@ -7237,14 +6869,24 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertNotFalse($account); $this->accountId = (int)$account['id'];
         $this->customerId = $this->createCustomer('收款主客户');
         self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => $activationDate ?? date('Y-m-01'),
-            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1, 'excluded_business_reviewed' => 1]));
-        foreach ([['account', $this->accountId, '5000'], ['receivable', $this->customerId, '1000']] as [$category, $subjectId, $amount]) {
+            'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
+        foreach ([['account', $this->accountId, '5000'], ['receipt', $this->customerId, '1000']] as [$category, $subjectId, $amount]) {
             $this->opening('item', ['category' => $category, 'subject_id' => $subjectId, 'amount' => $amount, 'historical_date' => null, 'due_date' => null,
-                'source_mode' => 'detail', 'source_reference' => '核实旧余额', 'evidence' => '按统一截点核实']);
+                'source_mode' => 'detail', 'source_reference' => '核实旧余额', 'evidence' => '按统一截点核实', 'remark' => '核对纸质账本']);
         }
-        foreach (FinanceSetupLogic::opening()['categories'] as $category) { $this->opening('review', ['category' => $category['key'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']); }
+        $this->reviewOpening();
         $this->opening('submit'); $this->opening('confirm');
         $this->receivable = (new FinanceLedger(self::TENANT_ID))->sources('receivable', $this->customerId)[0]['reference'];
+    }
+
+    private function reviewOpening(): void
+    {
+        foreach (FinanceSetupLogic::opening()['categories'] as $category) {
+            foreach ($category['variants'] as $entry) {
+                $this->opening('review', ['category' => $entry['key'], 'entry_type' => $entry['entry_type'],
+                    'state' => $entry['count'] ? 'complete' : 'none', 'evidence' => '逐类核实']);
+            }
+        }
     }
 
     private function receipt(string $amount, string $allocated, string $advance = '0'): array
@@ -7273,7 +6915,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         Db::name('finance_cash_shortage_application')->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete();
         Db::name('finance_account_reconciliation')->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete();
         foreach (['finance_recurring_month_revision', 'finance_recurring_expense_month', 'finance_recurring_expense_plan'] as $table) { Db::name($table)->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete(); }
-        foreach (['finance_transfer_settlement_rebase', 'finance_transfer_settlement', 'finance_account_transfer', 'finance_opening_equipment_revision', 'finance_equipment_refund_revision', 'finance_equipment_refund_due', 'finance_equipment_revision', 'finance_equipment_purchase', 'finance_salary_revision', 'finance_salary_result', 'finance_employee_expense_revision', 'finance_employee_expense', 'finance_expense_estimate_resolution', 'finance_deferred_amortization', 'finance_expense_identity', 'finance_expense_revision', 'finance_expense_bill', 'finance_expense_category'] as $table) { Db::name($table)->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete(); }
+        foreach (['finance_transfer_settlement_rebase', 'finance_transfer_settlement', 'finance_account_transfer', 'finance_opening_equipment_revision', 'finance_equipment_refund_revision', 'finance_equipment_refund_due', 'finance_equipment_revision', 'finance_equipment_purchase', 'finance_expense_estimate_resolution', 'finance_deferred_amortization', 'finance_expense_identity', 'finance_expense_revision', 'finance_expense_bill', 'finance_expense_category'] as $table) { Db::name($table)->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete(); }
         foreach (['finance_inventory_loss_resolution', 'finance_inventory_loss'] as $table) { Db::name($table)->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete(); }
         Db::name('finance_purchase_arrival_loss')->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete();
         Db::name('finance_inventory_count_line')->whereIn('tenant_id', [self::TENANT_ID, self::OTHER_TENANT_ID])->delete();

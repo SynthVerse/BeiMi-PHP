@@ -139,7 +139,7 @@ final class FinanceEquipment
     private static function openingOptions(int $vendor, array $params): array
     {
         $exact = !empty($params['equipment_source']); $page = FinanceValue::id($params['page'] ?? 1);
-        $query = Db::name('finance_opening_source')->where('tenant_id', FinanceAccess::tenant())->where('category', 'equipment');
+        $query = FinanceOpeningSourceCategory::constrain(Db::name('finance_opening_source')->where('tenant_id', FinanceAccess::tenant()), 'o', 'equipment');
         if ($exact) { $query->where('id', substr(FinanceValue::text($params['equipment_source'], 40), 2)); }
         else {
             $query->where('subject_id', $vendor);

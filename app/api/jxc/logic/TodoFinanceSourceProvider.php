@@ -22,7 +22,7 @@ final class TodoFinanceSourceProvider
             'S06' => self::salesSettlement($buffer),
             'S07' => self::purchaseSettlement($buffer),
             'S08' => self::dueBalances($buffer, ['receivable'], '应收款已到期', 'receivable'),
-            'S09' => self::dueBalances($buffer, ['payable', 'expense_payable', 'salary', 'reimbursement', 'customer_refund', 'equipment'], '应付款项已到期', 'payable'),
+            'S09' => self::dueBalances($buffer, ['payable', 'expense_payable', 'customer_refund', 'equipment'], '应付款项已到期', 'payable'),
             'S10' => self::purchaseDifferences($buffer),
             'S11' => self::purchaseReturns($buffer),
             'S12' => self::inventoryCounts($buffer),
@@ -75,15 +75,15 @@ final class TodoFinanceSourceProvider
     {
         $ledger = new FinanceLedger(FinanceAccess::tenant());
         $actions = ['loan' => 'loan_repayment', 'supplier_advance' => 'supplier_advance_allocate', 'supplier_refund' => 'supplier_refund',
-            'expense_refund' => 'expense_refund', 'equipment_refund' => 'equipment_refund', 'salary' => 'salary_payment', 'reimbursement' => 'reimbursement_payment', 'customer_refund' => 'customer_refund'];
+            'expense_refund' => 'expense_refund', 'equipment_refund' => 'equipment_refund', 'customer_refund' => 'customer_refund'];
         foreach ($actions as $category => $type) {
             try { FinanceDocumentPolicy::authorize($type); } catch (\DomainException) { continue; }
             foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $prefix => $table) {
-                self::chunks($table, static fn($query) => $query->where('category', $category), static function (array $row) use ($buffer, $ledger, $prefix, $category, $type, $table): void {
+                self::chunks($table, static fn($query) => FinanceOpeningSourceCategory::constrain($query, $prefix, $category), static function (array $row) use ($buffer, $ledger, $prefix, $category, $type, $table): void {
                     $source = $ledger->source($prefix . ':' . $row['id']);
                     if (bccomp($source['balance'], '0', 2) <= 0) { return; }
                     if ($category === 'loan' && (!$source['due_date'] || $source['due_date'] > date('Y-m-d'))) { return; }
-                    if (in_array($category, ['salary', 'reimbursement', 'customer_refund'], true) && $source['due_date'] && $source['due_date'] > date('Y-m-d')) { return; }
+                    if ($category === 'customer_refund' && $source['due_date'] && $source['due_date'] > date('Y-m-d')) { return; }
                     if ($category === 'supplier_advance') {
                         $available = false;
                         foreach ($ledger->sources('payable', $source['subject_id']) as $payable) {
@@ -92,7 +92,7 @@ final class TodoFinanceSourceProvider
                         if (!$available) { return; }
                     }
                     // 已有到期款项来源承接同一任务，避免工资与应退款重复展示。
-                    if (in_array($category, ['salary', 'reimbursement', 'customer_refund'], true) && $source['due_date'] && $source['due_date'] <= date('Y-m-d')) { return; } // 已到期由 S09 唯一承接。
+                    if ($category === 'customer_refund' && $source['due_date'] && $source['due_date'] <= date('Y-m-d')) { return; } // 已到期由 S09 唯一承接。
                     $key = 'fund-followup:' . $source['reference'];
                     $params = ['type' => $type, 'source' => $source['reference'], 'subject_id' => $source['subject_id']];
                     $title = ($source['subject_name'] ?: '原资金来源') . ' · ' . FinanceDocumentPolicy::type($type)['title'];
@@ -147,7 +147,7 @@ final class TodoFinanceSourceProvider
                     '销售单 ' . (string)$row['order_sn'] . ($retry ? ' · 待入账' : ' · 金额待核'),
                     (string)$row['main_customer_name'], (string)$row['delivery_date'], null,
                     trim((string)$row['blocked_reason']) ?: ($retry ? '交付已完成，财务入账尚未成功' : '交付已完成，销售金额仍需核实'),
-                    $retry ? '核实并重试入账' : '核对销售金额', 'report', ['id' => (int)$row['report_id']]));
+                    $retry ? '核实并重试入账' : '核对销售金额', 'report', ['id' => (int)$row['report_id'], 'action' => 'sales_posting']));
             }
         } while (count($rows) === 500);
     }
@@ -155,12 +155,12 @@ final class TodoFinanceSourceProvider
     private static function reportSalesFollowups(TodoItemBuffer $buffer): void
     {
         $canSales = FinanceAccess::has('settlement.bill');
-        $canQuantities = WorkforceLogic::hasPermission('settlement.weight');
+        $canQuantities = FinanceAccess::owner();
         if (!$canSales && !$canQuantities) { return; }
         $tenant = FinanceAccess::tenant();
         $latestIds = Db::name('customer_report_workspace_save')->where('tenant_id', $tenant)->field('MAX(id)')->group('report_id')->buildSql();
         $incompleteReports = Db::name('customer_report_workspace_save')->where('tenant_id', $tenant)
-            ->whereRaw('id IN ' . $latestIds)->where('state', 'incomplete')->field('report_id')->buildSql();
+            ->whereRaw('id IN ' . $latestIds)->whereIn('state', ['incomplete','draft'])->field('report_id')->buildSql();
         $issuedReports = Db::name('customer_report_sales_document')->where('tenant_id', $tenant)
             ->where('status', 'issued')->field('report_id')->buildSql();
         self::chunks('customer_report', static fn($query) => $query->whereNull('delete_time')->where('status', '<>', 'cancelled')
@@ -169,19 +169,44 @@ final class TodoFinanceSourceProvider
                 $id = (int)$report['id']; $latest = CustomerReportWorkspace::latest($id);
                 $incomplete = ($latest['state'] ?? '') === 'incomplete';
                 $fields = $incomplete ? FinanceValue::decode($latest['missing_fields']) : [];
-                $canComplete = count(array_filter($fields, static fn($field) =>
-                    str_starts_with($field['path'], 'sales.') ? $canSales : $canQuantities)) > 0;
+                $input = FinanceValue::decode($latest['input'] ?? '{}');
+                $actions = [];
+                $physicalItems = array_filter(array_column($fields, 'report_item_id'));
+                foreach ($fields as $field) {
+                    $path = $field['path'];
+                    $physical = str_starts_with($path, 'quantities.');
+                    if ($physical ? !$canQuantities : !$canSales) continue;
+                    $itemId = (int)($field['report_item_id'] ?? 0);
+                    if (preg_match('/^sales\.lines\.(\d+)\./', $path, $match)) {
+                        $itemId = (int)($input['sales']['lines'][(int)$match[1]]['report_item_id'] ?? 0);
+                    }
+                    if (str_ends_with($path, '.actual_quantity') && in_array($itemId, $physicalItems, true)) continue;
+                    $action = match (true) {
+                        $physical && str_contains($path, 'weight') => 'packing_weight',
+                        $physical, str_ends_with($path, '.actual_quantity') => 'packing_quantity',
+                        str_ends_with($path, '.settlement_quantity') => 'settlement_quantity',
+                        str_ends_with($path, '.price') => 'settlement_price',
+                        default => 'sales_workspace',
+                    };
+                    $actions[$action] ??= ['report_item_id' => $itemId, 'group_id' => (int)($field['group_id'] ?? 0),
+                        'field_path' => $path, 'reason' => $field['message']];
+                }
                 $notes = array_values(array_filter(CustomerReportSalesNotes::pending($id), static fn($note) => $note['can_supplement']));
-                if (!$canComplete && !$notes) { return; }
-                // 同一报货的金额待核由 S26 承接，说明缺项在原详情内一并展示。
-                $document = Db::name('customer_report_sales_document')->where('tenant_id', FinanceAccess::tenant())->where('report_id', $id)->find();
-                if (!$incomplete && $canSales && CustomerReportSalesDocument::closed($report)
-                    && in_array($document['accounting_status'] ?? '', ['pending_amount', 'review_required', 'pending_posting'], true)) { return; }
-                $title = $incomplete ? '继续填写销售单' : '补充销售说明';
-                $reason = $incomplete ? '输入已保存，必要数量或计价信息仍待完善' : count($notes) . ' 项说明待补，不影响已确认金额及正常入账';
-                $buffer->add(self::item('report-sales-followup:' . $id, 'customer_report_workspace', $id, $title,
-                    (string)$report['main_customer_name'], (string)$report['delivery_date'], null, $reason,
-                    $incomplete ? '继续填写' : '补充说明', 'report', ['id' => $id, 'action' => $incomplete ? 'sales_workspace' : 'sales_notes']));
+                if ($notes) $actions['sales_notes'] = ['report_item_id' => (int)$notes[0]['report_item_id'],
+                    'field_path' => 'notes', 'reason' => count($notes) . ' 项说明待补，已确认金额继续有效'];
+                if (($latest['state'] ?? '') === 'draft' && $canSales && CustomerReportSalesDocument::closed($report)) {
+                    $actions['sales_posting'] = ['field_path' => 'sales', 'reason' => '实物已交付，结算草稿待确认'];
+                }
+                $titles = ['packing_weight' => '待补实际出库重量', 'packing_quantity' => '待补实际打包数量',
+                    'settlement_quantity' => '待补客户结算数量', 'settlement_price' => '待补结算单价',
+                    'sales_workspace' => '完善报货信息', 'sales_notes' => '补充销售说明', 'sales_posting' => '确认结算入账'];
+                foreach ($actions as $action => $params) {
+                    $reason = $params['reason'];
+                    unset($params['reason']);
+                    $buffer->add(self::item('report-sales-followup:' . $id . ':' . $action, 'customer_report_workspace', $id,
+                        $titles[$action], (string)$report['main_customer_name'], (string)$report['delivery_date'], null, $reason,
+                        $titles[$action], 'report', ['id' => $id, 'action' => $action] + $params));
+                }
             });
     }
 
@@ -223,9 +248,10 @@ final class TodoFinanceSourceProvider
             do {
                 $baseDue = $kind === 'o' ? "NULLIF(JSON_UNQUOTE(JSON_EXTRACT(s.source_snapshot,'$.due_date')),'null')" : 's.due_date';
                 $businessDate = $kind === 'o' ? 's.activation_date' : 's.business_date';
-                $rows = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
+                $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
                     ->leftJoin([$latestDue => 'd'], "d.source_ref=CONCAT('{$kind}:',s.id)")
-                    ->where('s.tenant_id', $tenant)->where('s.id', '>', $last)->whereIn('s.category', $categories)
+                    ->where('s.tenant_id', $tenant)->where('s.id', '>', $last);
+                $rows = FinanceOpeningSourceCategory::constrain($query, $kind, $categories, 's.')
                     ->whereRaw('s.amount+COALESCE(b.delta,0)>0')
                     ->whereRaw("CASE WHEN d.id IS NULL THEN {$baseDue} ELSE d.new_due_date END<=?", [date('Y-m-d')])
                     ->field("s.*,s.amount+COALESCE(b.delta,0) AS balance,CASE WHEN d.id IS NULL THEN {$baseDue} ELSE d.new_due_date END AS current_due_date,{$businessDate} AS current_business_date")
@@ -233,9 +259,10 @@ final class TodoFinanceSourceProvider
                 foreach (TodoQueryBudget::candidates($rows) as $row) {
                     $last = (int)$row['id']; $snapshot = FinanceValue::decode((string)($row[$kind === 'o' ? 'source_snapshot' : 'snapshot'] ?? ''));
                     $reference = $kind . ':' . $row['id'];
-                    $params = ['source' => $reference, 'subject_id' => (int)$row['subject_id'], 'category' => (string)$row['category']];
+                    $category = $kind === 'o' ? FinanceOpeningSourceCategory::semantic(['category' => $row['category'], 'details' => $snapshot['details'] ?? []]) : $row['category'];
+                    $params = ['source' => $reference, 'subject_id' => (int)$row['subject_id'], 'category' => $category];
                     if ($target === 'payable') {
-                        $payableTarget = self::payableTarget((string)$row['category']);
+                        $payableTarget = self::payableTarget($category);
                         $params += ['action' => $payableTarget['action'], 'subject_kind' => $payableTarget['subject_kind']];
                     }
                     $buffer->add(self::item($target . '-due:' . $reference, $table, (int)$row['id'], $title,
@@ -411,10 +438,9 @@ final class TodoFinanceSourceProvider
     private static function deferredAmortizations(TodoItemBuffer $buffer): void
     {
         if (!self::any(['finance.expense.prepare', 'finance.expense.confirm'])) { return; }
-        foreach (['o' => ['finance_opening_source', 'source_snapshot'], 'n' => ['finance_source', 'snapshot']] as $kind => [$table, $snapshotColumn]) {
-            self::chunks($table, static fn($query) => $query->where('category', 'deferred'),
-            static function (array $row) use ($buffer, $kind, $snapshotColumn): void {
-                $snapshot = FinanceValue::decode((string)$row[$snapshotColumn]); $reference = $kind . ':' . $row['id'];
+        self::chunks('finance_source', static fn($query) => $query->where('category', 'deferred'),
+            static function (array $row) use ($buffer): void {
+                $snapshot = FinanceValue::decode((string)$row['snapshot']); $reference = 'n:' . $row['id'];
                 $revision = Db::name('finance_deferred_plan_revision')->where('tenant_id', FinanceAccess::tenant())
                     ->where('source_ref', $reference)->order('id', 'desc')->find();
                 if ($revision) { $snapshot = FinanceValue::decode((string)$revision['snapshot'])['plan']; }
@@ -430,7 +456,6 @@ final class TodoFinanceSourceProvider
                         ['value' => (string)($schedule['amount'] ?? '0.00'), 'unit' => '元']));
                 }
             });
-        }
     }
 
     private static function unclaimedFunds(TodoItemBuffer $buffer): void
@@ -603,8 +628,9 @@ final class TodoFinanceSourceProvider
             $last = 0;
             do {
                 $date = $kind === 'o' ? 's.activation_date' : 's.business_date';
-                $rows = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                    ->where('s.tenant_id', $tenant)->where('s.id', '>', $last)->whereIn('s.category', $categories)
+                $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
+                    ->where('s.tenant_id', $tenant)->where('s.id', '>', $last);
+                $rows = FinanceOpeningSourceCategory::constrain($query, $kind, $categories, 's.')
                     ->whereRaw('s.amount+COALESCE(b.delta,0)>0')->field("s.*,s.amount+COALESCE(b.delta,0) AS balance,{$date} AS current_business_date")
                     ->order('s.id')->limit(500)->select()->toArray();
                 foreach (TodoQueryBudget::candidates($rows) as $row) {
@@ -634,9 +660,7 @@ final class TodoFinanceSourceProvider
     private static function canConfirm(string $type): bool
     {
         $policy = FinanceDocumentPolicy::TYPES[$type] ?? null;
-        if (FinanceDocumentPolicy::employeeModuleDeferred($type)) { return false; }
         if (!$policy) { return false; }
-        if (in_array($type, ['salary_payment', 'salary_expense', 'salary_adjustment'], true) && !FinanceAccess::has('finance.salary.view')) { return false; }
         return $policy['owner'] ? FinanceAccess::owner() : ($policy['confirm'] !== '' && FinanceAccess::has($policy['confirm']));
     }
 
@@ -644,8 +668,6 @@ final class TodoFinanceSourceProvider
     {
         $target = self::payableTarget($category);
         if ($target === []) { return false; }
-        if (FinanceAccess::userIdentity() && FinanceOpeningCategory::isEmployeeCategory($category)) { return false; }
-        if ($category === 'salary' && !FinanceAccess::has('finance.salary.view')) { return false; }
         return FinanceAccess::has((string)$target['permission']);
     }
 
@@ -654,8 +676,6 @@ final class TodoFinanceSourceProvider
     {
         return match ($category) {
             'payable', 'expense_payable' => ['action' => 'supplier_payment', 'subject_kind' => 'vendor', 'permission' => 'finance.payment.prepare'],
-            'salary' => ['action' => 'salary_payment', 'subject_kind' => 'employee', 'permission' => 'finance.salary.prepare'],
-            'reimbursement' => ['action' => 'reimbursement_payment', 'subject_kind' => 'employee', 'permission' => 'finance.reimbursement.prepare'],
             'customer_refund' => ['action' => 'customer_refund', 'subject_kind' => 'customer', 'permission' => 'finance.refund.prepare'],
             'equipment' => ['action' => 'equipment_payment', 'subject_kind' => 'vendor', 'permission' => 'finance.equipment.prepare'],
             default => [],

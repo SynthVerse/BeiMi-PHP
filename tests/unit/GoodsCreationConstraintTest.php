@@ -7,7 +7,6 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerReportCandidateLogic;
 use app\api\jxc\logic\GoodsDimensionLogic;
 use app\api\jxc\logic\GoodsLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use app\common\service\goods\GoodsMaintenancePermissionService;
 use app\common\service\goods\GoodsAliasService;
 use app\common\service\cloud\CloudGoodsDimensionService;
@@ -79,7 +78,7 @@ final class GoodsCreationConstraintTest extends TestCase
         );
     }
 
-    public function test_store_owner_using_a_user_token_can_maintain_goods_and_see_the_permission(): void
+    public function test_store_owner_using_a_user_token_can_maintain_goods(): void
     {
         Db::name('tenant_member')->where('tenant_id', self::TENANT_ID)->where('user_id', self::ADMIN_ID)->delete();
         Db::name('tenant_member')->insert([
@@ -87,7 +86,6 @@ final class GoodsCreationConstraintTest extends TestCase
             'user_id' => self::ADMIN_ID,
             'role' => 'owner',
             'status' => 1,
-            'invite_code' => '',
             'inviter_id' => 0,
             'joined_at' => time(),
             'create_time' => time(),
@@ -97,7 +95,6 @@ final class GoodsCreationConstraintTest extends TestCase
         $this->setUserTokenIdentity();
 
         self::assertTrue(GoodsMaintenancePermissionService::canMaintain());
-        self::assertContains('goods.maintain', WorkforceLogic::currentPermissions()['keys']);
 
         $dimension = GoodsDimensionLogic::saveDefinition([
             'name' => '测试产地',
@@ -208,40 +205,22 @@ final class GoodsCreationConstraintTest extends TestCase
         self::assertSame('福建', $detail['skus'][0]['dimensions'][0]['value_name']);
     }
 
-    public function test_bound_employee_with_goods_maintenance_permission_can_maintain_goods(): void
+    public function test_store_member_cannot_maintain_goods_with_a_user_token(): void
     {
         Db::name('tenant_member')->insert([
             'tenant_id' => self::TENANT_ID,
             'user_id' => self::ADMIN_ID,
             'role' => 'member',
             'status' => 1,
-            'invite_code' => '',
             'inviter_id' => 0,
             'joined_at' => time(),
             'create_time' => time(),
             'update_time' => time(),
             'delete_time' => null,
         ]);
-        $employeeId = (int)Db::name('employee')->insertGetId([
-            'tenant_id' => self::TENANT_ID,
-            'name' => '商品维护员工',
-            'mobile' => '13900000001',
-            'bind_user_id' => self::ADMIN_ID,
-            'is_enabled' => 1,
-            'create_time' => time(),
-            'update_time' => time(),
-            'delete_time' => null,
-        ]);
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID,
-            'employee_id' => $employeeId,
-            'permission_key' => GoodsMaintenancePermissionService::USER_MAINTAIN_PERMISSION,
-            'create_time' => time(),
-        ]);
         $this->setUserTokenIdentity();
 
-        self::assertTrue(GoodsMaintenancePermissionService::canMaintain());
-        self::assertContains('goods.maintain', WorkforceLogic::currentPermissions()['keys']);
+        self::assertFalse(GoodsMaintenancePermissionService::canMaintain());
     }
 
     public function test_duplicate_canonical_name_or_alias_returns_the_existing_tenant_goods(): void

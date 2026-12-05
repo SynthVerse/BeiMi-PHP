@@ -7,7 +7,6 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerLogic;
 use app\api\jxc\logic\MasterCreationReceipt;
 use app\api\jxc\logic\SupplierLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use app\common\enum\AdminTerminalEnum;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
@@ -56,16 +55,6 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
         foreach (['delivery_vehicle', 'customer_delivery_vehicle'] as $table) {
             $this->runStatements($this->authoritativeCreateTable($vehicleSchema, $table));
         }
-        $workforceSchema = (string)file_get_contents($root . '/database/migrations/20260810_000001_create_fulfillment_workflow.sql');
-        foreach (['employee', 'employee_permission', 'employee_process', 'work_process'] as $table) {
-            $this->runStatements($this->authoritativeCreateTable($workforceSchema, $table));
-        }
-        // Only run the historical-owner migration when its columns are absent.
-        if (!in_array('creation_key', array_column(Db::query('SHOW COLUMNS FROM la_employee'), 'Field'), true)) {
-            $this->runStatements($this->prepareMigration((string)file_get_contents(
-                $root . '/database/migrations/20261015_000001_opening_owner_employee.sql'
-            )));
-        }
         $this->cleanReceiptFixtures();
     }
 
@@ -79,10 +68,10 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
     {
         $calls = 0;
         $params = $this->params('replay') + ['name' => ' 客户甲 ', 'nested' => ['b' => ' 乙 ', 'a' => 1],
-            'process_ids' => [3, 1], 'permission_keys' => ['employee.manage', 'finance.read']];
+            'phones' => [' 13800005312 ', ' 13800005313 ']];
         $create = function () use (&$calls): array { $calls++; return $this->effect('replay'); };
         $first = MasterCreationReceipt::run('customer', $params, $create);
-        $reordered = ['permission_keys' => ['finance.read', 'employee.manage'], 'process_ids' => [1, 3],
+        $reordered = ['phones' => ['13800005312', '13800005313'],
             'nested' => ['a' => 1, 'b' => '乙'], 'name' => '客户甲'] + $this->params('replay');
         self::assertSame($first, MasterCreationReceipt::run('customer', $reordered, $create));
         self::assertSame(1, $calls);
@@ -175,19 +164,15 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
                 $params = $this->params('adapter-write-failure');
                 if ($kind === 'customer') {
                     CustomerLogic::add($params + ['customer_name' => '必须回滚的客户', 'customer_type' => 'customer', 'parent_id' => 0]);
-                } elseif ($kind === 'supplier') {
-                    SupplierLogic::add($params + ['supplier_name' => '必须回滚的供应商']);
                 } else {
-                    WorkforceLogic::saveEmployee($params + ['creation_key' => 'adapter-write-failure',
-                        'name' => '必须回滚的员工', 'mobile' => '13800005313', 'bind_user_id' => 0,
-                        'permission_keys' => ['employee.manage'], 'is_enabled' => 1]);
+                    SupplierLogic::add($params + ['supplier_name' => '必须回滚的供应商']);
                 }
             } catch (\Throwable $exception) {
                 $caught = $exception;
             }
             self::assertNotNull($caught, 'A successful business adapter must reach the injected receipt write failure.');
             self::assertStringContainsString($constraint, $caught->getMessage());
-            foreach (['customer', 'vendor', 'employee', 'employee_permission'] as $table) {
+            foreach (['customer', 'vendor'] as $table) {
                 self::assertSame(0, Db::name($table)->where('tenant_id', self::RECEIPT_TENANT)->count(), $table);
             }
             self::assertSame(0, $this->receiptCount());
@@ -198,7 +183,7 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
 
     public static function realAdapters(): array
     {
-        return [['customer'], ['supplier'], ['employee']];
+        return [['customer'], ['supplier']];
     }
 
     public function test_lost_success_response_can_be_read_without_reexecuting_business_creation(): void
@@ -288,35 +273,13 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
         self::assertSame($first, MasterCreationReceipt::lookup($this->lookup('customer', 'real-customer'))['result']);
     }
 
-    public function test_employee_creation_key_replays_full_result_but_changed_permission_or_binding_is_rejected(): void
+    public function test_employee_receipts_are_no_longer_supported(): void
     {
-        $params = ['creation_key' => 'employee-full-payload', 'expected_tenant_id' => self::RECEIPT_TENANT,
-            'name' => '回执员工', 'mobile' => '13800005312', 'mobile_unknown' => 0, 'bind_user_id' => 0,
-            'permission_keys' => ['employee.manage'], 'is_enabled' => 1, 'process_ids' => []];
-        $first = WorkforceLogic::saveEmployee($params);
-        self::assertNotFalse($first, WorkforceLogic::getError());
-        self::assertSame($first, WorkforceLogic::saveEmployee($params), WorkforceLogic::getError());
-        self::assertSame(['employee.manage'], $first['permission_keys']);
-        foreach ([['permission_keys' => []], ['bind_user_id' => 987654], ['is_enabled' => 0], ['process_ids' => [17]]] as $change) {
-            self::assertFalse(WorkforceLogic::saveEmployee(array_replace($params, $change)), json_encode($change));
-        }
-        self::assertSame(1, Db::name('employee')->where('tenant_id', self::RECEIPT_TENANT)->count());
-        self::assertSame(['employee.manage'], Db::name('employee_permission')->where('tenant_id', self::RECEIPT_TENANT)->column('permission_key'));
-        self::assertSame($first, MasterCreationReceipt::lookup(['kind' => 'employee', 'creation_key' => 'employee-full-payload',
-            'expected_tenant_id' => self::RECEIPT_TENANT])['result']);
-    }
-
-    public function test_employee_receipts_require_manage_permission_for_creation_and_lookup(): void
-    {
-        $first = MasterCreationReceipt::run('employee', $this->params('employee-protected'), fn(): array => $this->effect('employee'));
-        // Keep the same authenticated actor but revoke the required permission.
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::RECEIPT_TENANT, 'admin_id' => self::RECEIPT_ACTOR];
-        self::assertFalse(MasterCreationReceipt::lookup($this->lookup('employee', 'employee-protected')));
-        $this->assertDomainRejected(fn() => MasterCreationReceipt::run('employee', $this->params('employee-protected'), fn(): array => $this->effect('forbidden')));
-        self::assertSame(1, $this->receiptCount());
-        self::assertSame(1, $this->effectCount());
-        $this->context();
-        self::assertSame($first, MasterCreationReceipt::lookup($this->lookup('employee', 'employee-protected'))['result']);
+        self::assertFalse(MasterCreationReceipt::lookup($this->lookup('employee', 'retired-employee')));
+        self::assertSame('建档对象类型无效', MasterCreationReceipt::getError());
+        $this->assertDomainRejected(fn() => MasterCreationReceipt::run('employee', $this->params('retired-employee'), fn(): array => $this->effect('forbidden')));
+        self::assertSame(0, $this->receiptCount());
+        self::assertSame(0, $this->effectCount());
     }
 
     public function test_two_real_processes_same_key_same_payload_create_exactly_once(): void
@@ -378,8 +341,7 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
 
     private function cleanReceiptFixtures(): void
     {
-        foreach (['master_creation_receipt', 'master_receipt_test_effect', 'employee_permission', 'employee_process',
-            'employee', 'customer', 'vendor'] as $table) {
+        foreach (['master_creation_receipt', 'master_receipt_test_effect', 'customer', 'vendor'] as $table) {
             Db::name($table)->whereIn('tenant_id', [self::RECEIPT_TENANT, self::RECEIPT_OTHER_TENANT])->delete();
         }
     }

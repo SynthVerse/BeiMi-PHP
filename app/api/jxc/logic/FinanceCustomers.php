@@ -30,7 +30,7 @@ final class FinanceCustomers
             $due = "CASE WHEN d.id IS NULL THEN {$due} ELSE d.new_due_date END";
             $row = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
                 ->leftJoin([FinanceDueDates::latestSql($tenant) => 'd'], "d.source_ref=CONCAT('{$kind}:',s.id)")
-                ->where('s.tenant_id', $tenant)->where('s.category', 'receivable')->where('s.subject_id', $customerId)
+                ->where('s.tenant_id', $tenant)->where('s.category', $kind === 'o' ? 'receipt' : 'receivable')->where('s.subject_id', $customerId)
                 ->whereRaw('s.amount+COALESCE(b.delta,0)>0')->whereRaw("{$due} IS NOT NULL AND {$due}<?", [date('Y-m-d')])
                 ->field("COALESCE(SUM(s.amount+COALESCE(b.delta,0)),0) AS balance,MIN({$due}) AS earliest,COUNT(*) AS total")->find();
             $amount = bcadd($amount, (string)$row['balance'], 2); $count += (int)$row['total'];

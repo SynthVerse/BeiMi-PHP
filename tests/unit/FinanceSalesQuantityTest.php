@@ -44,10 +44,41 @@ final class FinanceSalesQuantityTest extends TestCase
         FinanceSalesQuantity::price($this->source(null), $this->input(11, '3'));
     }
 
-    public function test_partial_count_cannot_slice_an_unsplit_group(): void
+    public function test_count_variance_changes_billing_and_preserves_all_packed_units(): void
     {
-        $this->expectException(\DomainException::class); $this->expectExceptionMessage('完整交付子组');
-        FinanceSalesQuantity::price($this->source(), $this->input(12, '1'));
+        $source = $this->source(null);
+        foreach (['1' => '-2.0000', '3' => '0.0000', '4' => '1.0000'] as $settlement => $difference) {
+            $result = FinanceSalesQuantity::price($source, $this->input(12, (string)$settlement));
+            self::assertSame('3.0000', $result['packed_quantity']);
+            self::assertSame($difference, $result['quantity_difference']);
+            self::assertNull($result['weight_difference']);
+            self::assertNull($result['covered_weight']);
+        }
+    }
+
+    public function test_difference_amount_uses_the_line_precision_for_both_signs(): void
+    {
+        self::assertSame('490.00', FinanceSalesPrecision::quantityDifferenceAmount('50', '9.80', 'cents'));
+        self::assertSame('-0.01', FinanceSalesPrecision::quantityDifferenceAmount('-0.5', '0.01', 'cents'));
+        self::assertSame('-2.00', FinanceSalesPrecision::quantityDifferenceAmount('-0.5', '3.00', 'integer'));
+        self::assertSame('0.00', FinanceSalesPrecision::quantityDifferenceAmount('-0.1', '0.01', 'cents'));
+    }
+
+    public function test_manually_agreed_count_with_only_weighed_stock_keeps_comparison_unknown(): void
+    {
+        $source = $this->source();
+        $source['pricing_units'][2]['manual_pricing_available'] = true;
+        $result = FinanceSalesQuantity::price($source, $this->input(13, '15') + ['quantity_mode' => 'manual']);
+        self::assertSame('15.0000', $result['settlement_quantity']);
+        self::assertNull($result['packed_quantity']);
+        self::assertNull($result['quantity_difference']);
+        self::assertNull($result['weight_difference']);
+        self::assertSame('8.7000', $result['covered_weight']);
+        self::assertNull($result['settlement_weight']);
+
+        $source['pricing_units'][2]['manual_pricing_available'] = false;
+        $this->expectException(\DomainException::class);
+        FinanceSalesQuantity::price($source, $this->input(13, '15') + ['quantity_mode' => 'manual']);
     }
 
     public function test_whole_bottle_precision_rejects_fraction(): void

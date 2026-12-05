@@ -32,7 +32,7 @@ final class FinanceOverdue
             }
             foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
                 $query = Db::name($table)->alias('s')->leftJoin([$changes => 'b'], "b.source_ref=CONCAT('{$kind}:',s.id)")
-                    ->where('s.tenant_id', $tenant)->where('s.category', 'receivable');
+                    ->where('s.tenant_id', $tenant)->where('s.category', $kind === 'o' ? 'receipt' : 'receivable');
                 if ($customers) { $query->whereIn('s.subject_id', $customers); }
                 $after = 0;
                 do {

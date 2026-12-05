@@ -46,7 +46,7 @@ final class FinanceReturnQuery
         $type = $kind === 'purchase' ? 'purchase_return_actual' : 'customer_return_actual';
         $financial = true;
         try { FinanceDocumentPolicy::read($type); } catch (\DomainException) { $financial = false; }
-        $pending = $kind === 'purchase' && WorkforceLogic::hasAnyPermission(['purchase.plan.view', 'purchase.plan.manage', 'report.edit']);
+        $pending = $kind === 'purchase' && FinanceAccess::owner();
         if (!$financial && !$pending) { FinanceDocumentPolicy::read($type); }
         $page = FinanceValue::id($params['page'] ?? 1); $parts = [];
         $from = empty($params['date_from']) ? null : FinanceValue::date($params['date_from']);
@@ -136,7 +136,7 @@ final class FinanceReturnQuery
                 'goods_summary' => trim($detail['goods_name'] . ' ' . $detail['sku_name']),
                 'money_remaining' => $moneyKnown || (bccomp($depart, '0', 4) === 0 && bccomp($unresolved, '0', 4) === 0) ? $money : null,
                 'quantities' => [['unit_name' => $detail['unit_name'], 'actual_quantity' => $actual, 'pending_quantity' => $depart, 'unresolved_quantity' => $unresolved]],
-                'status_label' => $status, 'can_process' => WorkforceLogic::hasPermission('purchase.plan.manage')]);
+                'status_label' => $status, 'can_process' => FinanceAccess::owner()]);
         }
         if ($record === 'finance') {
             $document = self::q('finance_document')->where('id', $id)->find();

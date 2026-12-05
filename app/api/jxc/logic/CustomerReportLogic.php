@@ -23,7 +23,7 @@ class CustomerReportLogic extends BaseLogic
     public static function submit(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.create')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tenantId = self::tenantId();
@@ -63,7 +63,7 @@ class CustomerReportLogic extends BaseLogic
     public static function detail(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.view')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         return self::detailById((int)($params['id'] ?? 0));
@@ -73,7 +73,7 @@ class CustomerReportLogic extends BaseLogic
     public static function lists(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.view')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tenantId = self::tenantId();
@@ -170,7 +170,7 @@ class CustomerReportLogic extends BaseLogic
     public static function availability(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.view')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $warehouseId = (int)($params['warehouse_id'] ?? 0);
@@ -248,7 +248,7 @@ class CustomerReportLogic extends BaseLogic
     public static function edit(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.edit')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $reportId = (int)($params['id'] ?? 0);
@@ -307,7 +307,7 @@ class CustomerReportLogic extends BaseLogic
     public static function retry(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.edit')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $reportId = (int)($params['id'] ?? 0); $version = (int)($params['version'] ?? 0);
@@ -349,7 +349,7 @@ class CustomerReportLogic extends BaseLogic
     public static function cancel(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.edit')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $reportId = (int)($params['id'] ?? 0); $version = (int)($params['version'] ?? 0);
@@ -392,13 +392,6 @@ class CustomerReportLogic extends BaseLogic
                 $pendingHolds = PendingGoodsLogic::captureAllocatedWithinTransaction($reportId, $items);
                 PurchasePlanLogic::releaseReportSourcesWithinTransaction($reportId, $reason);
                 foreach ($items as $item) {
-                    FulfillmentTaskLogic::invalidatePrintedItemTickets((int)$item['id'], 0, 'void',
-                        'report-cancel:' . $reportId . ':' . ($version + 1) . ':item:' . $item['id'], $reason, $item,
-                        array_replace($item, ['status' => 'cancelled', 'fulfillment_status' => 'cancelled', 'shortage_base_qty' => '0.0000']), '0.0000');
-                    // 作废工票不能抹去已保存的称重事实。
-                    CustomerReportItem::where('tenant_id', self::tenantId())->where('id', (int)$item['id'])->update([
-                        'final_actual_weight' => $item['final_actual_weight'], 'final_weight_task_id' => $item['final_weight_task_id'],
-                    ]);
                     self::releaseLine($item);
                     CustomerReportItem::where('tenant_id', self::tenantId())->where('id',(int)$item['id'])->update(['reserved_base_qty'=>'0.00','shortage_base_qty'=>'0.00','status'=>'cancelled','update_time'=>$now]);
                     CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id',(int)$item['id'])->update(['reserved_base_qty'=>'0.00','released_base_qty'=>self::decimal((string)$item['reserved_base_qty']),'status'=>'released','update_time'=>$now]);
@@ -412,8 +405,6 @@ class CustomerReportLogic extends BaseLogic
                 $updated = CustomerReport::where('tenant_id', self::tenantId())->where('id',$reportId)
                     ->where('version',$version)->update($cancelled);
                 if ($updated !== 1) { throw new \RuntimeException('version_conflict'); }
-                FulfillmentTaskLogic::invalidatePrintedItemTickets(0, 0, 'void', 'report-cancel:' . $reportId . ':' . ($version + 1) . ':batch',
-                    $reason, $before, array_replace($before, $cancelled), '0.0000', $reportId);
                 FulfillmentTaskLogic::cancelReport($reportId);
                 Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('report_id', $reportId)
                     ->update(['status' => 'cancelled', 'update_time' => $now]);
@@ -436,7 +427,7 @@ class CustomerReportLogic extends BaseLogic
     public static function saveProcessingWeights(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('settlement.weight')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         if (Db::name('customer_report_item')->where('tenant_id', self::tenantId())->where('report_id', (int)($params['id'] ?? 0))
@@ -811,9 +802,9 @@ class CustomerReportLogic extends BaseLogic
             'complex_processing' => false, 'batch_expiry_control' => false, 'size_verification' => false, 'processing_loss_entry' => false, 'single_operator' => true];
         $data['delivery_arrangement'] = CustomerReportDeliveryArrangementService::fromRow($data);
         $data['items']=CustomerReportItem::where('tenant_id',self::tenantId())->where('report_id',$id)->whereNull('delete_time')->order('sort asc,id asc')->select()->toArray();
-        $canControl = WorkforceLogic::hasPermission('task.control');
+        $canControl = FinanceAccess::owner();
         foreach ($data['items'] as &$item) {
-            $item['fulfillment_actions'] = FulfillmentChangeLogic::actionsForItem($data, $item, true, true, false, $canControl);
+            $item['fulfillment_actions'] = FulfillmentChangeLogic::actionsForItem($data, $item, true, $canControl);
             $item['processing_groups'] = self::processingGroupsForItem((int)$item['id']);
             $item['pricing_units'] = CustomerReportSalesDocument::pricingUnits($item);
             $facts = TradeQuantityService::snapshot($item);
@@ -853,10 +844,6 @@ class CustomerReportLogic extends BaseLogic
         $data['cancellation_followup'] = [
             'purchase_returns_automatic' => false,
             'stock_note' => '原库存预留已释放；关联采购余货转入待定，确认留库存前不能被新订单使用。',
-            'open_paper_controls' => (int)Db::name('fulfillment_ticket_control')->where('tenant_id', self::tenantId())
-                ->where('report_id', $id)->where('status', '<>', 'closed')->count(),
-            'paper_controls' => Db::name('fulfillment_ticket_control')->where('tenant_id', self::tenantId())
-                ->where('report_id', $id)->order('id')->field('id,task_id,status,resolution,resolution_note')->select()->toArray(),
         ];
         return $data;
     }
@@ -931,16 +918,16 @@ class CustomerReportLogic extends BaseLogic
     /** @param array<string,mixed> $report @param array<int,array<string,mixed>> $items @return array<string,array<string,mixed>> */
     private static function actionStates(int $reportId, array $report, array $items): array
     {
-        $canEditReport = WorkforceLogic::hasPermission('report.edit');
+        $canEditReport = FinanceAccess::owner();
         $canBill = FinanceAccess::has('settlement.bill');
-        $canRecordWeight = WorkforceLogic::hasPermission('settlement.weight');
+        $canRecordWeight = FinanceAccess::owner();
         $usesQuantityFacts = $items !== [] && count(array_filter($items, static fn(array $item): bool => (int)($item['quantity_contract_version'] ?? 1) === 2)) === count($items);
         $hasActivePurchasePlanSource = self::hasActivePurchasePlanSource($reportId);
         $issued = $report['sales_document'] ?? null;
         $conversion = ['allowed' => $canBill && ($report['status'] ?? '') !== 'cancelled' && (!$issued || $issued['can_revise']),
             'blocked_reason' => !$canBill ? '没有开销售单权限' : (($report['status'] ?? '') === 'cancelled' ? '报货已取消' : ($issued && !$issued['can_revise'] ? '已入账的销售单请走正式更正' : ''))];
         $pendingStock = in_array('submitted_pending_stock', array_column($items, 'status'), true);
-        $deliveryAllowed = WorkforceLogic::hasPermission('delivery.confirm') && !$pendingStock
+        $deliveryAllowed = FinanceAccess::owner() && !$pendingStock
             && !CustomerReportSalesDocument::closed($report) && $report['status'] !== 'cancelled';
         $cancellation = $canEditReport
             ? self::cancellationActionState($reportId, $report)
@@ -959,7 +946,7 @@ class CustomerReportLogic extends BaseLogic
             'cancel' => $cancellation,
             'issue_sales_document' => $conversion,
             'confirm_delivery' => ['allowed' => (bool)$deliveryAllowed,'report_id' => $reportId,
-                'blocked_reason' => $deliveryAllowed ? '' : (!WorkforceLogic::hasPermission('delivery.confirm') ? '没有确认交付权限' : ($pendingStock ? '请先核实本单商品库存' : '当前报货不能交付'))],
+                'blocked_reason' => $deliveryAllowed ? '' : (!FinanceAccess::owner() ? '没有确认交付权限' : ($pendingStock ? '请先核实本单商品库存' : '当前报货不能交付'))],
             'record_processing_weights' => [
                 'allowed' => $canRecordWeight
                     && (in_array((string)($report['status'] ?? ''), self::SUBMITTED, true) || ($usesQuantityFacts && ($report['status'] ?? '') === 'partially_delivered_pending'))
@@ -1141,7 +1128,7 @@ class CustomerReportLogic extends BaseLogic
     public static function submitGrouped(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('report.create')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tenantId = self::tenantId();

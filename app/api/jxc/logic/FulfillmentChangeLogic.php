@@ -14,17 +14,15 @@ final class FulfillmentChangeLogic extends BaseLogic
     private const UNDELIVERED_REASONS = ['shortage', 'damage', 'customer_cancel'];
     private const DISPOSITIONS = ['return_to_stock', 'internal_loss', 'other'];
 
-    /** 服务端统一裁决任务页可见的履约变更动作。 @return array<string,array<string,mixed>> */
-    public static function actionsForItem(array $report, array $item, bool $hasReservation, bool $isPrimaryTask, bool $hasOpenPaperControl, bool $hasControlPermission): array
+    /** 服务端统一裁决报货商品可用的履约变更。 @return array<string,array<string,mixed>> */
+    public static function actionsForItem(array $report, array $item, bool $hasReservation, bool $canOperate): array
     {
-        $blockedReason = !$isPrimaryTask
-            ? '请从该商品的主处理任务操作'
-            : (!$hasControlPermission
-                ? '没有执行该操作的电子权限'
-                : self::itemChangeBlockedReason($report, $item, $hasReservation, $hasOpenPaperControl));
+        $blockedReason = $canOperate
+            ? self::itemChangeBlockedReason($report, $item, $hasReservation)
+            : '没有操作权限';
 
         $expected = self::decimal((string)($item['expected_base_qty'] ?? '0'));
-        $reduceReason = $blockedReason;
+        $reduceReason = $blockedReason !== '' ? $blockedReason : self::measuredReductionBlockedReason($item);
         if ($reduceReason === '' && bccomp($expected, '0', self::SCALE) <= 0) {
             $reduceReason = '尚无可调减的库存数量，可登记整行未交货';
         }
@@ -38,7 +36,7 @@ final class FulfillmentChangeLogic extends BaseLogic
     public static function reduceItem(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('task.control')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $itemId = (int)($params['report_item_id'] ?? 0);
@@ -85,9 +83,10 @@ final class FulfillmentChangeLogic extends BaseLogic
                 if (($replay = self::replay($key, $fingerprint)) !== null) {
                     return $replay;
                 }
-                if ((string)($item['fulfillment_status'] ?? 'pending') === 'undelivered') {
-                    self::setError('未交货明细不能再执行处理后减量');
-                    throw new \RuntimeException('possible_idempotency_race');
+                $blockedReason = self::measuredReductionBlockedReason($item);
+                if ($blockedReason !== '') {
+                    self::setError($blockedReason);
+                    return false;
                 }
                 $current = self::decimal((string)$item['expected_base_qty']);
                 if (bccomp($target, $current, self::SCALE) >= 0) {
@@ -164,6 +163,8 @@ final class FulfillmentChangeLogic extends BaseLogic
                     'expected_base_qty' => $after['expected_base_qty'], 'reserved_base_qty' => $after['reserved_base_qty'],
                     'shortage_base_qty' => $after['shortage_base_qty'], 'reduction_total_qty' => $after['reduction_total_qty'],
                     'status' => $after['status'], 'update_time' => $after['update_time'],
+                    'final_actual_weight' => $after['final_actual_weight'], 'final_weight_task_id' => $after['final_weight_task_id'],
+                    'fulfillment_status' => $after['fulfillment_status'],
                 ]);
                 if ($selectedGroup !== null) {
                     Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())
@@ -178,14 +179,11 @@ final class FulfillmentChangeLogic extends BaseLogic
                     'processed_quantity' => $processed, 'disposition' => $disposition,
                     'reason_code' => '', 'reason' => $reason, 'before_data' => $before, 'after_data' => $after,
                 ]);
-                $controls = FulfillmentTaskLogic::invalidatePrintedItemTickets(
-                    $itemId, $changeId, 'change', $key, $reason, $before, $after, $target
-                );
                 self::refreshReport((int)$report['id']);
                 AuditService::logWithinTransaction(
                     'fulfillment_item', 'reduce', $itemId, (string)($report['sn'] ?? ''), $before, $after, $reason
                 );
-                return self::result($changeId, $controls);
+                return self::result($changeId);
             });
             if (is_array($result) && !empty($result['item']['report_id'])) { CustomerReportSalesDocument::afterReportChange((int)$result['item']['report_id']); }
             return $result;
@@ -204,7 +202,7 @@ final class FulfillmentChangeLogic extends BaseLogic
     public static function markUndelivered(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('task.control')) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $itemId = (int)($params['report_item_id'] ?? 0);
@@ -290,9 +288,6 @@ final class FulfillmentChangeLogic extends BaseLogic
                     'disposition' => '', 'reason_code' => $reasonCode, 'reason' => $reason,
                     'before_data' => $before, 'after_data' => $after,
                 ]);
-                $controls = FulfillmentTaskLogic::invalidatePrintedItemTickets(
-                    $itemId, $changeId, 'void', $key, $reason, $before, $after, $hasDelivered ? $remaining : (string)$item['expected_base_qty']
-                );
                 Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('report_item_id', $itemId)
                     ->whereNotIn('status', ['cancelled', 'completed'])->update(['status' => 'cancelled', 'update_time' => time()]);
                 self::refreshReport((int)$report['id']);
@@ -310,7 +305,7 @@ final class FulfillmentChangeLogic extends BaseLogic
                 AuditService::logWithinTransaction(
                     'fulfillment_item', 'undelivered', $itemId, (string)($report['sn'] ?? ''), $before, $after, $reason
                 );
-                return self::result($changeId, $controls);
+                return self::result($changeId);
             });
             if (is_array($result) && !empty($result['item']['report_id'])) { CustomerReportSalesDocument::afterReportChange((int)$result['item']['report_id']); }
             return $result;
@@ -338,14 +333,7 @@ final class FulfillmentChangeLogic extends BaseLogic
         $item = Db::name('customer_report_item')->where('tenant_id', self::tenantId())->where('id', $itemId)->lock(true)->find();
         $reservation = Db::name('customer_report_reservation')->where('tenant_id', self::tenantId())
             ->where('report_item_id', $itemId)->lock(true)->find();
-        $hasOpenPaperControl = $item && Db::name('fulfillment_ticket_control')->where('tenant_id', self::tenantId())
-            ->where('report_item_id', $itemId)->where('status', '<>', 'closed')->lock(true)->find();
-        $blockedReason = self::itemChangeBlockedReason(
-            $report ?: [],
-            $item ?: [],
-            (bool)$reservation,
-            (bool)$hasOpenPaperControl
-        );
+        $blockedReason = self::itemChangeBlockedReason($report ?: [], $item ?: [], (bool)$reservation);
         if ($blockedReason !== '') {
             self::setError($blockedReason);
             return [false, [], []];
@@ -354,7 +342,7 @@ final class FulfillmentChangeLogic extends BaseLogic
     }
 
     /** 投影与事务写入口共用的商品履约变更资格规则。 */
-    private static function itemChangeBlockedReason(array $report, array $item, bool $hasReservation, bool $hasOpenPaperControl): string
+    private static function itemChangeBlockedReason(array $report, array $item, bool $hasReservation): string
     {
         if (!$report || !$item || !$hasReservation) {
             return '报货明细或库存预留不可用';
@@ -367,10 +355,14 @@ final class FulfillmentChangeLogic extends BaseLogic
         if ((string)($item['fulfillment_status'] ?? 'pending') === 'undelivered') {
             return '该明细已经记录为未交货';
         }
-        if ($hasOpenPaperControl) {
-            return '请先完成现有纸票回收或作废控制';
-        }
         return '';
+    }
+
+    private static function measuredReductionBlockedReason(array $item): string
+    {
+        return TradeQuantityService::snapshot($item)
+            ? '已核实实物数量，请在报货详情更正实重后再确认交付'
+            : '';
     }
 
     /** @param array<string,mixed> $item @param array<string,mixed> $reservation */
@@ -472,17 +464,12 @@ final class FulfillmentChangeLogic extends BaseLogic
         return self::result((int)$change['id']);
     }
 
-    /** @param array<int,array<string,mixed>> $controls @return array<string,mixed> */
-    private static function result(int $changeId, array $controls = []): array
+    /** @return array<string,mixed> */
+    private static function result(int $changeId): array
     {
         $change = Db::name('fulfillment_item_change')->where('tenant_id', self::tenantId())->where('id', $changeId)->find();
         $item = Db::name('customer_report_item')->where('tenant_id', self::tenantId())->where('id', (int)$change['report_item_id'])->find();
-        if ($controls === []) {
-            $controls = Db::name('fulfillment_ticket_control')->where('tenant_id', self::tenantId())
-                ->where('item_change_id', $changeId)
-                ->order('id')->select()->toArray();
-        }
-        return ['change' => $change, 'item' => $item, 'ticket_controls' => $controls];
+        return ['change' => $change, 'item' => $item];
     }
 
     /** @param array<string,mixed> $data */

@@ -23,10 +23,6 @@ final class UnifiedTodoQueryTest extends TestCase
         $this->prepareCustomerReportRequestContext();
         $this->ensureCustomerReportTables();
         if (!self::$financeSchemaReady) {
-            $this->runStatements($this->authoritativeCreateTable(
-                (string)file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260521_000002_add_tenant_relation_and_invite_types.sql'),
-                'tenant_relation'
-            ));
             $files = array_merge(
                 glob(dirname(__DIR__, 2) . '/database/migrations/20260907_*.sql') ?: [],
                 glob(dirname(__DIR__, 2) . '/database/migrations/20260908_*.sql') ?: [],
@@ -78,23 +74,20 @@ final class UnifiedTodoQueryTest extends TestCase
             'final_weight_task_id' => $deliveryId, 'create_time' => time(), 'update_time' => time(),
         ]);
 
-        $this->useEmployeePermissions(99178604, ['report.edit', 'task.view', 'task.print', 'task.reprint', 'task.control', 'report.remark']);
         $summary = TodoQueryLogic::summary();
         self::assertNotFalse($summary, TodoQueryLogic::getError());
-        self::assertSame(1, $summary['total_count']);
         self::assertSame(1, $summary['branches']['task']['count']);
         self::assertTrue($summary['branches']['task']['entry_visible']);
         $categories = $summary['branches']['task']['categories'];
-        self::assertSame(['report', 'exception', 'pending_goods'], array_column($categories, 'key'));
-        self::assertSame(['报货处理', '任务异常', '待定货物'], array_column($categories, 'label'));
-        self::assertSame([1, 0, 0], array_column($categories, 'count'));
-        self::assertSame([1, 0, 0], array_column($categories, 'known_count'));
-        self::assertSame([true, true, true], array_column($categories, 'complete'));
-        foreach (['all', 'task'] as $branch) {
+        self::assertSame(['report', 'pending_goods'], array_column($categories, 'key'));
+        self::assertSame(['报货处理', '待定货物'], array_column($categories, 'label'));
+        self::assertSame([1, 0], array_column($categories, 'count'));
+        self::assertSame([1, 0], array_column($categories, 'known_count'));
+        self::assertSame([true, true], array_column($categories, 'complete'));
+        foreach (['task'] as $branch) {
             $page = TodoQueryLogic::lists(['branch' => $branch, 'page_size' => 1]);
             self::assertNotFalse($page, TodoQueryLogic::getError());
             self::assertSame(['delivery-report:' . $reportId], array_column($page['items'], 'key'));
-            self::assertSame(1, $page['total_count']);
             self::assertSame($summary['branches'], $page['branches']);
             self::assertFalse($page['has_more']);
         }
@@ -104,26 +97,14 @@ final class UnifiedTodoQueryTest extends TestCase
             'source_key' => 'category:exception', 'status' => 'unassigned', 'task_type' => 'exception',
             'exception_code' => 'missing_remark', 'create_time' => time(), 'update_time' => time(),
         ]);
-        foreach (['report', 'exception'] as $category) {
-            $page = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => $category, 'page_size' => 20]);
-            self::assertNotFalse($page, TodoQueryLogic::getError());
-            self::assertSame([$category], array_column($page['items'], 'task_category'));
-            self::assertSame([1, 1, 0], array_column($page['branches']['task']['categories'], 'count'));
-            self::assertSame(2, $page['total_count']);
-        }
-        $first = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1]);
-        self::assertTrue($first['has_more']);
-        $second = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1, 'cursor' => $first['next_cursor']]);
-        self::assertNotFalse($second, TodoQueryLogic::getError());
-        self::assertFalse($second['has_more']);
-        self::assertSame(2, $second['total_count']);
-        $combined = array_column(array_merge($first['items'], $second['items']), 'task_category');
-        self::assertEqualsCanonicalizing(['report', 'exception'], $combined);
-        self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'exception', 'cursor' => $first['next_cursor']]));
-        self::assertSame('待办列表上下文已变化，请刷新后重试', TodoQueryLogic::getError());
+        $page = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'report', 'page_size' => 20]);
+        self::assertNotFalse($page, TodoQueryLogic::getError());
+        self::assertSame(['delivery-report:' . $reportId], array_column($page['items'], 'key'));
+        self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'exception']));
+        self::assertSame('待办分类参数无效', TodoQueryLogic::getError());
     }
 
-    public function test_report_category_pages_reports_and_open_station_trips_with_independent_permissions(): void
+    public function test_report_category_pages_reports_and_open_station_trips(): void
     {
         $date = date('Y-m-d', strtotime('-2 days'));
         $reportId = (int)Db::name('customer_report')->insertGetId([
@@ -149,12 +130,8 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame(['delivery-report:' . $reportId, 'line-trip:' . $tripId], array_column($items, 'key'));
         self::assertSame(['S01', 'S01'], array_column(array_column($items, 'source'), 'code'));
         self::assertSame(['type' => 'line_trip', 'params' => ['id' => $tripId, 'delivery_date' => $date]], $items[1]['target']);
-        $this->useEmployeePermissions(99178601, ['report.edit']);
-        self::assertSame(['delivery-report:' . $reportId], array_column(TodoQueryLogic::lists($params)['items'], 'key'));
-        $this->useEmployeePermissions(99178602, ['delivery.line.manage']);
-        self::assertSame(['line-trip:' . $tripId], array_column(TodoQueryLogic::lists($params)['items'], 'key'));
         Db::name('line_vehicle_trip')->where('id', $tripId)->update(['status' => 'completed']);
-        self::assertSame([], TodoQueryLogic::lists($params)['items']);
+        self::assertSame(['delivery-report:' . $reportId], array_column(TodoQueryLogic::lists($params)['items'], 'key'));
     }
 
     public function test_pending_goods_are_counted_per_actionable_hold_and_finance_returns_stay_separate(): void
@@ -197,10 +174,8 @@ final class UnifiedTodoQueryTest extends TestCase
         $hold('foreign', self::OTHER_TENANT_ID, '10', '0');
 
         $params = ['branch' => 'task', 'task_category' => 'pending_goods'];
-        $this->useEmployeePermissions(99178608, ['purchase.plan.manage']);
         $page = TodoQueryLogic::lists($params);
         self::assertNotFalse($page, TodoQueryLogic::getError());
-        self::assertSame(3, $page['total_count']);
         self::assertSame(3, $page['branches']['task']['count']);
         self::assertSame(3, array_column($page['branches']['task']['categories'], 'count', 'key')['pending_goods']);
         self::assertSame($page['branches'], TodoQueryLogic::summary()['branches']);
@@ -223,8 +198,6 @@ final class UnifiedTodoQueryTest extends TestCase
         Db::name('pending_goods_return')->where('tenant_id', self::TENANT_ID)->where('pending_goods_id', $handoff)
             ->update(['remaining_qty' => 0, 'status' => 'awaiting_supplier']);
         self::assertSame(["pending-goods:$mixed"], array_column(TodoQueryLogic::lists($params)['items'], 'key'));
-        $this->useEmployeePermissions(99178609, ['purchase.plan.view', 'report.edit', 'task.view']);
-        self::assertSame([], TodoQueryLogic::lists($params)['items']);
         $dashboard = FulfillmentTaskLogic::dashboard(['delivery_date' => date('Y-m-d')]);
         self::assertNotFalse($dashboard, FulfillmentTaskLogic::getError());
         self::assertArrayNotHasKey('pending_goods_count', $dashboard);
@@ -239,12 +212,12 @@ final class UnifiedTodoQueryTest extends TestCase
             self::assertFalse(TodoQueryLogic::lists($params));
             self::assertSame('待办分类参数无效', TodoQueryLogic::getError());
         }
-        $empty = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'exception']);
+        $empty = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'pending_goods']);
         self::assertNotFalse($empty, TodoQueryLogic::getError());
         self::assertSame([], $empty['items']);
         self::assertFalse($empty['has_more']);
-        self::assertSame([0, 0, 0], array_column($empty['branches']['task']['categories'], 'count'));
-        self::assertSame([true, true, true], array_column($empty['branches']['task']['categories'], 'complete'));
+        self::assertSame([0, 0], array_column($empty['branches']['task']['categories'], 'count'));
+        self::assertSame([true, true], array_column($empty['branches']['task']['categories'], 'complete'));
     }
 
     public function test_missing_report_source_marks_only_affected_task_categories_unknown(): void
@@ -255,10 +228,10 @@ final class UnifiedTodoQueryTest extends TestCase
             self::assertNotFalse($summary, TodoQueryLogic::getError());
             self::assertFalse($summary['branches']['task']['complete']);
             self::assertNull($summary['branches']['task']['count']);
-            self::assertSame([null, 0, null], array_column($summary['branches']['task']['categories'], 'count'));
-            self::assertSame([false, true, false], array_column($summary['branches']['task']['categories'], 'complete'));
+            self::assertSame([null, null], array_column($summary['branches']['task']['categories'], 'count'));
+            self::assertSame([false, false], array_column($summary['branches']['task']['categories'], 'complete'));
             self::assertContains('S28', array_column($summary['unavailable_sources'], 'source'));
-            $exceptions = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'exception']);
+            $exceptions = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'pending_goods']);
             self::assertNotFalse($exceptions, TodoQueryLogic::getError());
             self::assertSame([], $exceptions['items']);
             self::assertFalse($exceptions['has_more']);
@@ -288,11 +261,11 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame([], array_values(array_filter($items['items'], static fn(array $item): bool => ($item['source']['code'] ?? '') === 'S25')));
     }
 
-    public function test_continuation_hands_off_to_confirmation_and_confirm_only_employee_cannot_see_draft(): void
+    public function test_continuation_hands_off_to_confirmation_and_non_owner_cannot_see_draft(): void
     {
         $draft = \app\api\jxc\logic\FinanceBusinessLogic::action('save', ['type' => 'receipt', 'expected_version' => 0, 'expected_tenant_id' => self::TENANT_ID, 'idempotency_key' => 'continue-handoff-save-01', 'continue_later' => true, 'payload' => ['amount' => '35.00']]);
         self::assertNotFalse($draft, \app\api\jxc\logic\FinanceBusinessLogic::getError());
-        $this->useEmployeePermissions(99178831, ['finance.receipt.confirm']);
+        $this->useNonOwner(99178831);
         $hidden = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
         self::assertNotFalse($hidden, TodoQueryLogic::getError());
         self::assertSame([], array_values(array_filter($hidden['items'], static fn(array $item): bool => ($item['source']['code'] ?? '') === 'S25')));
@@ -314,14 +287,12 @@ final class UnifiedTodoQueryTest extends TestCase
         Db::name('customer_report')->insert(['tenant_id' => self::TENANT_ID, 'sn' => 'TODO-OLD', 'main_customer_id' => 1,
             'main_customer_name' => '跨日客户', 'status' => 'submitted_ready', 'delivery_date' => $yesterday,
             'submitted_time' => strtotime('-2 days'), 'idempotency_key' => 'todo-old', 'request_fingerprint' => hash('sha256', 'todo-old')]);
-        $tasks = [];
+
+        $reports = [];
         for ($index = 1; $index <= 105; $index++) {
-            $tasks[] = ['tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 900000 + $index,
-                'source_key' => 'todo:test:' . $index, 'status' => 'unassigned', 'task_type' => 'exception',
-                'exception_code' => 'todo_test', 'goods_name' => '测试任务 ' . $index,
-                'create_time' => time(), 'update_time' => time()];
+            $reports[] = $this->todoReportRow('todo-page-' . $index, date('Y-m-d'));
         }
-        Db::name('fulfillment_task')->insertAll($tasks);
+        Db::name('customer_report')->insertAll($reports);
 
         Db::name('finance_document')->insert(['tenant_id' => self::TENANT_ID, 'type' => 'expense', 'status' => 'draft',
             'payload' => '{}', 'confirmed_result' => '{}', 'created_by' => '{}', 'last_modified_by' => '{}',
@@ -360,11 +331,10 @@ final class UnifiedTodoQueryTest extends TestCase
 
     public function test_cursor_is_rejected_after_tenant_switch(): void
     {
-        for ($index = 1; $index <= 2; $index++) {
-            Db::name('fulfillment_task')->insert(['tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 800000 + $index,
-                'source_key' => 'cursor:test:' . $index, 'status' => 'unassigned', 'task_type' => 'exception',
-                'exception_code' => 'cursor_test', 'create_time' => time(), 'update_time' => time()]);
-        }
+        Db::name('customer_report')->insertAll([
+            $this->todoReportRow('cursor-test-1', date('Y-m-d')),
+            $this->todoReportRow('cursor-test-2', date('Y-m-d')),
+        ]);
         $first = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1]);
         self::assertNotFalse($first, TodoQueryLogic::getError());
         self::assertNotNull($first['next_cursor']);
@@ -376,15 +346,9 @@ final class UnifiedTodoQueryTest extends TestCase
 
     public function test_old_cursor_version_and_malformed_source_position_are_rejected(): void
     {
-        Db::name('fulfillment_task')->insert([
-            'tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 810001,
-            'source_key' => 'cursor:malformed', 'status' => 'unassigned', 'task_type' => 'exception',
-            'exception_code' => 'cursor_test', 'create_time' => time(), 'update_time' => time(),
-        ]);
-        Db::name('fulfillment_task')->insert([
-            'tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 810002,
-            'source_key' => 'cursor:malformed:2', 'status' => 'unassigned', 'task_type' => 'exception',
-            'exception_code' => 'cursor_test', 'create_time' => time(), 'update_time' => time(),
+        Db::name('customer_report')->insertAll([
+            $this->todoReportRow('malformed-cursor-1', date('Y-m-d')),
+            $this->todoReportRow('malformed-cursor-2', date('Y-m-d')),
         ]);
         $first = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1]);
         self::assertNotFalse($first, TodoQueryLogic::getError());
@@ -396,7 +360,7 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1, 'cursor' => $oldCursor]));
         self::assertSame('待办列表上下文已变化，请刷新后重试', TodoQueryLogic::getError());
 
-        $payload['positions'] = ['S03' => [0]];
+        $payload['positions'] = ['S01' => [0]];
         $malformed = rtrim(strtr(base64_encode(json_encode($payload)), '+/', '-_'), '=');
 
         self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 1, 'cursor' => $malformed]));
@@ -413,11 +377,8 @@ final class UnifiedTodoQueryTest extends TestCase
             'request_fingerprint' => hash('sha256', 'todo-filter'),
         ]);
         for ($index = 1; $index <= 2; $index++) {
-            Db::name('fulfillment_task')->insert([
-                'tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 820000 + $index,
-                'source_key' => 'filter:test:' . $index, 'status' => 'unassigned', 'task_type' => 'exception',
-                'exception_code' => 'filter_test', 'create_time' => time(), 'update_time' => time(),
-            ]);
+            Db::name('line_vehicle_trip')->insert(['tenant_id' => self::TENANT_ID, 'trip_no' => 'FILTER-TRIP-' . $index,
+                'trip_date' => $yesterday, 'status' => 'loading', 'idempotency_key' => 'filter-trip-' . $index]);
         }
 
         $reports = TodoQueryLogic::lists(['branch' => 'task', 'kind' => 'customer_report',
@@ -426,10 +387,10 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame(1, $reports['total_count']);
         self::assertSame(['customer_report'], array_values(array_unique(array_column($reports['items'], 'kind'))));
 
-        $tasks = TodoQueryLogic::lists(['branch' => 'task', 'kind' => 'fulfillment_task', 'page_size' => 1]);
+        $tasks = TodoQueryLogic::lists(['branch' => 'task', 'kind' => 'line_vehicle_trip', 'page_size' => 1]);
         self::assertNotFalse($tasks, TodoQueryLogic::getError());
         self::assertNotNull($tasks['next_cursor']);
-        self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'kind' => 'fulfillment_task',
+        self::assertFalse(TodoQueryLogic::lists(['branch' => 'task', 'kind' => 'line_vehicle_trip',
             'date_from' => date('Y-m-d'), 'page_size' => 1, 'cursor' => $tasks['next_cursor']]));
         self::assertSame('待办列表上下文已变化，请刷新后重试', TodoQueryLogic::getError());
 
@@ -447,101 +408,11 @@ final class UnifiedTodoQueryTest extends TestCase
             self::assertNull($summary['total_count']);
             self::assertFalse($summary['branches']['finance']['complete']);
             self::assertContains('S22', array_column($summary['unavailable_sources'], 'source'));
-            self::assertSame([0, 0, 0], array_column($summary['branches']['task']['categories'], 'count'));
-            self::assertSame([true, true, true], array_column($summary['branches']['task']['categories'], 'complete'));
+            self::assertSame([0, 0], array_column($summary['branches']['task']['categories'], 'count'));
+            self::assertSame([true, true], array_column($summary['branches']['task']['categories'], 'complete'));
         } finally {
             Db::execute('RENAME TABLE `la_finance_sales_print_todo_test_missing` TO `la_finance_sales_print`');
         }
-    }
-
-    public function test_pending_finance_document_requires_the_actual_confirm_permission_and_changes_scope(): void
-    {
-        $userId = 993301;
-        $employeeId = (int)Db::name('employee')->insertGetId([
-            'tenant_id' => self::TENANT_ID, 'name' => '权限测试员工', 'mobile' => '13999330101',
-            'bind_user_id' => $userId, 'is_enabled' => 1, 'create_time' => time(), 'update_time' => time(),
-        ]);
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'finance.expense.prepare', 'create_time' => time(),
-        ]);
-        $documentId = (int)Db::name('finance_document')->insertGetId([
-            'tenant_id' => self::TENANT_ID, 'type' => 'expense', 'status' => 'pending',
-            'payload' => json_encode(['subject_name' => '权限边界费用', 'actual_date' => date('Y-m-d')]),
-            'confirmed_result' => '{}', 'created_by' => '{}', 'last_modified_by' => '{}', 'confirmed_by' => '{}',
-            'create_time' => time(), 'update_time' => time(),
-        ]);
-        request()->tenantId = self::TENANT_ID;
-        request()->adminId = $userId;
-        request()->userId = $userId;
-        request()->jxcFromUserToken = true;
-        request()->adminInfo = ['user_id' => $userId, 'tenant_id' => self::TENANT_ID, 'root' => 0];
-
-        $withoutConfirm = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
-        self::assertNotFalse($withoutConfirm, TodoQueryLogic::getError());
-        self::assertNotContains('finance-document:' . $documentId, array_column($withoutConfirm['items'], 'key'));
-
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'finance.expense.confirm', 'create_time' => time(),
-        ]);
-        $withConfirm = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
-        self::assertNotFalse($withConfirm, TodoQueryLogic::getError());
-        self::assertContains('finance-document:' . $documentId, array_column($withConfirm['items'], 'key'));
-        self::assertNotSame($withoutConfirm['scope_version'], $withConfirm['scope_version']);
-    }
-
-    public function test_task_exceptions_require_their_actual_action_permissions_and_skip_waiting_tasks(): void
-    {
-        $userId = 993302;
-        $employeeId = (int)Db::name('employee')->insertGetId([
-            'tenant_id' => self::TENANT_ID, 'name' => '任务权限员工', 'mobile' => '13999330201',
-            'bind_user_id' => $userId, 'is_enabled' => 1, 'create_time' => time(), 'update_time' => time(),
-        ]);
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'task.control', 'create_time' => time(),
-        ]);
-        foreach ([
-            ['generic_exception', 'exception'],
-            ['missing_inventory_shortage_process', 'exception'],
-            ['missing_remark', 'exception'],
-            ['unrecognized_remark', 'exception'],
-            ['generic_blocked', 'blocked'],
-        ] as $index => [$code, $status]) {
-            Db::name('fulfillment_task')->insert([
-                'tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 830001 + $index,
-                'source_key' => 'permission:test:' . $index, 'status' => $status, 'task_type' => 'exception',
-                'exception_code' => $code, 'create_time' => time(), 'update_time' => time(),
-            ]);
-        }
-        request()->tenantId = self::TENANT_ID; request()->adminId = $userId; request()->userId = $userId;
-        request()->jxcFromUserToken = true;
-        request()->adminInfo = ['user_id' => $userId, 'tenant_id' => self::TENANT_ID, 'root' => 0];
-
-        $limited = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 100]);
-        self::assertNotFalse($limited, TodoQueryLogic::getError());
-        self::assertCount(1, $limited['items']);
-        self::assertSame([0, 1, 0], array_column($limited['branches']['task']['categories'], 'count'));
-        self::assertStringContainsString('generic_exception', $limited['items'][0]['reason']);
-
-        Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'report.remark', 'create_time' => time()]);
-        $remarkOnly = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 100]);
-        self::assertNotFalse($remarkOnly, TodoQueryLogic::getError());
-        self::assertCount(3, $remarkOnly['items']);
-        self::assertSame([0, 3, 0], array_column($remarkOnly['branches']['task']['categories'], 'count'));
-        self::assertStringContainsString('missing_remark', implode('|', array_column($remarkOnly['items'], 'reason')));
-        self::assertStringContainsString('unrecognized_remark', implode('|', array_column($remarkOnly['items'], 'reason')));
-        self::assertStringNotContainsString('missing_inventory_shortage_process', implode('|', array_column($remarkOnly['items'], 'reason')));
-
-        Db::name('employee_permission')->insert(['tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'process.manage', 'create_time' => time()]);
-        $permitted = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 100]);
-        self::assertNotFalse($permitted, TodoQueryLogic::getError());
-        self::assertCount(4, $permitted['items']);
-        self::assertSame([0, 4, 0], array_column($permitted['branches']['task']['categories'], 'count'));
-        self::assertStringNotContainsString('generic_blocked', implode('|', array_column($permitted['items'], 'reason')));
     }
 
     public function test_every_submitted_undelivered_report_has_one_stable_todo_without_print_or_weight_task(): void
@@ -584,7 +455,7 @@ final class UnifiedTodoQueryTest extends TestCase
         $remaining = TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'report']);
         self::assertNotFalse($remaining, TodoQueryLogic::getError());
         self::assertSame(['delivery-report:' . $reportIds[3]], array_column($remaining['items'], 'key'));
-        $this->useEmployeePermissions(99178849, ['task.view']);
+        $this->useNonOwner(99178849);
         self::assertSame([], TodoQueryLogic::lists(['branch' => 'task', 'task_category' => 'report'])['items']);
     }
 
@@ -652,8 +523,8 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertCount(1, $items);
         self::assertSame('S26', $items[0]['source']['code']);
         self::assertSame('财务账套暂不可记账', $items[0]['reason']);
-        self::assertSame(['type' => 'report', 'params' => ['id' => $reportId]], $items[0]['target']);
-        $this->useEmployeePermissions(99178850, ['delivery.confirm']);
+        self::assertSame(['type' => 'report', 'params' => ['id' => $reportId, 'action' => 'sales_posting']], $items[0]['target']);
+        $this->useNonOwner(99178850);
         $hidden = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
         self::assertNotContains('sales-document:' . $documentId, array_column($hidden['items'], 'key'));
         $this->prepareCustomerReportRequestContext();
@@ -812,12 +683,9 @@ final class UnifiedTodoQueryTest extends TestCase
         for ($start = 1; $start <= 5001; $start += 500) {
             $rows = [];
             for ($index = $start; $index < min($start + 500, 5002); $index++) {
-                $rows[] = ['tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 700000 + $index,
-                    'source_key' => 'large:test:' . $index, 'status' => 'unassigned', 'task_type' => 'exception',
-                    'exception_code' => 'large_test', 'goods_name' => '大列表任务 ' . $index,
-                    'create_time' => time(), 'update_time' => time()];
+                $rows[] = $this->todoReportRow('large-todo-' . $index, date('Y-m-d'));
             }
-            Db::name('fulfillment_task')->insertAll($rows);
+            Db::name('customer_report')->insertAll($rows);
         }
         $result = TodoQueryLogic::lists(['branch' => 'task', 'page_size' => 100]);
         self::assertNotFalse($result, TodoQueryLogic::getError());
@@ -891,7 +759,7 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame($resultDocument, (int)$matching[0]['target']['params']['id']);
     }
 
-    public function test_due_payables_keep_category_source_and_exact_action_permissions(): void
+    public function test_due_payables_keep_current_categories_and_exclude_retired_employee_items(): void
     {
         $categories = [
             'payable' => ['finance.payment.prepare'],
@@ -921,7 +789,7 @@ final class UnifiedTodoQueryTest extends TestCase
         }
 
         $ownerItems = $this->financeTodoItemsByPrefix('payable-due:');
-        self::assertCount(6, $ownerItems);
+        self::assertCount(4, $ownerItems);
         foreach ($ownerItems as $item) {
             $category = (string)$item['target']['params']['category'];
             self::assertArrayHasKey($category, $categories);
@@ -931,42 +799,19 @@ final class UnifiedTodoQueryTest extends TestCase
             self::assertSame($targets[$category][1], $item['target']['params']['subject_kind']);
         }
 
-        $permissionCases = [
-            [['finance.payment.prepare'], ['expense_payable', 'payable']],
-            [['finance.salary.view', 'finance.salary.prepare'], ['salary']],
-            [['finance.reimbursement.prepare'], ['reimbursement']],
-            [['finance.refund.prepare'], ['customer_refund']],
-            [['finance.equipment.prepare'], ['equipment']],
-        ];
-        foreach ($permissionCases as $index => [$permissions, $expected]) {
-            $this->useEmployeePermissions(993410 + $index, $permissions);
-            $items = $this->financeTodoItemsByPrefix('payable-due:');
-            $actual = array_map(static fn(array $item): string => (string)$item['target']['params']['category'], $items);
-            sort($actual); sort($expected);
-            self::assertSame($expected, $actual, '应付到期待办必须按真实可执行动作授权');
-        }
+        $this->useNonOwner(993410);
+        self::assertSame([], $this->financeTodoItemsByPrefix('payable-due:'));
     }
 
-    public function test_print_recovery_is_visible_only_to_original_actor_identity_or_owner(): void
+    public function test_print_recovery_is_only_visible_to_an_authorized_operator(): void
     {
         $userId = 993420;
-        $this->useEmployeePermissions($userId, ['settlement.view']);
+        $this->useNonOwner($userId);
         $sameUser = $this->insertSalesPrint([$userId, 'user'], 'same-user');
         $otherUser = $this->insertSalesPrint([$userId + 1, 'user'], 'other-user');
         $sameNumberOtherIdentity = $this->insertSalesPrint([$userId, 'tenant_admin'], 'same-number-admin');
 
-        $employeeItems = $this->financeTodoItemsByPrefix('finance-print:');
-        self::assertSame(['finance-print:' . $sameUser], array_column($employeeItems, 'key'));
-
-        $employeeId = (int)Db::name('employee')->where('tenant_id', self::TENANT_ID)->where('bind_user_id', $userId)->value('id');
-        Db::name('employee_permission')->where('tenant_id', self::TENANT_ID)->where('employee_id', $employeeId)
-            ->where('permission_key', 'settlement.view')->delete();
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'settlement.bill', 'create_time' => time(),
-        ]);
-        self::assertSame([], $this->financeTodoItemsByPrefix('finance-print:'),
-            '原打印人员被撤销核实所需的查看权限后，仅有结算权限也不能继续收到恢复待办');
+        self::assertSame([], $this->financeTodoItemsByPrefix('finance-print:'));
 
         $this->prepareCustomerReportRequestContext();
         $ownerKeys = array_column($this->financeTodoItemsByPrefix('finance-print:'), 'key');
@@ -975,17 +820,8 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertContains('finance-print:' . $sameNumberOtherIdentity, $ownerKeys);
     }
 
-    public function test_focused_task_detail_has_action_and_negative_lookup_accepts_exact_attribution(): void
+    public function test_negative_lookup_accepts_exact_attribution(): void
     {
-        $taskId = (int)Db::name('fulfillment_task')->insertGetId([
-            'tenant_id' => self::TENANT_ID, 'group_id' => 1, 'report_id' => 990001,
-            'source_key' => 'focus:print-failed', 'status' => 'print_failed', 'task_type' => 'process',
-            'exception_code' => '', 'create_time' => time(), 'update_time' => time(),
-        ]);
-        $task = FulfillmentTaskLogic::detail(['id' => $taskId]);
-        self::assertNotFalse($task, FulfillmentTaskLogic::getError());
-        self::assertSame('retry_print', $task['action']['type'] ?? null);
-
         foreach ([980101, 980102] as $attributionId) {
             Db::name('negative_inventory_attribution')->insert([
                 'id' => $attributionId, 'tenant_id' => self::TENANT_ID, 'delivery_event_id' => 0,
@@ -1007,20 +843,16 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame([980102], array_map('intval', array_column($negative['lists'], 'attribution_id')));
     }
 
-    public function test_task_branch_entry_visibility_requires_task_view_even_when_count_is_zero(): void
+    public function test_task_branch_entry_visibility_requires_owner_even_when_count_is_zero(): void
     {
         $userId = 993430;
-        $this->useEmployeePermissions($userId, []);
+        $this->useNonOwner($userId);
         $hidden = TodoQueryLogic::summary();
         self::assertNotFalse($hidden, TodoQueryLogic::getError());
         self::assertFalse($hidden['branches']['task']['entry_visible']);
         self::assertSame(0, $hidden['branches']['task']['count']);
 
-        $employeeId = (int)Db::name('employee')->where('tenant_id', self::TENANT_ID)->where('bind_user_id', $userId)->value('id');
-        Db::name('employee_permission')->insert([
-            'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-            'permission_key' => 'task.view', 'create_time' => time(),
-        ]);
+        $this->prepareCustomerReportRequestContext();
         $visible = TodoQueryLogic::summary();
         self::assertNotFalse($visible, TodoQueryLogic::getError());
         self::assertTrue($visible['branches']['task']['entry_visible']);
@@ -1034,7 +866,7 @@ final class UnifiedTodoQueryTest extends TestCase
             'finance_inventory_count', 'finance_entry', 'finance_source', 'finance_document', 'finance_period', 'finance_opening_book',
             'negative_inventory_action', 'negative_inventory_todo', 'negative_inventory_attribution',
             'pending_goods_return_resolution', 'pending_goods_return_fact', 'pending_goods_return', 'pending_goods', 'purchase_plan_source',
-            'employee_permission', 'employee', 'tenant_member', 'fulfillment_delivery_event', 'customer_report_sales_document', 'sales_order',
+            'tenant_member', 'fulfillment_delivery_event', 'customer_report_sales_document', 'sales_order',
             'line_vehicle_trip', 'fulfillment_task', 'customer_report_item', 'customer_report'] as $table) {
             Db::name($table)->whereIn('tenant_id', $tenants)->delete();
         }
@@ -1073,20 +905,15 @@ final class UnifiedTodoQueryTest extends TestCase
             static fn(array $item): bool => str_starts_with((string)$item['key'], $prefix)));
     }
 
-    /** @param array<int,string> $permissions */
-    private function useEmployeePermissions(int $userId, array $permissions): void
+    private function todoReportRow(string $key, string $day): array
     {
-        $employeeId = (int)Db::name('employee')->insertGetId([
-            'tenant_id' => self::TENANT_ID, 'name' => '待办权限员工 ' . $userId,
-            'mobile' => '139' . substr((string)$userId, -8), 'bind_user_id' => $userId,
-            'is_enabled' => 1, 'create_time' => time(), 'update_time' => time(),
-        ]);
-        foreach ($permissions as $permission) {
-            Db::name('employee_permission')->insert([
-                'tenant_id' => self::TENANT_ID, 'employee_id' => $employeeId,
-                'permission_key' => $permission, 'create_time' => time(),
-            ]);
-        }
+        return ['tenant_id' => self::TENANT_ID, 'sn' => $key, 'main_customer_id' => 1,
+            'main_customer_name' => '待办测试客户', 'status' => 'submitted_ready', 'delivery_date' => $day,
+            'submitted_time' => time(), 'idempotency_key' => $key, 'request_fingerprint' => hash('sha256', $key)];
+    }
+
+    private function useNonOwner(int $userId): void
+    {
         request()->tenantId = self::TENANT_ID;
         request()->adminId = $userId;
         request()->userId = $userId;

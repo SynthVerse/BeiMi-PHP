@@ -4,7 +4,6 @@ CREATE TABLE IF NOT EXISTS `{{prefix}}finance_preparation` (
   `activation_date` date DEFAULT NULL,
   `inventory_cost_reviewed` tinyint unsigned NOT NULL DEFAULT 0,
   `legacy_settlement_reviewed` tinyint unsigned NOT NULL DEFAULT 0,
-  `excluded_business_reviewed` tinyint unsigned NOT NULL DEFAULT 0,
   `notes` varchar(1000) NOT NULL DEFAULT '',
   `version` int unsigned NOT NULL DEFAULT 0,
   `operator_id` int unsigned NOT NULL DEFAULT 0,

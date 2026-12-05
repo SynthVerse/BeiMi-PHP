@@ -312,17 +312,8 @@ final class FinanceAccountTransfers
 
     private static function current(FinanceLedger $ledger, string $reference, int $correctingDocument = 0): array
     {
-        $source = $ledger->source($reference); $snapshot = $source['snapshot']; $opening = str_starts_with($reference, 'o:');
-        if ($source['category'] !== 'transit' || (!$opening && ($snapshot['type'] ?? '') !== 'account_transfer_out')) { throw new \DomainException('请选择本门店合法互转在途来源'); }
-        if ($opening) {
-            $details = $snapshot['details'] ?? [];
-            foreach (['target_account_id', 'principal', 'arrived_amount', 'returned_amount', 'withheld_fee'] as $key) { if (!isset($details[$key])) { throw new \DomainException('期初在途组成尚未核实，不能结清'); } }
-            $target = $ledger->account(FinanceValue::id($details['target_account_id']), false); $account = $ledger->account($source['subject_id'], false);
-            $snapshot = ['type' => 'opening_transit', 'source_account_id' => $source['subject_id'], 'source_account_name' => $account['name'], 'target_account_id' => (int)$target['id'], 'target_account_name' => $target['name'],
-                'subject_id' => $source['subject_id'], 'subject_name' => $account['name'], 'source_reference' => $snapshot['source_reference'], 'actual_date' => $source['business_date'],
-                'principal' => $details['principal'], 'arrived_amount' => $details['arrived_amount'], 'returned_amount' => $details['returned_amount'], 'withheld_fee' => $details['withheld_fee'],
-                'extra_fee' => null, 'opening_basis' => $snapshot['evidence'] ?? '', 'opening_item_id' => (int)($snapshot['id'] ?? 0)];
-        }
+        $source = $ledger->source($reference); $snapshot = $source['snapshot'];
+        if ($source['category'] !== 'transit' || ($snapshot['type'] ?? '') !== 'account_transfer_out') { throw new \DomainException('请选择本门店合法互转在途来源'); }
         $entries = self::settlements($reference, $correctingDocument); $correctionAmount = '0.00'; $replacementSource = null; $replacementDocument = null;
         $rebasedArrived = '0.00'; $rebasedReturned = '0.00'; $rebasedFee = '0.00';
         foreach ($entries as $entry) {

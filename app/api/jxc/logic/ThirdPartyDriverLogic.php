@@ -14,8 +14,7 @@ final class ThirdPartyDriverLogic extends BaseLogic
     public static function save(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.confirm')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['id'] ?? 0);
@@ -84,8 +83,7 @@ final class ThirdPartyDriverLogic extends BaseLogic
     public static function lists(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.confirm')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $query = Db::name('third_party_driver')->where('tenant_id', self::tenantId());

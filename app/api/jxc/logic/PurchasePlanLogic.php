@@ -55,10 +55,10 @@ final class PurchasePlanLogic extends BaseLogic
         return $key;
     }
 
-    private static function run(callable $work, bool $manage = false): array|false
+    private static function run(callable $work): array|false
     {
         self::clearError();
-        if ($manage ? !WorkforceLogic::requirePermission('purchase.plan.manage') : !WorkforceLogic::requireAnyPermission(['purchase.plan.view', 'purchase.plan.manage'])) {
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         try {
@@ -237,7 +237,7 @@ final class PurchasePlanLogic extends BaseLogic
             CustomerReportLogic::refreshProcurementWithinTransaction((int)$i['report_id']);
             self::q('purchase_demand_coverage')->insert(['tenant_id' => self::tenantId(), 'report_item_id' => $i['id'], 'quantity' => $quantity, 'base_qty' => $base, 'reason' => $reason, 'idempotency_key' => $key, 'request_fingerprint' => $fp, 'stock_snapshot' => self::stockSnapshot(self::item((int)$i['id'])), 'create_time' => time()]);
             return self::demand(self::item((int)$i['id']));
-        }), true);
+        }));
     }
 
     public static function lists(array $p): array|false
@@ -395,7 +395,7 @@ final class PurchasePlanLogic extends BaseLogic
             $result = self::detailById($id);
             AuditService::logWithinTransaction('purchase_plan', AuditService::ACTION_CREATE, $id, $result['plan_no'], null, $result);
             return $result;
-        }), true);
+        }));
     }
 
     private static function version(array $plan, array $p): void
@@ -425,7 +425,7 @@ final class PurchasePlanLogic extends BaseLogic
             $result = self::detailById((int)$plan['id']);
             self::q('purchase_plan_action')->insert(['tenant_id' => self::tenantId(), 'purchase_plan_id' => $plan['id'], 'action' => $action, 'idempotency_key' => $key, 'fingerprint' => $fp, 'payload' => json_encode(['request' => $p, 'before' => $before], JSON_UNESCAPED_UNICODE), 'result' => json_encode($result, JSON_UNESCAPED_UNICODE), 'operator_id' => FinanceAccess::operator(), 'create_time' => time()]);
             return $result;
-        }), true);
+        }));
     }
 
     public static function recordBought(array $p): array|false
@@ -556,9 +556,6 @@ final class PurchasePlanLogic extends BaseLogic
 
     private static function historicalSheet(array $plan, int $sheetId): array
     {
-        if (!WorkforceLogic::requirePermission('task.reprint')) {
-            throw new \DomainException('没有纸单补打权限');
-        }
         $sheet = self::q('purchase_plan_sheet')->where('purchase_plan_id', $plan['id'])
             ->where('id', $sheetId)->where('status', '<>', 'pending')->find();
         if (!$sheet) {
@@ -652,12 +649,10 @@ final class PurchasePlanLogic extends BaseLogic
                 if ($prior[0]['request_fingerprint'] !== $fp) {
                     throw new \DomainException('本次打印与原请求内容不一致');
                 }
-                self::authorizeSheets($prior);
                 return ['recover_only' => true, 'sheets' => array_map([self::class, 'sheetView'], $prior)];
             }
             $pending = self::q('purchase_plan_sheet')->where('purchase_plan_id', $plan['id'])->where('status', 'pending')->select()->toArray();
             if ($pending) {
-                self::authorizeSheets($pending);
                 return ['recover_only' => true, 'sheets' => array_map([self::class, 'sheetView'], $pending)];
             }
             if (($p['recover_only'] ?? false) === true) {
@@ -674,28 +669,15 @@ final class PurchasePlanLogic extends BaseLogic
                     throw new \DomainException('所选纸张不属于本次打印方式');
                 }
             }
-            $permission = $sheets[0]['ticket']['is_reprint'] ? 'task.reprint' : 'task.print';
-            if (!WorkforceLogic::requirePermission($permission)) {
-                throw new \DomainException('没有对应打印权限');
-            }
             foreach ($sheets as &$s) {
                 $copy = $s['ticket']['copy_no'];
                 $s['ticket']['ticket_no'] = $plan['plan_no'] . '-' . str_replace(':', '-', $s['sheet_key']) . '-' . $copy;
-                $id = self::q('purchase_plan_sheet')->insertGetId(['tenant_id' => self::tenantId(), 'purchase_plan_id' => $plan['id'], 'plan_version' => $s['ticket']['content_version'], 'request_key' => $key, 'request_fingerprint' => $fp, 'print_permission' => $permission, 'sheet_key' => $s['sheet_key'], 'copy_no' => $copy, 'status' => 'pending', 'ticket' => json_encode($s['ticket'], JSON_UNESCAPED_UNICODE), 'create_time' => time(), 'update_time' => time()]);
+                $id = self::q('purchase_plan_sheet')->insertGetId(['tenant_id' => self::tenantId(), 'purchase_plan_id' => $plan['id'], 'plan_version' => $s['ticket']['content_version'], 'request_key' => $key, 'request_fingerprint' => $fp, 'sheet_key' => $s['sheet_key'], 'copy_no' => $copy, 'status' => 'pending', 'ticket' => json_encode($s['ticket'], JSON_UNESCAPED_UNICODE), 'create_time' => time(), 'update_time' => time()]);
                 $s = self::sheetView(self::q('purchase_plan_sheet')->where('id', $id)->find());
             }
             unset($s);
             return ['sheets' => $sheets];
         }));
-    }
-
-    private static function authorizeSheets(array $sheets): void
-    {
-        foreach ($sheets as $s) {
-            if (!WorkforceLogic::requirePermission($s['print_permission'])) {
-                throw new \DomainException('没有该纸单对应的打印或补打权限');
-            }
-        }
     }
 
     public static function printResult(array $p): array|false
@@ -712,7 +694,6 @@ final class PurchasePlanLogic extends BaseLogic
             if ($s['status'] !== 'pending' && $s['status'] !== $state) {
                 throw new \DomainException('纸单结果已确认，不能覆盖');
             }
-            self::authorizeSheets([$s]);
             self::q('purchase_plan_sheet')->where('id', $s['id'])->update(['status' => $state, 'error_message' => mb_substr((string)($p['error_message'] ?? ''), 0, 500), 'update_time' => time()]);
             return self::sheetView(self::q('purchase_plan_sheet')->where('id', $s['id'])->find());
         }));

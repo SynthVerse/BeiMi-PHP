@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS `{{prefix}}finance_opening_item` (
   `source_mode` varchar(16) NOT NULL,
   `source_reference` varchar(200) NOT NULL,
   `evidence` varchar(1000) NOT NULL,
+  `remark` varchar(1000) NOT NULL DEFAULT '',
   PRIMARY KEY (`id`),
   KEY `idx_opening_category` (`tenant_id`,`category`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='期初明细草稿，金额未知保持NULL';

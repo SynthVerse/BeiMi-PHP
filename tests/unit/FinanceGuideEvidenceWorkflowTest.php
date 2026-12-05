@@ -47,14 +47,14 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
         $this->start();
         $book = $this->book();
         $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
-        $reviews['customer_refund'] = ['state' => $state, 'choice' => $choice, 'evidence' => '原说明',
+        $reviews['receipt'] = ['state' => $state, 'choice' => $choice, 'evidence' => '原说明',
             'confirmed_by' => ['id' => 910001, 'type' => 'user', 'name' => '原核对人'], 'confirmed_at' => 1790000000,
             'candidate_basis' => '原候选依据', 'declared_has' => true];
         $reviews['_guide']['current_card'] = 'inventory';
         $reviews['_guide']['updated_at'] = 1789999999;
         $reviews['_editors'] = [
-            'tenant_admin:' . self::ADMIN_ID => ['customer_refund' => ['form' => ['amount' => '123.00'], 'updated_at' => 1789999997]],
-            'user:910001' => ['customer_refund' => ['form' => ['amount' => '456.00'], 'updated_at' => 1789999998]],
+            'tenant_admin:' . self::ADMIN_ID => ['receipt' => ['form' => ['amount' => '123.00'], 'updated_at' => 1789999997]],
+            'user:910001' => ['receipt' => ['form' => ['amount' => '456.00'], 'updated_at' => 1789999998]],
         ];
         Db::name('finance_opening_book')->where('tenant_id', self::EVIDENCE_TENANT)->update(['reviews' => $this->json($reviews)]);
         $before = $this->book();
@@ -62,11 +62,11 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
         $projection = FinanceSetupLogic::openingGuide();
         self::assertNotFalse($projection, FinanceSetupLogic::getError());
 
-        $payload = $this->command((int)$before['version']) + ['category' => 'customer_refund', 'evidence' => '  新说明  ',
+        $payload = $this->command((int)$before['version']) + ['category' => 'receipt', 'evidence' => '  新说明  ',
             'choice' => 'none', 'state' => 'none', 'clear_all' => true];
         $saved = FinanceSetupLogic::saveGuideEvidence($payload);
         self::assertNotFalse($saved, FinanceSetupLogic::getError());
-        $reviews['customer_refund']['evidence'] = '新说明';
+        $reviews['receipt']['evidence'] = '新说明';
         $after = $this->book();
         self::assertSame($reviews, json_decode($after['reviews'], true, 512, JSON_THROW_ON_ERROR));
         self::assertSame((int)$before['version'] + 1, (int)$after['version']);
@@ -93,29 +93,29 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
     public function test_first_note_does_not_declare_or_advance_and_explicit_empty_string_clears_it(): void
     {
         $guide = $this->start();
-        $saved = FinanceSetupLogic::saveGuideEvidence($this->command((int)$guide['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '尚待核实']);
+        $saved = FinanceSetupLogic::saveGuideEvidence($this->command((int)$guide['opening']['version']) + ['category' => 'receipt', 'evidence' => '尚待核实']);
         self::assertNotFalse($saved, FinanceSetupLogic::getError());
-        self::assertSame(['state' => 'unknown', 'evidence' => '尚待核实'], $this->reviews()['customer_refund']);
+        self::assertSame(['state' => 'unknown', 'evidence' => '尚待核实'], $this->reviews()['receipt']);
         self::assertSame($guide['progress'], $saved['progress']);
         self::assertSame($guide['current_card'], $saved['current_card']);
-        $cleared = FinanceSetupLogic::saveGuideEvidence($this->command((int)$saved['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '']);
+        $cleared = FinanceSetupLogic::saveGuideEvidence($this->command((int)$saved['opening']['version']) + ['category' => 'receipt', 'evidence' => '']);
         self::assertNotFalse($cleared, FinanceSetupLogic::getError());
-        self::assertSame(['state' => 'unknown', 'evidence' => ''], $this->reviews()['customer_refund']);
+        self::assertSame(['state' => 'unknown', 'evidence' => ''], $this->reviews()['receipt']);
         self::assertSame(2, $this->evidenceActions()->count());
     }
 
     public function test_lost_response_replays_original_receipt_without_overwriting_newer_notes(): void
     {
         $guide = $this->start();
-        $payload = $this->command((int)$guide['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '第一次说明'];
+        $payload = $this->command((int)$guide['opening']['version']) + ['category' => 'receipt', 'evidence' => '第一次说明'];
         $first = FinanceSetupLogic::saveGuideEvidence($payload);
         self::assertNotFalse($first, FinanceSetupLogic::getError());
-        $second = FinanceSetupLogic::saveGuideEvidence($this->command((int)$first['opening']['version']) + ['category' => 'customer_refund', 'evidence' => '后来更新说明']);
+        $second = FinanceSetupLogic::saveGuideEvidence($this->command((int)$first['opening']['version']) + ['category' => 'receipt', 'evidence' => '后来更新说明']);
         self::assertNotFalse($second, FinanceSetupLogic::getError());
         self::assertSame($first, FinanceSetupLogic::saveGuideEvidence($payload));
-        self::assertSame('后来更新说明', $this->reviews()['customer_refund']['evidence']);
+        self::assertSame('后来更新说明', $this->reviews()['receipt']['evidence']);
         self::assertSame($second['opening']['version'], (int)$this->book()['version']);
-        foreach ([['evidence' => '偷换内容'], ['category' => 'advance'], ['expected_version' => $second['opening']['version']]] as $change) {
+        foreach ([['evidence' => '偷换内容'], ['category' => 'account'], ['expected_version' => $second['opening']['version']]] as $change) {
             self::assertFalse(FinanceSetupLogic::saveGuideEvidence(array_replace($payload, $change)));
             self::assertStringContainsString('同一提交标识', FinanceSetupLogic::getError());
         }
@@ -130,7 +130,7 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
     {
         $this->start();
         $before = $this->book();
-        $payload = $this->command((int)$before['version']) + ['category' => 'customer_refund'];
+        $payload = $this->command((int)$before['version']) + ['category' => 'receipt'];
         self::assertFalse(FinanceSetupLogic::saveGuideEvidence(array_replace($payload, $change)));
         self::assertSame($before, $this->book());
         self::assertSame(0, $this->evidenceActions()->count());
@@ -147,14 +147,14 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
     {
         $this->start();
         $text = str_repeat('字', 1000);
-        $saved = FinanceSetupLogic::saveGuideEvidence($this->command((int)$this->book()['version']) + ['category' => 'customer_refund', 'evidence' => $text]);
+        $saved = FinanceSetupLogic::saveGuideEvidence($this->command((int)$this->book()['version']) + ['category' => 'receipt', 'evidence' => $text]);
         self::assertNotFalse($saved, FinanceSetupLogic::getError());
-        self::assertSame($text, $this->reviews()['customer_refund']['evidence']);
+        self::assertSame($text, $this->reviews()['receipt']['evidence']);
     }
 
     public function test_not_started_non_carryover_pending_and_active_books_are_not_mutated(): void
     {
-        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command(0) + ['category' => 'customer_refund', 'evidence' => 'x']));
+        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command(0) + ['category' => 'receipt', 'evidence' => 'x']));
         self::assertNull($this->book());
         self::assertSame(0, $this->evidenceActions()->count());
         $this->start();
@@ -162,14 +162,14 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
         foreach (['pending', 'active'] as $status) {
             Db::name('finance_opening_book')->where('tenant_id', self::EVIDENCE_TENANT)->update(['status' => $status]);
             $before = $this->book();
-            self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command((int)$before['version']) + ['category' => 'customer_refund', 'evidence' => 'x']));
+            self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command((int)$before['version']) + ['category' => 'receipt', 'evidence' => 'x']));
             self::assertSame($before, $this->book());
         }
         $reviews = json_decode($original['reviews'], true);
         $reviews['_guide']['mode'] = 'zero';
         Db::name('finance_opening_book')->where('tenant_id', self::EVIDENCE_TENANT)->update(['status' => 'draft', 'reviews' => $this->json($reviews)]);
         $before = $this->book();
-        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command((int)$before['version']) + ['category' => 'customer_refund', 'evidence' => 'x']));
+        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command((int)$before['version']) + ['category' => 'receipt', 'evidence' => 'x']));
         self::assertSame($before, $this->book());
         self::assertSame(0, $this->evidenceActions()->count());
     }
@@ -178,9 +178,9 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
     {
         $guide = $this->start();
         $before = $this->book();
-        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command(0) + ['category' => 'customer_refund', 'evidence' => 'x']));
+        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($this->command(0) + ['category' => 'receipt', 'evidence' => 'x']));
         self::assertStringContainsString('已更新', FinanceSetupLogic::getError());
-        $payload = $this->command((int)$guide['opening']['version']) + ['category' => 'customer_refund', 'evidence' => 'x'];
+        $payload = $this->command((int)$guide['opening']['version']) + ['category' => 'receipt', 'evidence' => 'x'];
         $this->prepareCustomerReportRequestContext(self::EVIDENCE_OTHER_TENANT);
         self::assertFalse(FinanceSetupLogic::saveGuideEvidence($payload));
         self::assertStringContainsString('门店已变化', FinanceSetupLogic::getError());
@@ -189,56 +189,55 @@ final class FinanceGuideEvidenceWorkflowTest extends TestCase
         self::assertSame($before, $this->book());
     }
 
-    public function test_prepare_and_salary_permissions_are_checked_before_new_writes_and_receipt_replays(): void
+    public function test_prepare_permission_is_checked_and_retired_salary_cannot_be_reopened(): void
     {
         $this->start();
         $employee = $this->employee(['finance.opening.prepare']);
         $this->asEmployee();
         $payload = $this->command((int)$this->book()['version']) + ['category' => 'salary', 'evidence' => '工资私密说明'];
         self::assertFalse(FinanceSetupLogic::saveGuideEvidence($payload));
-        self::assertStringContainsString('工资', FinanceSetupLogic::getError());
+        self::assertStringContainsString('分类', FinanceSetupLogic::getError());
         self::assertSame(0, $this->evidenceActions()->count());
         $this->grant($employee, 'finance.salary.view');
-        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($payload), '仅工资查看权限不能保存工资说明');
         $this->grant($employee, 'finance.opening.salary.prepare');
-        self::assertNotFalse(FinanceSetupLogic::saveGuideEvidence($payload), FinanceSetupLogic::getError());
+        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($payload));
         $before = $this->book();
-        Db::name('employee_permission')->where('employee_id', $employee)->where('tenant_id', self::EVIDENCE_TENANT)->where('permission_key', 'finance.opening.salary.prepare')->delete();
-        self::assertFalse(FinanceSetupLogic::saveGuideEvidence($payload), '工资准备权限撤销后不能重放工资原回执');
-        $other = $this->command((int)$before['version']) + ['category' => 'customer_refund', 'evidence' => '普通说明'];
+        $other = $this->command((int)$before['version']) + ['category' => 'receipt', 'evidence' => '普通说明'];
         self::assertNotFalse(FinanceSetupLogic::saveGuideEvidence($other), FinanceSetupLogic::getError());
         $before = $this->book();
         Db::name('employee_permission')->where('employee_id', $employee)->where('tenant_id', self::EVIDENCE_TENANT)->where('permission_key', 'finance.opening.prepare')->delete();
         self::assertFalse(FinanceSetupLogic::saveGuideEvidence($other), '一般准备权限撤销后不能重放普通说明回执');
         self::assertSame($before, $this->book());
-        self::assertSame(2, $this->evidenceActions()->count());
+        self::assertSame(1, $this->evidenceActions()->count());
     }
 
-    public function test_non_salary_replay_filters_salary_data_under_current_view_permissions(): void
+    public function test_nonowner_replay_excludes_retired_record_metadata(): void
     {
         $this->start();
-        $employee = $this->employee(['finance.opening.prepare', 'finance.salary.view', 'finance.opening.salary.prepare']);
+        $this->employee(['finance.opening.prepare']);
+        $reviews = $this->reviews();
+        $reviews['_editors']['tenant_admin:' . self::ADMIN_ID]['payment:loan'] = [
+            'form' => ['category' => 'payment','details' => ['purpose' => 'loan'],'remark' => '老板原稿'],
+        ];
+        Db::name('finance_opening_book')->where('tenant_id', self::EVIDENCE_TENANT)->update(['reviews'=>$this->json($reviews)]);
+        $owner = FinanceSetupLogic::openingGuide();
+        self::assertSame([['title'=>'尚未还清的借款','kind'=>'draft']],$owner['opening']['retired_preparation_records']);
         $this->asEmployee();
-        $saved = FinanceSetupLogic::saveGuideEvidence($this->command((int)$this->book()['version']) + ['category' => 'salary', 'evidence' => 'SALARY-SECRET-EVIDENCE']);
-        self::assertNotFalse($saved, FinanceSetupLogic::getError());
-        $payload = $this->command((int)$this->book()['version']) + ['category' => 'customer_refund', 'evidence' => '普通说明'];
-        $full = FinanceSetupLogic::saveGuideEvidence($payload);
-        self::assertNotFalse($full, FinanceSetupLogic::getError());
-        self::assertStringContainsString('SALARY-SECRET-EVIDENCE', $this->json($full));
-        Db::name('employee_permission')->where('employee_id', $employee)->where('tenant_id', self::EVIDENCE_TENANT)->where('permission_key', 'finance.salary.view')->delete();
-        $filtered = FinanceSetupLogic::saveGuideEvidence($payload);
-        self::assertNotFalse($filtered, FinanceSetupLogic::getError());
-        self::assertStringNotContainsString('SALARY-SECRET-EVIDENCE', $this->json($filtered));
-        self::assertSame('restricted', array_column($filtered['cards'], null, 'key')['salary']['state']);
-        self::assertSame($full['opening']['version'], $filtered['opening']['version']);
-        self::assertSame(2, $this->evidenceActions()->count());
+        $payload = $this->command((int)$owner['opening']['version']) + ['category' => 'receipt', 'evidence' => '普通说明'];
+        $first = FinanceSetupLogic::saveGuideEvidence($payload);
+        self::assertNotFalse($first, FinanceSetupLogic::getError());
+        self::assertArrayNotHasKey('retired_preparation_records',$first['opening']);
+        $replay = FinanceSetupLogic::saveGuideEvidence($payload);
+        self::assertNotFalse($replay, FinanceSetupLogic::getError());
+        self::assertArrayNotHasKey('retired_preparation_records',$replay['opening']);
+        self::assertStringNotContainsString('老板原稿', $this->json($replay));
     }
 
     public function test_receipt_insert_failure_rolls_back_note_and_version_then_original_payload_can_retry(): void
     {
         $this->start();
         $before = $this->book();
-        $payload = $this->command((int)$before['version']) + ['category' => 'customer_refund', 'evidence' => '事务内说明'];
+        $payload = $this->command((int)$before['version']) + ['category' => 'receipt', 'evidence' => '事务内说明'];
         // 临时约束仅拒绝本专属租户的本次操作，模拟写说明后、提交成功回执前的数据库失败。
         // 不建立需 SUPER/binlog 配置变更的触发器，不调整测试库安全设置。
         $constraint = 'chk_evidence_test_receipt_failure';

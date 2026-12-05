@@ -9,21 +9,22 @@ use think\facade\Db;
 /** 原月结事项不改写；当前进度只由对应业务的正式核实记录投影。 */
 final class FinancePeriodFollowups
 {
-    public static function read(string $month, bool $managedRead = false): array
+    public static function read(string $month): array
     {
-        if (!$managedRead) { FinanceAccess::require('', true); } $tenant = FinanceAccess::tenant();
+        FinanceAccess::require('', true);
+        $tenant = FinanceAccess::tenant();
         $period = Db::name('finance_period')->where('tenant_id', $tenant)->where('month', $month)->find();
         if (!$period) { throw new \DomainException('请先选择本门店已结账月份'); }
-        $snapshot = FinanceValue::decode($period['snapshot']);
+        $snapshot = FinanceReports::visible(FinanceValue::decode($period['snapshot']));
         if (!array_key_exists('unresolved', $snapshot)) { throw new \DomainException('原月份缺少权威遗留清单，不能按当前状态补造历史'); }
         $items = []; $summary = ['total' => count($snapshot['unresolved']), 'pending' => 0, 'partial' => 0, 'resolved' => 0];
         foreach ($snapshot['unresolved'] as $original) {
             $current = self::current($original, $month); $summary[$current['status']]++;
             $items[] = ['id' => $original['id'], 'original' => $original, 'current' => $current];
         }
-        return ['tenant_id' => $tenant, 'month' => $month, 'original_mode' => $snapshot['mode'] ?? $period['status'],
+        return FinanceReports::visible(['tenant_id' => $tenant, 'month' => $month, 'original_mode' => $snapshot['mode'] ?? $period['status'],
             'original_verification' => $snapshot['reports']['profit']['verification'] ?? null, 'items' => $items, 'summary' => $summary,
-            'all_resolved' => $summary['pending'] === 0 && $summary['partial'] === 0];
+            'all_resolved' => $summary['pending'] === 0 && $summary['partial'] === 0]);
     }
 
     private static function current(array $item, string $month): array

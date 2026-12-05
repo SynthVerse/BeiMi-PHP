@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace tests\unit;
 
 use app\api\jxc\logic\SalesSettlementLogic;
-use app\api\jxc\logic\WorkforceLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
 
@@ -510,25 +509,16 @@ final class SalesSettlementWorkflowTest extends TestCase
         self::assertSame('6.00', (string)Db::name('sales_order')->where('id', $fixture['order_id'])->value('rounding_amount'));
     }
 
-    public function test_rounding_requires_highest_authority_even_when_employee_can_bill(): void
+    public function test_non_owner_cannot_confirm_sales_settlement(): void
     {
         $fixture = $this->pendingOrderFixture('2.0000');
-        $employee = WorkforceLogic::saveEmployee([
-            'name' => '普通结算员', 'mobile' => '13800009921', 'bind_user_id' => 996921, 'is_enabled' => 1,
-            'process_ids' => [], 'permission_keys' => ['settlement.bill'],
-        ]);
-        self::assertNotFalse($employee, WorkforceLogic::getError());
-        Db::execute('CREATE TABLE IF NOT EXISTS `la_user_session` ('
-            . '`id` int unsigned NOT NULL AUTO_INCREMENT, `user_id` int unsigned NOT NULL DEFAULT 0, '
-            . '`token` varchar(128) NOT NULL DEFAULT \'\', `expire_time` int unsigned NOT NULL DEFAULT 0, '
-            . '`update_time` int unsigned NOT NULL DEFAULT 0, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID];
+        request()->jxcFromUserToken = true;
         request()->adminId = 0;
         request()->userId = 996921;
 
-        $payload = $this->settlementPayload($fixture, 'settlement-rounding-highest-only', '2.0000', '10.00', '1.00');
+        $payload = $this->settlementPayload($fixture, 'settlement-rounding-non-owner', '2.0000', '10.00', '1.00');
         self::assertFalse(SalesSettlementLogic::submit($payload));
-        self::assertSame('只有最高权限人员可以执行销售单抹零', SalesSettlementLogic::getError());
         self::assertSame(0, Db::name('sales_settlement_action')->where('order_id', $fixture['order_id'])->count());
         $this->prepareCustomerReportRequestContext();
     }

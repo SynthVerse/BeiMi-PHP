@@ -76,8 +76,7 @@ final class DeliveryInventoryLogic extends BaseLogic
     ): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.confirm')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tripReportId = $deliveryMethod === 'fixed_line_vehicle' ? (int)($params['trip_report_id'] ?? 0) : 0;
@@ -593,8 +592,7 @@ final class DeliveryInventoryLogic extends BaseLogic
     public static function detail(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.confirm')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $result = self::detailWithinTransaction((int)($params['id'] ?? 0));

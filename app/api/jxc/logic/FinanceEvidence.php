@@ -56,8 +56,7 @@ final class FinanceEvidence
         $row = Db::name('finance_evidence')->where('tenant_id', FinanceAccess::tenant())->where('id', $id)->find();
         if (!$row) { throw new \DomainException('截图不存在或不属于本门店'); }
         try {
-            if (in_array($row['document_type'], ['salary_expense', 'salary_payment', 'salary_adjustment'], true)) { FinanceDocumentPolicy::read($row['document_type']); }
-            else { FinanceDocumentPolicy::authorize($row['document_type']); }
+            FinanceDocumentPolicy::authorize($row['document_type']);
         } catch (\DomainException $error) { throw FinanceBusinessException::forRead($error); }
         $snapshot = FinanceValue::decode($row['snapshot']);
         $key = $snapshot['storage_key'] ?? '';

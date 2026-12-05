@@ -104,8 +104,10 @@ final class FinanceAccountLifecycle
         }
         foreach (['finance_source', 'finance_opening_source'] as $table) {
             if (!isset($schema[$table])) { continue; }
-            $snapshotField = $table === 'finance_opening_source' ? 'source_snapshot' : 'snapshot';
-            foreach (Db::name($table)->where('tenant_id', $this->tenantId)->whereIn('category', self::ACCOUNT_CATEGORIES)->field('subject_id,' . $snapshotField)->cursor() as $row) {
+            $opening = $table === 'finance_opening_source';
+            $snapshotField = $opening ? 'source_snapshot' : 'snapshot';
+            $categories = $opening ? ['account'] : self::ACCOUNT_CATEGORIES;
+            foreach (Db::name($table)->where('tenant_id', $this->tenantId)->whereIn('category', $categories)->field('subject_id,' . $snapshotField)->cursor() as $row) {
                 $this->block((int)$row['subject_id'], '已有确认的期初或资金来源记录');
                 $this->blockJson(FinanceValue::decode($row[$snapshotField]), '已有确认的期初或资金来源记录');
             }
@@ -127,22 +129,19 @@ final class FinanceAccountLifecycle
             foreach (Db::name('finance_period')->where('tenant_id', $this->tenantId)->field('snapshot')->cursor() as $row) { $this->blockJson(FinanceValue::decode($row['snapshot']), '已有月结快照引用'); }
         }
         if ($this->book['status'] === 'active') { $this->blockJson(FinanceValue::decode($this->book['confirmed_snapshot'] ?? '{}'), '已有确认的期初记录'); }
-        $items = Db::name('finance_opening_item')->where('tenant_id', $this->tenantId)->whereIn('category', self::ACCOUNT_CATEGORIES)->select()->toArray();
+        $items = Db::name('finance_opening_item')->where('tenant_id', $this->tenantId)->where('category', 'account')->select()->toArray();
         $details = Db::name('finance_opening_item_detail')->where('tenant_id', $this->tenantId)->column('details', 'opening_item_id');
         foreach ($items as $item) {
             $id = (int)$item['subject_id'];
-            if ($item['category'] === 'account' && $this->book['status'] !== 'active') { $this->draftIds[$id] = true; $this->draftItems[$id][] = (int)$item['id']; }
-            else { $this->block($id, '已有期初在途、待认领或已确认余额引用'); }
+            if ($this->book['status'] !== 'active') { $this->draftIds[$id] = true; $this->draftItems[$id][] = (int)$item['id']; }
+            else { $this->block($id, '已有确认的期初账户余额引用'); }
             if (isset($details[$item['id']])) { $this->blockJson(FinanceValue::decode($details[$item['id']]), '已有其他期初资料引用此账户'); }
         }
         foreach (FinanceValue::decode($this->book['reviews'])['_editors'] ?? [] as $drafts) {
             foreach ($drafts as $category => $draft) {
                 $form = $draft['form'] ?? [];
                 if ($category === 'account') { $id = (int)($form['subject_id'] ?? 0); if ($id > 0) { $this->draftIds[$id] = true; } }
-                else {
-                    if (in_array($category, self::ACCOUNT_CATEGORIES, true)) { $this->block((int)($form['subject_id'] ?? 0), '已有其他期初事项的未完成输入引用此账户'); }
-                    $this->blockJson($form, '已有其他期初事项的未完成输入引用此账户');
-                }
+                else { $this->blockJson($form, '已有其他期初事项的未完成输入引用此账户'); }
             }
         }
     }

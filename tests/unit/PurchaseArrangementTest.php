@@ -3,7 +3,7 @@ declare(strict_types=1);
 namespace tests\unit;
 use app\api\jxc\lists\SupplyOrderLists;
 use app\api\jxc\logic\ {
-    CustomerReportLogic,PurchasePlanLogic,FulfillmentTaskLogic,WorkforceLogic,WarehouseSkuBalanceService
+    CustomerReportLogic,PurchasePlanLogic,WarehouseSkuBalanceService
 };
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
@@ -20,7 +20,6 @@ final class PurchaseArrangementTest extends TestCase {
         $this->cleanCustomerReportData();
     }
     private function fixture(string $requirement=''):array {
-        WorkforceLogic::saveProcess(['name'=>'采购','trigger_type'=>'inventory_shortage','is_enabled'=>1,'sort'=>1]);
         $customer=$this->createCustomer('采购需求客户');
         $goods=$this->createCustomerReportGoods('采购鲈鱼','PURCHASE-V2');
         $warehouse=$this->createCustomerReportWarehouse('采购仓');

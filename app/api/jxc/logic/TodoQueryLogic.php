@@ -45,9 +45,9 @@ final class TodoQueryLogic extends BaseLogic
         $filters = self::filters($params);
         if ($filters === false) { return false; }
         $filterVersion = hash('sha256', json_encode($filters, JSON_UNESCAPED_SLASHES));
-        $scope = TodoPermissionScope::snapshot();
-        TodoPermissionScope::activate($scope);
-        $scopeVersion = TodoPermissionScope::version($scope);
+        $scope = TodoAccessScope::snapshot();
+        TodoAccessScope::activate($scope);
+        $scopeVersion = TodoAccessScope::version($scope);
         $cursor = self::decodeCursor((string)($params['cursor'] ?? ''), $scopeVersion, $branch, $filterVersion);
         if ($cursor === false) { return false; }
         $positions = $cursor['positions'] ?? [];
@@ -139,7 +139,7 @@ final class TodoQueryLogic extends BaseLogic
             $branchKnownCount = count($state['identities']);
             $branches[$name] = ['count' => $state['complete'] ? $branchKnownCount : null,
                 'known_count' => $branchKnownCount, 'complete' => $state['complete'],
-                'entry_visible' => $name !== 'task' || (bool)$scope['owner'] || in_array('task.view', (array)$scope['permissions'], true)];
+                'entry_visible' => $name !== 'task' || (bool)$scope['owner']];
         }
         $branches['task']['categories'] = [];
         foreach ($taskCategories as $source => $category) {

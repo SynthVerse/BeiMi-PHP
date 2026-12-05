@@ -36,10 +36,6 @@ final class FinanceDocumentPolicy
         'equipment_refund_adjustment' => ['title' => '设备退款约定调整', 'prepare' => 'finance.equipment.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
         'equipment_purchase' => ['title' => '设备购置额度确认', 'prepare' => 'finance.equipment.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
         'equipment_adjustment' => ['title' => '设备调价与取消未付', 'prepare' => 'finance.equipment.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
-        'salary_adjustment' => ['title' => '工资金额关联调整', 'prepare' => 'finance.salary.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => [], 'direction' => 'none'],
-        'salary_expense' => ['title' => '外部最终工资确认', 'prepare' => 'finance.salary.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => [], 'direction' => 'none'],
-        'employee_expense_adjustment' => ['title' => '员工垫付关联调整', 'prepare' => 'finance.reimbursement.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => [], 'direction' => 'none'],
-        'employee_expense' => ['title' => '员工实际垫付确认', 'prepare' => 'finance.reimbursement.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => [], 'direction' => 'none'],
         'expense_recurring_correct' => ['title' => '周期费用月份关联更正', 'prepare' => 'finance.expense.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
         'expense_recurring_none' => ['title' => '周期费用本期不发生', 'prepare' => 'finance.expense.prepare', 'confirm' => 'finance.expense.confirm', 'owner' => false, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
         'expense_recurring_plan' => ['title' => '周期费用计划', 'prepare' => 'finance.expense.prepare', 'confirm' => 'finance.expense.confirm', 'owner' => false, 'subject' => 'vendor', 'sources' => [], 'direction' => 'none'],
@@ -79,8 +75,6 @@ final class FinanceDocumentPolicy
         'repayment_allocate' => ['title'=>'将已收货款分配到单据','prepare'=>'finance.receipt.prepare','confirm'=>'finance.receipt.confirm','owner'=>false,'subject'=>'customer','sources'=>['receivable'],'direction'=>'none'],
         'receipt' => ['title' => '客户收款', 'prepare' => 'finance.receipt.prepare', 'confirm' => 'finance.receipt.confirm', 'owner' => false, 'subject' => 'customer', 'sources' => ['receivable'], 'direction' => 'in'],
         'supplier_payment' => ['title' => '供应商 / 费用付款', 'prepare' => 'finance.payment.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => ['payable', 'expense_payable'], 'direction' => 'out'],
-        'salary_payment' => ['title' => '工资发放', 'prepare' => 'finance.salary.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => ['salary'], 'direction' => 'out'],
-        'reimbursement_payment' => ['title' => '垫付报销付款', 'prepare' => 'finance.reimbursement.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'employee', 'sources' => ['reimbursement'], 'direction' => 'out'],
         'equipment_payment' => ['title' => '设备购置付款', 'prepare' => 'finance.equipment.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'vendor', 'sources' => ['equipment'], 'direction' => 'out'],
         'customer_refund' => ['title' => '客户退款', 'prepare' => 'finance.refund.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'customer', 'sources' => ['customer_refund'], 'direction' => 'out'],
         'advance_refund' => ['title' => '预收退款', 'prepare' => 'finance.refund.prepare', 'confirm' => '', 'owner' => true, 'subject' => 'customer', 'sources' => ['advance'], 'direction' => 'out'],
@@ -95,21 +89,9 @@ final class FinanceDocumentPolicy
         return self::TYPES[$type] ?? throw new \DomainException('不支持的财务业务类型');
     }
 
-    public static function employeeModuleDeferred(string $type): bool
-    {
-        return FinanceAccess::userIdentity() && (self::TYPES[$type]['subject'] ?? '') === 'employee';
-    }
-
     public static function authorize(string $type, bool $confirm = false): array
     {
         $policy = self::type($type);
-        if (self::employeeModuleDeferred($type)) {
-            throw FinanceBusinessException::classified('本版尚未开放员工专项记账', 'FINANCE_ACTION_FORBIDDEN');
-        }
-        if (in_array($type, ['salary_payment', 'salary_expense', 'salary_adjustment'], true)) {
-            try { FinanceAccess::require('finance.salary.view'); }
-            catch (\DomainException $error) { throw FinanceBusinessException::forRead($error); }
-        }
         if ($confirm) { FinanceAccess::require($policy['confirm'], $policy['owner']); }
         elseif (!FinanceAccess::has($policy['prepare']) && !($policy['confirm'] && FinanceAccess::has($policy['confirm']))) { FinanceAccess::require($policy['prepare']); }
         return $policy;
@@ -118,11 +100,7 @@ final class FinanceDocumentPolicy
     public static function read(string $type): array
     {
         try {
-            if (self::employeeModuleDeferred($type)) {
-                throw FinanceBusinessException::classified('本版尚未开放员工专项记账', 'FINANCE_ACTION_FORBIDDEN');
-            }
             if (in_array($type, ['inventory_count_start', 'inventory_count_cancel'], true) && FinanceAccess::has('finance.inventory.confirm')) { return self::type($type); }
-            if (in_array($type, ['salary_expense', 'salary_payment', 'salary_adjustment'], true)) { FinanceAccess::require('finance.salary.view'); return self::type($type); }
             if ($type === 'sales_batch' && FinanceAccess::has('settlement.view')) { return self::type($type); }
             return self::authorize($type);
         } catch (\DomainException $error) { throw FinanceBusinessException::forRead($error); }

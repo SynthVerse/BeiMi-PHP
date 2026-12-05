@@ -10,6 +10,9 @@ use think\facade\Db;
 final class FinanceReports
 {
     public const TYPES = ['profit' => '经营利润', 'cash' => '资金收支', 'customer' => '客户往来', 'vendor' => '供应商往来', 'expense' => '费用分析', 'inventory' => '库存与损耗'];
+    private const RETIRED_EMPLOYEE_TYPES = ['salary_expense', 'salary_adjustment', 'salary_payment', 'employee_expense',
+        'employee_expense_adjustment', 'reimbursement_payment'];
+    private const RETIRED_EMPLOYEE_SOURCES = ['salary', 'reimbursement'];
 
     public static function kind(array $params): string
     {
@@ -25,13 +28,13 @@ final class FinanceReports
         return $kind;
     }
 
-    public static function monthly(FinanceLedger $ledger, array $params, bool $managedRead = false): array
+    public static function monthly(FinanceLedger $ledger, array $params): array
     {
         $month = FinanceValue::text($params['month'] ?? date('Y-m'), 7);
         if (!preg_match('/^[0-9]{4}-(0[1-9]|1[0-2])$/D', $month)) { throw new \DomainException('请选择有效报表月份'); }
         $activation = (string)Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->value('activation_date');
         if ($month < substr($activation, 0, 7) || $month > date('Y-m')) { throw new \DomainException('报表月份须在启用月与当前月之间'); }
-        $kind = $managedRead ? self::kind($params) : self::authorize($params);
+        $kind = self::authorize($params);
         $cutoff = min(date('Y-m-d'), date('Y-m-t', strtotime($month . '-01')));
         $period = Db::name('finance_period')->where('tenant_id', FinanceAccess::tenant())->where('month', $month)->find();
         if ($period) {
@@ -88,17 +91,98 @@ final class FinanceReports
 
     private static function money(string $value): string { return bcadd($value, bccomp($value, '0', 6) < 0 ? '-0.005' : '0.005', 2); }
 
+    public static function customerReportMargin(int $reportId): ?array
+    {
+        if (!FinanceAccess::has('finance.report.profit.view')) { return null; }
+        $tenant = FinanceAccess::tenant();
+        return Db::transaction(static function () use ($tenant, $reportId): ?array {
+            $deliveries = Db::name('fulfillment_delivery_item')->alias('d')
+                ->join('fulfillment_delivery_event e', "e.id=d.delivery_event_id AND e.tenant_id=d.tenant_id AND e.status='completed'")
+                ->leftJoin('finance_sales_group_coverage c', 'c.delivery_item_id=d.id AND c.tenant_id=d.tenant_id')
+                ->where('d.tenant_id', $tenant)->where('d.report_id', $reportId)->where('d.sales_order_id', '>', 0)
+                ->field('d.id,d.sales_order_id,d.warehouse_id,d.sku_id,d.inventory_base_quantity,d.actual_delivery_weight,c.document_id')
+                ->order('d.id')->select()->toArray();
+            if (!$deliveries) { return null; }
+
+            $current = array_column($deliveries, 'document_id', 'id');
+            $documentIds = array_unique(array_filter($current));
+            $documents = $documentIds ? Db::name('finance_document')->where('tenant_id', $tenant)->where('status', 'confirmed')
+                ->whereIn('id', $documentIds)->column('confirmed_result', 'id') : [];
+            $lines = [];
+            $creditedReturns = [];
+            $revenue = '0.00';
+            foreach ($documents as $documentId => $snapshot) {
+                foreach (FinanceValue::decode($snapshot)['lines'] ?? [] as $line) {
+                    $group = (int)$line['delivery_item_id'];
+                    if ((int)($current[$group] ?? 0) !== (int)$documentId) { continue; }
+                    $revenue = bcadd($revenue, $line['net_amount'], 2);
+                    foreach ($line['return_adjustments'] ?? [] as $adjustment) {
+                        $creditedReturns[(int)$adjustment['return_document_id']] = true;
+                    }
+                    $lines[$group] = array_intersect_key($line, array_flip(['report_item_id', 'delivery_item_id', 'price_unit_id',
+                        'price_unit_name', 'price', 'packed_quantity', 'settlement_quantity', 'quantity_difference', 'quantity_difference_amount', 'net_amount']));
+                }
+            }
+            if (count($lines) !== count($deliveries)) { $revenue = null; }
+            $orders = array_unique(array_column($deliveries, 'sales_order_id'));
+            $replaced = Db::name('finance_correction')->where('tenant_id', $tenant)->field('original_document_id')->buildSql();
+            $returns = Db::name('finance_customer_return')->where('tenant_id', $tenant)->whereIn('sales_order_id', $orders)
+                ->whereRaw('document_id NOT IN ' . $replaced)->field('document_id,sales_order_id,original_warehouse_id,sku_id,quantity')->select()->toArray();
+            $returnsPending = (bool)array_diff(array_column($returns, 'document_id'), array_keys($creditedReturns));
+            $salesCost = self::customerReportSalesCost($tenant, $deliveries, $orders, $returns);
+            return ['revenue' => $revenue, 'sales_cost' => $salesCost, 'cost_pending' => $salesCost === null,
+                'return_settlement_pending' => $returnsPending,
+                'gross_profit' => !$returnsPending && $revenue !== null && $salesCost !== null ? bcsub($revenue, $salesCost, 2) : null,
+                'lines' => array_values($lines)];
+        });
+    }
+
+    /** 原销售去向含后续补价和退回；实物没有完整成本依据时，不能把缺额按零成本计入毛利。 */
+    private static function customerReportSalesCost(int $tenant, array $deliveries, array $orders, array $returns): ?string
+    {
+        $expected = [];
+        foreach ($deliveries as $delivery) {
+            $key = 'sales_order:' . $delivery['sales_order_id'] . ':' . $delivery['warehouse_id'] . ':' . $delivery['sku_id'];
+            $quantity = $delivery['inventory_base_quantity'] ?? $delivery['actual_delivery_weight'];
+            if ($quantity === null) { return null; }
+            $expected[$key] = bcadd($expected[$key] ?? '0', $quantity, 12);
+        }
+        foreach ($returns as $return) {
+            $key = 'sales_order:' . $return['sales_order_id'] . ':' . $return['original_warehouse_id'] . ':' . $return['sku_id'];
+            if (isset($expected[$key])) { $expected[$key] = bcsub($expected[$key], $return['quantity'], 12); }
+        }
+
+        $references = array_map(static fn($id) => 'sales_order:' . $id, $orders);
+        $effects = Db::name('finance_cost_effect')->alias('e')
+            ->leftJoin('finance_cost_origin o', 'o.tenant_id=e.tenant_id AND o.origin_key=e.origin_key')
+            ->where('e.tenant_id', $tenant)->where('e.bucket', 'sale')->whereIn('e.reference', $references)
+            ->field('e.reference,e.warehouse_id,e.sku_id,o.current_amount,SUM(e.quantity_delta) AS quantity,SUM(e.value_delta) AS amount')
+            ->group('e.reference,e.warehouse_id,e.sku_id,e.origin_key,o.current_amount')->select()->toArray();
+        $cost = '0.000000';
+        $quantities = [];
+        foreach ($effects as $effect) {
+            $key = $effect['reference'] . ':' . $effect['warehouse_id'] . ':' . $effect['sku_id'];
+            if (!isset($expected[$key])) { continue; }
+            if ($effect['current_amount'] === null && bccomp($effect['quantity'], '0', 12) !== 0) { return null; }
+            $quantities[$key] = bcadd($quantities[$key] ?? '0', $effect['quantity'], 12);
+            $cost = bcadd($cost, $effect['amount'], 6);
+        }
+        foreach ($expected as $key => $quantity) {
+            if (!isset($quantities[$key]) || bccomp($quantity, $quantities[$key], 12) !== 0) { return null; }
+        }
+        return self::money($cost);
+    }
+
     private static function cash(string $month): array
     {
         $tenant = FinanceAccess::tenant(); $accounts = [];
         foreach (Db::name('finance_account')->where('tenant_id', $tenant)->order('id')->select()->toArray() as $account) {
             $accounts[(int)$account['id']] = ['account_id' => (int)$account['id'], 'name' => $account['name'], 'account_type' => $account['account_type'], 'opening' => '0.00', 'change' => '0.00', 'closing' => '0.00'];
         }
-        $opening = Db::name('finance_opening_source')->where('tenant_id', $tenant)->whereIn('category', ['account', 'transit'])->where('activation_date', '<=', date('Y-m-t', strtotime($month . '-01')))->order('id')->select()->toArray();
+        $opening = Db::name('finance_opening_source')->where('tenant_id', $tenant)->where('category', 'account')->where('activation_date', '<=', date('Y-m-t', strtotime($month . '-01')))->order('id')->select()->toArray();
         $transit = ['opening' => '0.00', 'change' => '0.00', 'closing' => '0.00'];
         foreach ($opening as $source) {
-            if ($source['category'] === 'account') { $accounts[(int)$source['subject_id']]['opening'] = bcadd($accounts[(int)$source['subject_id']]['opening'], $source['amount'], 2); }
-            else { $transit['opening'] = bcadd($transit['opening'], $source['amount'], 2); }
+            $accounts[(int)$source['subject_id']]['opening'] = bcadd($accounts[(int)$source['subject_id']]['opening'], $source['amount'], 2);
         }
         $entries = Db::name('finance_entry')->where('tenant_id', $tenant)->whereIn('metric', ['cash', 'transit'])->where('posting_month', '<=', $month)->order('id')->select()->toArray();
         $period = [];
@@ -170,7 +254,7 @@ final class FinanceReports
     public static function closingBalances(string $month): array
     {
         FinanceAccess::require('', true);
-        return self::balances($month, ['receivable','unallocated_repayment','advance', 'customer_refund', 'recovery', 'payable', 'supplier_refund', 'expense_payable', 'expense_refund', 'salary', 'reimbursement', 'deferred', 'equipment', 'equipment_refund', 'unclaimed', 'transit', 'capital', 'loan', 'supplier_advance']);
+        return self::balances($month, ['receivable','unallocated_repayment','advance', 'customer_refund', 'recovery', 'payable', 'supplier_refund', 'expense_payable', 'expense_refund', 'deferred', 'equipment', 'equipment_refund', 'unclaimed', 'transit', 'capital', 'loan', 'supplier_advance']);
     }
 
     private static function balances(string $month, array $categories): array
@@ -180,13 +264,15 @@ final class FinanceReports
         $advanceMovements = in_array('advance', $categories, true) ? FinanceAdvanceRevisions::reportMovements($tenant) : [];
         $sources = []; $periodMovements = [];
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $prefix => $table) {
-            foreach (Db::name($table)->where('tenant_id', $tenant)->whereIn('category', $categories)->order('id')->select()->toArray() as $row) {
+            $query = FinanceOpeningSourceCategory::constrain(Db::name($table)->where('tenant_id', $tenant), $prefix, $categories);
+            foreach ($query->order('id')->select()->toArray() as $row) {
                 $snapshot = FinanceValue::decode($row[$prefix === 'o' ? 'source_snapshot' : 'snapshot']);
+                $category = $prefix === 'o' ? FinanceOpeningSourceCategory::semantic(['category' => $row['category'], 'details' => $snapshot['details'] ?? []]) : $row['category'];
                 $posting = $snapshot['posting_month'] ?? ($prefix === 'o' ? substr($row['activation_date'], 0, 7) : max($activation, substr($row['business_date'] ?? $activation, 0, 7), $documentMonths[$row['document_id']] ?? $activation));
                 $ref = $prefix . ':' . $row['id'];
                 $movements = array_filter($advanceMovements[$ref] ?? [], static fn (array $movement): bool => $movement['posting_month'] <= $month);
                 if ($posting > $month && !$movements) { continue; }
-                $sources[$ref] = ['reference' => $ref, 'category' => $row['category'], 'subject_id' => (int)$row['subject_id'], 'subject_name' => $snapshot['subject_name'] ?? '',
+                $sources[$ref] = ['reference' => $ref, 'category' => $category, 'subject_id' => (int)$row['subject_id'], 'subject_name' => $snapshot['subject_name'] ?? '',
                     'document_id' => $prefix === 'o' ? null : (int)$row['document_id'], 'business_date' => $prefix === 'o' ? ($snapshot['historical_date'] ?? null) : $row['business_date'], 'posting_month' => $posting, 'snapshot' => $snapshot,
                     'opening' => $prefix === 'o' || $posting < $month ? $row['amount'] : '0.00', 'new_sources' => $prefix === 'n' && $posting === $month ? $row['amount'] : '0.00', 'entries_change' => '0.00', 'closing' => $posting <= $month ? $row['amount'] : '0.00'];
                 foreach ($movements as $movement) {
@@ -266,7 +352,7 @@ final class FinanceReports
             $categories[$key]['amount'] = bcadd($categories[$key]['amount'], $entry['amount'], 2); $total = bcadd($total, $entry['amount'], 2);
         } unset($entry);
         return ['summary' => ['amount' => $total], 'categories' => array_values($categories), 'entries' => $entries,
-            'obligations' => self::balances($month, ['expense_payable', 'expense_refund', 'salary', 'reimbursement', 'deferred', 'equipment', 'equipment_refund'])];
+            'obligations' => self::balances($month, ['expense_payable', 'expense_refund', 'deferred', 'equipment', 'equipment_refund'])];
     }
 
     private static function inventory(string $month): array
@@ -310,21 +396,22 @@ final class FinanceReports
             'summary' => ['known_loss_cost' => self::money($lossTotal), 'loss_cost' => $pendingLoss ? null : self::money($lossTotal), 'loss_cost_pending' => $pendingLoss]];
     }
 
-    private static function visible(array $report): array
+    /** 已结账汇总保持原金额，工资及员工垫付的专用组成不再公开。 */
+    public static function visible(array $report): array
     {
-        $salaryVisible = FinanceAccess::has('finance.salary.view'); $fundsVisible = FinanceAccess::owner();
-        if ($salaryVisible && $fundsVisible) { return array_replace($report, ['salary_details_visible' => true, 'funds_details_visible' => true]); }
+        unset($report['salary_details_visible'], $report['funds_details_visible']);
         $tenant = FinanceAccess::tenant();
-        $privateTypes = array_merge($salaryVisible ? [] : ['salary_expense', 'salary_adjustment', 'salary_payment'], $fundsVisible ? [] : FinanceFunds::TYPES);
-        $privateCategories = array_merge($salaryVisible ? [] : ['salary'], $fundsVisible ? [] : ['capital', 'loan', 'supplier_advance']);
-        $documents = array_fill_keys(Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('type', $privateTypes)->column('id'), true);
+        $documents = array_fill_keys(Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('type', self::RETIRED_EMPLOYEE_TYPES)->column('id'), true);
         $sources = [];
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $prefix => $table) {
-            foreach (Db::name($table)->where('tenant_id', $tenant)->whereIn('category', $privateCategories)->column('id') as $id) { $sources[$prefix . ':' . $id] = true; }
+            $query = Db::name($table)->where('tenant_id', $tenant)->whereIn('category', self::RETIRED_EMPLOYEE_SOURCES);
+            foreach ($query->column('id') as $id) { $sources[$prefix . ':' . $id] = true; }
         }
-        $filter = static function (array $value) use (&$filter, $documents, $sources, $privateCategories, $salaryVisible): ?array {
-            if (isset($documents[$value['document_id'] ?? 0]) || isset($sources[$value['source_ref'] ?? $value['reference'] ?? ''])
-                || (in_array($value['category'] ?? '', $privateCategories, true) && isset($value['subject_id'])) || (!$salaryVisible && ($value['details']['salary_private'] ?? false))) { return null; }
+        $filter = static function (array $value) use (&$filter, $documents, $sources): ?array {
+            if (isset($documents[$value['document_id'] ?? $value['details']['document_id'] ?? 0])
+                || isset($sources[$value['source_ref'] ?? $value['details']['source'] ?? $value['reference'] ?? ''])
+                || in_array($value['category'] ?? '', self::RETIRED_EMPLOYEE_SOURCES, true)
+                || in_array($value['document_type'] ?? $value['type'] ?? $value['details']['type'] ?? '', self::RETIRED_EMPLOYEE_TYPES, true)) { return null; }
             $result = [];
             foreach ($value as $key => $part) {
                 $next = is_array($part) ? $filter($part) : $part;
@@ -333,6 +420,6 @@ final class FinanceReports
             }
             return array_is_list($value) ? array_values($result) : $result;
         };
-        return array_replace($filter($report), ['salary_details_visible' => $salaryVisible, 'funds_details_visible' => $fundsVisible]);
+        return $filter($report);
     }
 }

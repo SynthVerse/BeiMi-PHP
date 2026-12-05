@@ -20,9 +20,9 @@ final class FinancePeriodChecklist
         FinanceValue::date($month . '-01');
         if ($month < substr($activation, 0, 7) || $month > date('Y-m')) { throw new \DomainException('结账检查月份须在启用月与当前月之间'); }
         $cutoff = date('Y-m-t', strtotime($month . '-01')); $items = [];
-        foreach (['account','inventory','receivable','payable'] as $category) {
-            if (FinanceIntegration::openingPending($tenant, $category, $cutoff)) {
-                $items[] = self::item('opening_pending', $category, FinanceOpeningGuide::CARDS[$category][0] . '期初仍待核实', 'hard',
+        foreach (['account' => 'account', 'inventory' => 'inventory', 'receipt' => 'receivable', 'payment' => 'payable'] as $category => $settlement) {
+            if (FinanceIntegration::openingPending($tenant, $settlement, $cutoff)) {
+                $items[] = self::item('opening_pending', $category, FinanceOpeningContract::TITLES[$category] . '期初仍待核实', 'hard',
                     ['category' => $category, 'route' => '/sub-finance/preparation/index']);
             }
         }
@@ -46,7 +46,7 @@ final class FinancePeriodChecklist
             } while ($transits['transfer_has_more']);
         }
         foreach (Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('status', ['draft', 'pending'])->order('id')->select()->toArray() as $document) {
-            if (FinanceDocumentPolicy::employeeModuleDeferred($document['type'])) { continue; }
+            if (!isset(FinanceDocumentPolicy::TYPES[$document['type']])) { continue; }
             $payload = FinanceValue::decode($document['payload']); $businessMonth = null;
             $monthKeys = $document['type'] === 'expense_recurring_plan_change' ? ['effective_month'] : ['month', 'benefit_month', 'actual_date', 'service_start'];
             foreach ($monthKeys as $key) {
@@ -106,6 +106,9 @@ final class FinancePeriodChecklist
             $route = ($source['cost_basis_pending'] ?? null) === 'pre_cutoff_sales_return'
                 ? '/sub-finance/inventory/cost?type=legacy_return_cost&stock_flow_id=' . (int)$source['stock_flow_id']
                 : '/sub-finance/business/index?type=purchase_settlement';
+            if (($source['customer_return_loss_recognized'] ?? false) === true) {
+                $route = '/sub-finance/inventory/cost?type=legacy_return_cost&loss_document_id=' . (int)$source['return_document_id'];
+            }
             if (preg_match('/^inventory-count-gain:(\d+):/', $origin['origin_key'], $match)) {
                 $route = '/sub-finance/inventory/review?type=inventory_count_review&count_result_document_id=' . $match[1];
             }
@@ -141,15 +144,13 @@ final class FinancePeriodChecklist
                     $estimate + ['document_id' => (int)$bill['document_id'], 'route' => '/sub-finance/expense/edit?type=expense&id=' . $bill['document_id']]); }
             }
         }
-        foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-            foreach (Db::name($table)->where('tenant_id', $tenant)->where('category', 'deferred')->order('id')->column('id') as $id) {
-                $reference = $kind . ':' . $id; $source = $ledger->source($reference);
-                foreach ($source['snapshot']['details']['schedule'] ?? [] as $part) {
-                    if ($part['month'] !== $month || bccomp($part['amount'], '0', 2) === 0) { continue; }
-                    $confirmed = FinanceDeferredAmortizations::months($reference)[$month] ?? null;
-                    if (($confirmed['status'] ?? null) !== 'confirmed') { $items[] = self::item('deferred_amortization', $reference . ':' . $month, '本月待摊计划尚未确认摊销', 'blocking',
-                        ['source' => $reference, 'subject_id' => $source['subject_id'], 'month' => $month, 'amount' => $part['amount'], 'route' => '/sub-finance/expense/deferred?type=deferred_amortization&subject_id=' . $source['subject_id'] . '&source=' . rawurlencode($reference)]); }
-                }
+        foreach (Db::name('finance_source')->where('tenant_id', $tenant)->where('category', 'deferred')->order('id')->column('id') as $id) {
+            $reference = 'n:' . $id; $source = $ledger->source($reference);
+            foreach ($source['snapshot']['details']['schedule'] ?? [] as $part) {
+                if ($part['month'] !== $month || bccomp($part['amount'], '0', 2) === 0) { continue; }
+                $confirmed = FinanceDeferredAmortizations::months($reference)[$month] ?? null;
+                if (($confirmed['status'] ?? null) !== 'confirmed') { $items[] = self::item('deferred_amortization', $reference . ':' . $month, '本月待摊计划尚未确认摊销', 'blocking',
+                    ['source' => $reference, 'subject_id' => $source['subject_id'], 'month' => $month, 'amount' => $part['amount'], 'route' => '/sub-finance/expense/deferred?type=deferred_amortization&subject_id=' . $source['subject_id'] . '&source=' . rawurlencode($reference)]); }
             }
         }
     }

@@ -14,8 +14,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function saveSchedule(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['id'] ?? 0);
@@ -110,8 +109,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function createTrip(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $tripDate = self::dateValue((string)($params['trip_date'] ?? ''));
@@ -381,8 +379,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function recordPackages(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['trip_report_id'] ?? 0);
@@ -461,8 +458,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function returnReroutedToPending(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['trip_report_id'] ?? 0);
@@ -568,8 +564,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function departTrip(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['trip_id'] ?? 0);
@@ -626,8 +621,7 @@ final class LineVehicleLogic extends BaseLogic
     public static function reroute(array $params): array|false
     {
         self::clearError();
-        if (!WorkforceLogic::requirePermission('delivery.line.manage')) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         $id = (int)($params['trip_report_id'] ?? 0);
@@ -826,8 +820,7 @@ final class LineVehicleLogic extends BaseLogic
 
     private static function requireViewPermission(): bool
     {
-        if (!WorkforceLogic::requireAnyPermission(['delivery.line.manage', 'delivery.confirm', 'task.view'])) {
-            self::setError(WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
             return false;
         }
         return true;

@@ -16,7 +16,8 @@ final class FinanceStatementSnapshot
         $categories = $supplier ? ['payable', 'expense_payable', 'supplier_refund', 'expense_refund', 'supplier_advance'] : ['receivable','unallocated_repayment','advance','customer_refund','recovery']; $sources = []; $balances = []; $movements = [];
         foreach ($categories as $category) { $balances[$category] = ['opening' => '0.00', 'change' => '0.00', 'closing' => '0.00']; }
         foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-            $rows = Db::name($table)->where('tenant_id', $tenant)->where('subject_id', $customer)->whereIn('category', $categories)->order('id')->limit(5001)->select()->toArray();
+            $query = Db::name($table)->where('tenant_id', $tenant)->where('subject_id', $customer);
+            $rows = FinanceOpeningSourceCategory::constrain($query, $kind, $categories)->order('id')->limit(5001)->select()->toArray();
             if (count($rows) > 5000) { throw new \DomainException('客户来源超过单次对账容量，请联系管理员分段归档后处理'); }
             $references = array_map(static fn(array $row): string => $kind . ':' . $row['id'], $rows);
             $dues = FinanceDueDates::forSources($tenant, $references); $revisions = FinanceAdvanceRevisions::latest($tenant, $references);
@@ -25,16 +26,17 @@ final class FinanceStatementSnapshot
                 $date = $kind === 'o' ? $activation : ($revision['new_business_date'] ?? $row['business_date'] ?? $activation);
                 if ($date > $to) { continue; }
                 $data = FinanceValue::decode($row[$kind === 'o' ? 'source_snapshot' : 'snapshot']);
+                $category = $kind === 'o' ? FinanceOpeningSourceCategory::semantic(['category' => $row['category'], 'details' => $data['details'] ?? []]) : $row['category'];
                 $amount = $revision['new_amount'] ?? $row['amount'];
-                $source = ['reference' => $ref, 'category' => $row['category'], 'subject_id' => (int)$row['subject_id'], 'snapshot' => $data,
+                $source = ['reference' => $ref, 'category' => $category, 'subject_id' => (int)$row['subject_id'], 'snapshot' => $data,
                     'document_id' => $kind === 'o' ? null : (int)$row['document_id'], 'business_date' => $kind === 'o' ? ($data['historical_date'] ?? null) : $date,
                     'confirmed_amount' => $amount, 'original_amount' => $row['amount'], 'advance_revision' => (int)($revision['id'] ?? 0),
                     'due_date' => isset($dues[$ref]) ? $dues[$ref]['new_due_date'] : ($kind === 'o' ? ($data['due_date'] ?? null) : $row['due_date'])];
                 $sources[$ref] = $source + ['opening' => '0.00', 'change' => '0.00', 'closing' => '0.00', 'reply_limit' => $amount];
                 // 期初是启用日前截点承接，不因历史日期未知变成期间新增应收。
                 $bucket = $kind === 'o' || $date < $from ? 'opening' : 'change';
-                self::add($sources[$ref], $balances[$row['category']], $bucket, $amount);
-                if ($bucket === 'change') { $movements[] = ['key' => $ref, 'source' => $ref, 'category' => $row['category'], 'date' => $date, 'amount' => $amount, 'purpose' => 'source', 'document_id' => $source['document_id']]; }
+                self::add($sources[$ref], $balances[$category], $bucket, $amount);
+                if ($bucket === 'change') { $movements[] = ['key' => $ref, 'source' => $ref, 'category' => $category, 'date' => $date, 'amount' => $amount, 'purpose' => 'source', 'document_id' => $source['document_id']]; }
             }
         }
         if ($sources) {

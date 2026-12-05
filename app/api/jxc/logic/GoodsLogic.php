@@ -77,6 +77,7 @@ class GoodsLogic extends BaseLogic
                 Db::rollback();
                 return false;
             }
+            self::applyDefaultUnitsToSaveData($saveData, $boundUnits);
             if (!self::assertUnique($saveData)) {
                 Db::rollback();
                 return false;
@@ -155,12 +156,13 @@ class GoodsLogic extends BaseLogic
                 : GoodsAliasService::tenantAliases($tenantId, (int)$model->id);
             $oldBaseUnitId = (int)($model->unit_id ?? 0);
             $oldBaseUnitName = (string)($model->units ?? '');
-            $boundUnits = self::resolveBoundUnitsForSave($params, $saveData, (int)$model->id);
+            $existingUnits = self::boundUnitRows((int)$model->id);
+            $boundUnits = self::resolveBoundUnitsForSave($params, $saveData, $existingUnits);
             if ($boundUnits === false) {
                 Db::rollback();
                 return false;
             }
-            self::applyBaseUnitToSaveData($saveData, $boundUnits, $boundUnits ?? self::boundUnitRows((int)$model->id));
+            self::applyBaseUnitToSaveData($saveData, $boundUnits);
             if (self::hasWarehouseBalance((int)$model->id)
                 && ($oldBaseUnitId !== (int)$saveData['unit_id'] || $oldBaseUnitName !== (string)$saveData['units'])
             ) {
@@ -172,6 +174,7 @@ class GoodsLogic extends BaseLogic
                 Db::rollback();
                 return false;
             }
+            self::applyDefaultUnitsToSaveData($saveData, $boundUnits, $existingUnits, (int)($model->default_order_unit_id ?? 0));
             if (!self::assertUnique($saveData, (int)$model->id)) {
                 Db::rollback();
                 return false;
@@ -643,6 +646,7 @@ class GoodsLogic extends BaseLogic
         $formatted['aliases'] = $existing
             ? GoodsAliasService::tenantAliases((int)$formatted['tenant_id'], (int)$formatted['id'])
             : $requestedAliases;
+        $formatted['bound_units'] = self::boundUnitsForGoods((int)$formatted['id'], $formatted);
         $state = (int)$formatted['is_archived'] === 1
             ? 'archived'
             : ((int)$formatted['is_disabled'] === 1 ? 'disabled' : 'active');
@@ -740,20 +744,20 @@ class GoodsLogic extends BaseLogic
                 ->count() > 0;
     }
 
-    protected static function resolveBoundUnitsForSave(array $params, array $saveData, int $goodsId = 0): array|null|false
+    protected static function resolveBoundUnitsForSave(array $params, array $saveData, array $existingUnits = []): array|null|false
     {
         if (array_key_exists('bound_units', $params)) {
-            return self::normalizeBoundUnits($params['bound_units'], $saveData, true);
+            return self::normalizeBoundUnits($params['bound_units'], $saveData, $existingUnits);
         }
 
-        if ($goodsId > 0 && self::boundUnitRows($goodsId) !== []) {
+        if ($existingUnits !== []) {
             return null;
         }
 
         return self::fallbackBoundUnits($saveData);
     }
 
-    protected static function normalizeBoundUnits(mixed $rows, array $fallback, bool $strict): array|false
+    protected static function normalizeBoundUnits(mixed $rows, array $fallback, array $existingUnits): array|false
     {
         if (!is_array($rows)) {
             self::setError('绑定单位格式错误');
@@ -767,22 +771,17 @@ class GoodsLogic extends BaseLogic
         $normalized = [];
         $seen = [];
         $baseCount = 0;
+        $existingStatuses = array_column($existingUnits, 'status', 'unit_id');
         foreach ($rows as $index => $row) {
             if (!is_array($row)) {
-                if ($strict) {
-                    self::setError('绑定单位格式错误');
-                    return false;
-                }
-                continue;
+                self::setError('绑定单位格式错误');
+                return false;
             }
 
             $unitId = (int)($row['unit_id'] ?? $row['units_id'] ?? $row['id'] ?? 0);
             if ($unitId <= 0) {
-                if ($strict) {
-                    self::setError('请选择绑定单位');
-                    return false;
-                }
-                continue;
+                self::setError('请选择绑定单位');
+                return false;
             }
             if (isset($seen[$unitId])) {
                 self::setError('绑定单位不能重复');
@@ -796,13 +795,18 @@ class GoodsLogic extends BaseLogic
                 self::setError('绑定单位不存在');
                 return false;
             }
-            if ((int)$unit->status !== 1) {
+            $status = (int)($row['status'] ?? 1) === 0 ? 0 : 1;
+            if ($status === 1 && (int)$unit->status !== 1 && (int)($existingStatuses[$unitId] ?? 0) !== 1) {
                 self::setError('绑定单位不可用');
                 return false;
             }
 
             $isBase = (int)($row['is_base_unit'] ?? 0) === 1 ? 1 : 0;
             if ($isBase === 1) {
+                if ($status !== 1) {
+                    self::setError('库存基础单位必须启用');
+                    return false;
+                }
                 $baseCount++;
             }
             $seen[$unitId] = true;
@@ -811,19 +815,21 @@ class GoodsLogic extends BaseLogic
                 'unit_name' => (string)($row['unit_name'] ?? $row['name'] ?? $unit->name ?? ''),
                 'is_base_unit' => $isBase,
                 'sort' => (int)($row['sort'] ?? $index),
-                'status' => (int)($row['status'] ?? 1) === 0 ? 0 : 1,
+                'status' => $status,
             ];
         }
 
-        if ($normalized === []) {
-            return self::fallbackBoundUnits($fallback);
-        }
         if ($baseCount > 1) {
             self::setError('基础单位只能设置一个');
             return false;
         }
         if ($baseCount === 0) {
-            $normalized[0]['is_base_unit'] = 1;
+            $baseIndex = array_search(1, array_column($normalized, 'status'), true);
+            if ($baseIndex === false) {
+                self::setError('库存基础单位必须启用');
+                return false;
+            }
+            $normalized[$baseIndex]['is_base_unit'] = 1;
         }
 
         return $normalized;
@@ -853,30 +859,46 @@ class GoodsLogic extends BaseLogic
         ]];
     }
 
-    protected static function applyBaseUnitToSaveData(array &$saveData, ?array $boundUnits, array $existingUnits = []): void
+    protected static function applyBaseUnitToSaveData(array &$saveData, ?array $boundUnits): void
     {
-        $enabledBindings = array_filter($boundUnits ?? $existingUnits, static fn(array $row): bool =>
-            (int)($row['status'] ?? 1) === 1 && (int)($row['delete_time'] ?? 0) === 0);
-        $enabledIds = array_map('intval', array_column($enabledBindings, 'unit_id'));
-        $availableIds = $enabledIds === [] ? [] : array_map('intval', GoodsUnit::where('tenant_id', self::tenantId())
-            ->whereIn('id', $enabledIds)->where('status', 1)->column('id'));
-        foreach (['default_order_unit_id', 'default_pricing_unit_id'] as $field) {
-            if (isset($saveData[$field]) && $saveData[$field] > 0
-                && !in_array($saveData[$field], $availableIds, true)) {
-                throw new \DomainException('常用报货和收费单位必须从该商品已启用的绑定单位选择');
-            }
-        }
-        if (!$boundUnits) {
-            return;
-        }
-
-        foreach ($boundUnits as $row) {
-            if ((int)($row['is_base_unit'] ?? 0) === 1) {
+        foreach ($boundUnits ?? [] as $row) {
+            if ((int)$row['is_base_unit'] === 1) {
                 $saveData['unit_id'] = (int)$row['unit_id'];
                 $saveData['units'] = (string)$row['unit_name'];
                 return;
             }
         }
+    }
+
+    protected static function applyDefaultUnitsToSaveData(
+        array &$saveData,
+        ?array $boundUnits,
+        array $existingUnits = [],
+        int $existingDefaultOrderId = 0
+    ): void {
+        $enabledBindings = array_filter($boundUnits ?? $existingUnits, static fn(array $row): bool =>
+            (int)($row['status'] ?? 1) === 1 && (int)($row['delete_time'] ?? 0) === 0);
+        $enabledIds = array_map('intval', array_column($enabledBindings, 'unit_id'));
+        $availableIds = $enabledIds === [] ? [] : array_map('intval', GoodsUnit::where('tenant_id', self::tenantId())
+            ->whereIn('id', $enabledIds)->where('status', 1)->column('id'));
+        foreach (['default_order_unit_id' => '手工报货首选', 'default_pricing_unit_id' => '平时收费'] as $field => $label) {
+            if (isset($saveData[$field]) && $saveData[$field] > 0
+                && !in_array($saveData[$field], $availableIds, true)) {
+                throw new \DomainException($label . '必须从该商品的可用单位选择');
+            }
+        }
+        if ($boundUnits === [] || ($boundUnits === null && !isset($saveData['default_order_unit_id']))) {
+            return;
+        }
+
+        $preferredId = (int)($saveData['default_order_unit_id'] ?? $existingDefaultOrderId) ?: (int)$saveData['unit_id'];
+        if (!in_array($preferredId, $availableIds, true)) {
+            if (count($availableIds) !== 1) {
+                throw new \DomainException('请选择手工报货首选');
+            }
+            $preferredId = $availableIds[0];
+        }
+        $saveData['default_order_unit_id'] = $preferredId;
     }
 
     protected static function syncBoundUnits(int $goodsId, ?array $boundUnits): void
@@ -918,7 +940,8 @@ class GoodsLogic extends BaseLogic
     {
         $rows = self::boundUnitRows($goodsId);
         if ($rows === [] && (int)($fallbackItem['unit_id'] ?? $fallbackItem['units_id'] ?? 0) > 0) {
-            return [(TradeQuantityService::unit((int)($fallbackItem['unit_id'] ?? $fallbackItem['units_id'] ?? 0)) ?? []) + [
+            $unit = TradeQuantityService::unit((int)($fallbackItem['unit_id'] ?? $fallbackItem['units_id'] ?? 0));
+            return [($unit ?? []) + [
                 'id' => 0,
                 'goods_id' => $goodsId,
                 'unit_id' => (int)($fallbackItem['unit_id'] ?? $fallbackItem['units_id'] ?? 0),
@@ -928,20 +951,26 @@ class GoodsLogic extends BaseLogic
                 'is_base_unit' => 1,
                 'sort' => 0,
                 'status' => 1,
+                'unit_enabled' => $unit !== null ? 1 : 0,
             ]];
         }
 
-        return array_map(static fn($row) => (TradeQuantityService::unit((int)($row['unit_id'] ?? 0)) ?? []) + [
-            'id' => (int)($row['id'] ?? 0),
-            'goods_id' => (int)($row['goods_id'] ?? 0),
-            'unit_id' => (int)($row['unit_id'] ?? 0),
-            'units_id' => (int)($row['unit_id'] ?? 0),
-            'unit_name' => (string)($row['unit_name'] ?? ''),
-            'name' => (string)($row['unit_name'] ?? ''),
-            'is_base_unit' => (int)($row['is_base_unit'] ?? 0),
-            'sort' => (int)($row['sort'] ?? 0),
-            'status' => (int)($row['status'] ?? 1),
-        ], $rows);
+        return array_map(static function (array $row): array {
+            $unitId = (int)$row['unit_id'];
+            $unit = TradeQuantityService::unit($unitId);
+            return ($unit ?? []) + [
+                'id' => (int)$row['id'],
+                'goods_id' => (int)$row['goods_id'],
+                'unit_id' => $unitId,
+                'units_id' => $unitId,
+                'unit_name' => (string)$row['unit_name'],
+                'name' => (string)$row['unit_name'],
+                'is_base_unit' => (int)$row['is_base_unit'],
+                'sort' => (int)$row['sort'],
+                'status' => (int)$row['status'],
+                'unit_enabled' => $unit !== null ? 1 : 0,
+            ];
+        }, $rows);
     }
 
     protected static function syncInheritedSkuBaseUnit(

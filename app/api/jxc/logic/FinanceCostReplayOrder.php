@@ -18,8 +18,10 @@ final class FinanceCostReplayOrder
         }
         foreach ($events as $event) {
             if (!isset($voids[$event['reference']])) { continue; }
-            if (($event['snapshot']['order_type'] ?? '') !== 'finance_customer_return' || !in_array($event['type'], ['receive', 'restore'], true)) { throw new \DomainException('只能关联冲回客户实物验收成本'); }
-            if ($event['type'] === 'receive') { $origins[$event['origin']] = true; }
+            $stockReturn = ($event['snapshot']['order_type'] ?? '') === 'finance_customer_return' && in_array($event['type'], ['receive', 'restore'], true);
+            $lossReturn = ($event['snapshot']['customer_return_loss_recognized'] ?? false) === true && in_array($event['type'], ['reclassify', 'excluded_loss'], true);
+            if (!$stockReturn && !$lossReturn) { throw new \DomainException('只能关联冲回客户实物验收成本'); }
+            if (in_array($event['type'], ['receive', 'excluded_loss'], true)) { $origins[$event['origin']] = true; }
             $voids[$event['reference']] = false;
         }
         if (in_array(true, $voids, true)) { throw new \DomainException('撤销缺少原客户退货成本事件'); }

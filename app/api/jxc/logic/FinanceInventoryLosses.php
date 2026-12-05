@@ -65,6 +65,8 @@ final class FinanceInventoryLosses
         FinanceAccess::require('', true); $tenant = FinanceAccess::tenant(); $source = FinanceValue::id($data['incident_document_id'] ?? null);
         $incident = Db::name('finance_inventory_loss')->where('tenant_id', $tenant)->where('document_id', $source)->lock(true)->find();
         if (!$incident) { throw new \DomainException('原库内实物损耗不存在或不属于当前门店'); }
+        $basis = FinanceValue::decode($incident['snapshot']);
+        if (($basis['customer_return_loss_recognized'] ?? false) === true) { throw new \DomainException('这笔退货已报损，不能重复确认损失'); }
         if (Db::name('finance_correction')->where('tenant_id', $tenant)->where('original_document_id', $source)->count()) { throw new \DomainException('原实物待核事件已被更正，请读取当前来源'); }
         $rows = Db::name('finance_inventory_loss_resolution')->where('tenant_id', $tenant)->where('incident_document_id', $source)->order('id')->lock(true)->select()->toArray();
         $remaining = $incident['quantity']; $latest = 0;
@@ -73,7 +75,7 @@ final class FinanceInventoryLosses
         $quantity = FinancePurchaseSettlement::quantity($data['quantity'] ?? null);
         if (bccomp($quantity, $remaining, 4) > 0) { throw new \DomainException('本次确认数量超过原事件尚待核实数量'); }
         if (($data['loss_confirmed'] ?? null) !== 1) { throw new \DomainException('须明确确认本次核实部分由门店承担，未查明部分继续待处理'); }
-        $basis = FinanceValue::decode($incident['snapshot']); $reference = 'inventory-loss-resolution:' . $document['id'];
+        $reference = 'inventory-loss-resolution:' . $document['id'];
         $snapshot = array_merge($basis, ['type' => 'inventory_loss_resolution', 'incident_document_id' => $source, 'quantity' => $quantity,
             'remaining_quantity' => bcsub($remaining, $quantity, 4), 'previous_resolution_id' => $latest,
             'incident_source_reference' => $basis['source_reference'], 'source_reference' => FinanceValue::text($data['source_reference'] ?? null, 160),

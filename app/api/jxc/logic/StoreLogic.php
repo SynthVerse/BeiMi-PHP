@@ -6,7 +6,6 @@ use app\common\logic\BaseLogic;
 use app\common\model\jxc\Customer;
 use app\common\service\jxc\StoreMembershipService;
 use app\common\service\jxc\TenantClosureService;
-use app\common\service\jxc\TenantRelationService;
 use think\facade\Db;
 
 class StoreLogic extends BaseLogic
@@ -83,10 +82,6 @@ class StoreLogic extends BaseLogic
             if (!StoreMembershipService::requireCurrentMembership($userId, $tenantId)) {
                 StoreMembershipService::rejectMembership($userId);
                 self::setError('无权访问该店铺');
-                return false;
-            }
-            if (!StoreMembershipService::isTenantAdmin($userId, $tenantId)) {
-                self::setError('需要店铺管理员权限');
                 return false;
             }
 
@@ -328,107 +323,6 @@ class StoreLogic extends BaseLogic
             $userId = (int)(request()->adminInfo['user_id'] ?? request()->userId ?? 0);
             $tenantId = (int)($params['tenant_id'] ?? $params['store_id'] ?? $params['id'] ?? 0);
             return StoreMembershipService::switchTenant($userId, $tenantId, request()->header('token'));
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function joinStore(array $params): array|false
-    {
-        try {
-            $userId = (int)(request()->adminInfo['user_id'] ?? request()->userId ?? 0);
-            $inviteCode = (string)($params['invite_code'] ?? $params['code'] ?? '');
-            return StoreMembershipService::joinByInviteCode($userId, $inviteCode, request()->header('token'));
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function inviteCode(): array|false
-    {
-        try {
-            $userId = (int)(request()->adminInfo['user_id'] ?? request()->userId ?? 0);
-            $tenantId = (int)(request()->tenantId ?? 0);
-            return StoreMembershipService::memberInvite($userId, $tenantId);
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function acceptMemberInvite(array $params): array|false
-    {
-        return self::joinStore($params);
-    }
-
-    public static function hierarchy(): array|false
-    {
-        try {
-            return TenantRelationService::summary(self::currentUserId(), self::currentTenantId());
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function hierarchyChildren(): array|false
-    {
-        try {
-            return TenantRelationService::children(self::currentUserId(), self::currentTenantId());
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function hierarchyTree(): array|false
-    {
-        try {
-            return TenantRelationService::tree(self::currentUserId(), self::currentTenantId());
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function hierarchyInvitePreview(array $params): array|false
-    {
-        try {
-            $code = (string)($params['invite_code'] ?? $params['code'] ?? '');
-            return TenantRelationService::previewInvite(self::currentUserId(), self::currentTenantId(), $code);
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function createHierarchyInvite(array $params): array|false
-    {
-        try {
-            return TenantRelationService::createInvite(self::currentUserId(), self::currentTenantId(), $params);
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function acceptHierarchyInvite(array $params): array|false
-    {
-        try {
-            $code = (string)($params['invite_code'] ?? $params['code'] ?? '');
-            return TenantRelationService::acceptInvite(self::currentUserId(), self::currentTenantId(), $code);
-        } catch (\Throwable $e) {
-            self::setError($e->getMessage());
-            return false;
-        }
-    }
-
-    public static function unbindHierarchy(array $params): array|false
-    {
-        try {
-            return TenantRelationService::unbind(self::currentUserId(), self::currentTenantId(), $params);
         } catch (\Throwable $e) {
             self::setError($e->getMessage());
             return false;

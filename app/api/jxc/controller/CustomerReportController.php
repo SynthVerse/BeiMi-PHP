@@ -5,14 +5,16 @@ namespace app\api\jxc\controller;
 use app\api\jxc\logic\CustomerReportCandidateLogic;
 use app\api\jxc\logic\CustomerReportBatchLogic;
 use app\api\jxc\logic\CustomerReportLogic;
+use app\api\jxc\logic\FinanceAccess;
 use app\api\jxc\validate\CustomerReportValidate;
+use app\common\logic\BaseLogic;
 
 class CustomerReportController extends BaseJxcController
 {
     public function recognize()
     {
-        if (!\app\api\jxc\logic\WorkforceLogic::requirePermission('report.create')) {
-            return $this->fail(\app\api\jxc\logic\WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
+            return $this->fail(BaseLogic::getError());
         }
         $params = (new CustomerReportValidate())->post()->goCheck('recognize');
         return $this->data(CustomerReportCandidateLogic::recognize((string)$params['text']));
@@ -20,8 +22,8 @@ class CustomerReportController extends BaseJxcController
 
     public function quickCreateGoods()
     {
-        if (!\app\api\jxc\logic\WorkforceLogic::requirePermission('report.create')) {
-            return $this->fail(\app\api\jxc\logic\WorkforceLogic::getError());
+        if (!FinanceAccess::requireOperator()) {
+            return $this->fail(BaseLogic::getError());
         }
         $params = (new CustomerReportValidate())->post()->goCheck('quickCreateGoods');
         $result = CustomerReportCandidateLogic::quickCreateGoods($params);

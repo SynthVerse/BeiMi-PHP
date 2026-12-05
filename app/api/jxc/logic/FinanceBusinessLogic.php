@@ -52,15 +52,6 @@ final class FinanceBusinessLogic extends BaseLogic
         } catch (\DomainException $error) { FinanceBusinessException::capture($error); return false; }
     }
 
-    public static function managedReport(array $params): array|false
-    {
-        self::clearError();
-        try {
-            FinanceAccess::require('', true);
-            return Db::transaction(static fn(): array => FinanceManagedReports::read($params));
-        } catch (\DomainException $error) { FinanceBusinessException::capture($error); return false; }
-    }
-
     public static function reportTrace(array $params): array|false
     {
         self::clearError();
@@ -177,7 +168,7 @@ final class FinanceBusinessLogic extends BaseLogic
                     $ledger = new FinanceLedger($tenantId); $ledger->lockBook();
                     $affectedCustomers = [];
                     foreach ([$document, $original] as $affected) {
-                        if (!$affected || FinanceDocumentPolicy::TYPES[$affected['type']]['subject'] !== 'customer') { continue; }
+                        if (!$affected || (FinanceDocumentPolicy::TYPES[$affected['type']]['subject'] ?? '') !== 'customer') { continue; }
                         $customerId = (int)(FinanceValue::decode($affected['payload'])['subject_id'] ?? 0);
                         if ($customerId > 0) { $affectedCustomers[] = $customerId; }
                     }
@@ -195,7 +186,7 @@ final class FinanceBusinessLogic extends BaseLogic
                     if (!is_bool($params['continue_later'])) { throw new \DomainException('请明确是否开启稍后继续提醒'); }
                     $document['resume_requested'] = $params['continue_later'] ? 1 : 0;
                 }
-                if ($document['status'] !== 'draft') { $document['resume_requested'] = 0; }
+                if ($document['status'] !== 'draft' || $type === 'customer_return_actual') { $document['resume_requested'] = 0; }
                 $document['version'] = $original ? 1 : $version + 1; $document['last_modified_by'] = FinanceValue::json(FinanceAccess::actor()); $document['update_time'] = time();
                 Db::name('finance_document')->where('tenant_id', $tenantId)->where('id', $document['id'])->update($document);
                 if (!empty($affectedCustomers)) { FinanceOverdue::captureWithinTransaction($tenantId, $affectedCustomers, (int)$document['id']); }
@@ -254,7 +245,12 @@ final class FinanceBusinessLogic extends BaseLogic
                 }
                 unset($payload);
             }
-            return $presented + ['replacement_document_id' => (int)(Db::name('finance_correction')->where('tenant_id', FinanceAccess::tenant())->where('original_document_id', $document['id'])->value('replacement_document_id') ?: 0)];
+            $replacement = (int)(Db::name('finance_correction')->where('tenant_id', FinanceAccess::tenant())->where('original_document_id', $document['id'])->value('replacement_document_id') ?: 0);
+            $result = $presented['confirmed_result'];
+            if (!$replacement && $presented['type'] === 'customer_return_actual' && !empty($result['loss_cost_event_reference'])) {
+                $presented['current_return_loss'] = FinanceCustomerReturnLoss::valuation($presented['id'], (int)$result['sku_id'], (int)$result['original_warehouse_id'], $result['cost_basis']);
+            }
+            return $presented + ['replacement_document_id' => $replacement];
         } catch (\DomainException $error) { FinanceBusinessException::capture($error); return false; }
     }
 
@@ -280,10 +276,6 @@ final class FinanceBusinessLogic extends BaseLogic
                 'account_transfer_out', 'account_transfer_arrival', 'account_transfer_return' => FinanceAccountTransfers::options($ledger, $params),
                 'equipment_purchase', 'equipment_adjustment' => FinanceEquipment::options($subjectId, $params),
                 'equipment_refund_due', 'equipment_refund_adjustment' => FinanceEquipmentRefunds::options($subjectId, $params),
-                'salary_adjustment' => FinanceSalaries::adjustmentOptions($subjectId, $params),
-                'salary_expense' => FinanceSalaries::options($params),
-                'employee_expense_adjustment' => FinanceEmployeeExpenses::options($subjectId, $params),
-                'employee_expense' => !empty($params['original_expense_document_id']) ? FinanceEmployeeExpenses::outstanding(FinanceValue::id($params['original_expense_document_id'])) : FinanceExpenseCategories::options(),
                 'expense_recurring_plan', 'expense_recurring_plan_change', 'expense_recurring_none', 'expense_recurring_correct' => FinanceRecurringExpenses::options($subjectId, $params),
                 'deferred_amortization', 'deferred_amortization_cancel', 'deferred_plan_adjustment' => FinanceDeferredExpenses::options($ledger, $subjectId, $params),
                 'deferred_expense' => FinanceExpenseCategories::options(),
@@ -359,10 +351,13 @@ final class FinanceBusinessLogic extends BaseLogic
                 }
             }
             $masterSubject = $policy['subject'] === 'account' ? 'finance_account' : $policy['subject'];
+            $masterKinds = $type === 'customer_return_actual' ? ['warehouse'] : array_values(array_unique(array_filter(
+                [$masterSubject, $policy['direction'] !== 'none' || $type === 'expense' ? 'finance_account' : '', $type === 'purchase_arrival' ? 'goods' : '', $type === 'purchase_arrival' ? 'warehouse' : ''],
+                static fn(string $kind): bool => in_array($kind, ['customer', 'vendor', 'finance_account', 'goods', 'warehouse'], true))));
             return ['tenant_id' => FinanceAccess::tenant(), 'type' => $type, 'policy' => $policy,
-                'supports_continue_later' => true,
+                'supports_continue_later' => $type !== 'customer_return_actual',
                 'validation_rules' => FinanceBusinessValidation::rules($type, FinanceAccess::owner()),
-                'master_create_kinds' => FinanceAccess::owner() ? array_values(array_unique(array_filter([$masterSubject, $policy['direction'] !== 'none' || $type === 'expense' ? 'finance_account' : '', $type === 'purchase_arrival' ? 'goods' : '', $type === 'purchase_arrival' ? 'warehouse' : ''], static fn(string $kind): bool => in_array($kind, ['customer', 'vendor', 'employee', 'finance_account', 'goods', 'warehouse'], true)))) : [],
+                'master_create_kinds' => FinanceAccess::owner() ? $masterKinds : [],
                 'active' => FinanceIntegration::active(),
                 'can_confirm' => FinanceAccess::owner() || (!$policy['owner'] && FinanceAccess::has($policy['confirm'])),
                 'can_prepare' => FinanceAccess::has($policy['prepare']),
@@ -415,7 +410,7 @@ final class FinanceBusinessLogic extends BaseLogic
             $policy = FinanceDocumentPolicy::read(FinanceValue::text($params['type'] ?? '', 40));
             if ($policy['subject'] === 'none') { return ['tenant_id' => FinanceAccess::tenant(), 'lists' => [], 'has_more' => false]; }
             $subject = $policy['subject'] === 'account' ? (($params['role'] ?? '') === 'fee' ? 'vendor' : 'finance_account') : $policy['subject'];
-            $column = ['customer' => 'customer_name', 'vendor' => 'supplier_name', 'employee' => 'name', 'finance_account' => 'name'][$subject];
+            $column = ['customer' => 'customer_name', 'vendor' => 'supplier_name', 'finance_account' => 'name'][$subject];
             $query = Db::name($subject)->where('tenant_id', FinanceAccess::tenant());
             if ($subject === 'customer') { $query->where('parent_id', 0); }
             if ($subject === 'finance_account') { $query->where('is_enabled', 1); }

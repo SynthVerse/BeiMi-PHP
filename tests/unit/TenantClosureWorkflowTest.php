@@ -148,7 +148,7 @@ final class TenantClosureWorkflowTest extends TestCase
         $other = 0;
         if ($hasOther) {
             [$other] = $this->fixture();
-            Db::name('tenant_member')->insert(['tenant_id' => $other, 'user_id' => $user, 'role' => 'member']);
+            Db::name('tenant_member')->insert(['tenant_id' => $other, 'user_id' => $user, 'role' => 'owner']);
         }
         $this->context($tenant, $user);
         $params = $this->params($tenant, $user);

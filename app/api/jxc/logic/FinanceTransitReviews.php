@@ -43,21 +43,17 @@ final class FinanceTransitReviews
         $references = array_values(array_unique($references));
         if (!$references) { return []; }
         $tenant = FinanceAccess::tenant(); $cutoff = date('Y-m-t', strtotime($month . '-01'));
-        $ids = ['o' => [], 'n' => []];
+        $ids = [];
         foreach ($references as $reference) {
-            if (!preg_match('/^([on]):([1-9][0-9]{0,17})$/D', $reference, $match)) { throw new \DomainException('未结来源标识无效'); }
-            $ids[$match[1]][(int)$match[2]] = $reference;
+            if (!preg_match('/^n:([1-9][0-9]{0,17})$/D', $reference, $match)) { throw new \DomainException('请选择日常账户互转的在途来源'); }
+            $ids[(int)$match[1]] = $reference;
         }
         $sources = [];
-        foreach (['o' => ['finance_opening_source', 'source_snapshot'], 'n' => ['finance_source', 'snapshot']] as $kind => [$table, $snapshotColumn]) {
-            if (!$ids[$kind]) { continue; }
-            foreach (Db::name($table)->where('tenant_id', $tenant)->whereIn('id', array_keys($ids[$kind]))->select()->toArray() as $sourceRow) {
-                $reference = $ids[$kind][(int)$sourceRow['id']]; $snapshot = FinanceValue::decode((string)$sourceRow[$snapshotColumn]);
-                $sources[$reference] = ['reference' => $reference, 'category' => (string)$sourceRow['category'],
-                    'subject_id' => (int)$sourceRow['subject_id'], 'confirmed_amount' => (string)$sourceRow['amount'],
-                    'business_date' => $kind === 'o' ? ($snapshot['historical_date'] ?? null) : ($sourceRow['business_date'] ?? null),
-                    'snapshot' => $snapshot, 'document_id' => $kind === 'o' ? null : (int)$sourceRow['document_id']];
-            }
+        foreach (Db::name('finance_source')->where('tenant_id', $tenant)->where('category', 'transit')->whereIn('id', array_keys($ids))->select()->toArray() as $sourceRow) {
+            $reference = $ids[(int)$sourceRow['id']];
+            $sources[$reference] = ['reference' => $reference, 'subject_id' => (int)$sourceRow['subject_id'], 'confirmed_amount' => (string)$sourceRow['amount'],
+                'business_date' => $sourceRow['business_date'], 'snapshot' => FinanceValue::decode((string)$sourceRow['snapshot']),
+                'document_id' => (int)$sourceRow['document_id']];
         }
         foreach ($references as $reference) {
             if (!isset($sources[$reference])) { throw new \DomainException('未结来源不存在或不属于本门店'); }
@@ -73,7 +69,7 @@ final class FinanceTransitReviews
 
         $accountIds = [];
         foreach ($sources as $reference => $source) {
-            $facts = str_starts_with($reference, 'o:') ? ($source['snapshot']['details'] ?? []) : $source['snapshot'];
+            $facts = $source['snapshot'];
             $accountIds[(int)$source['subject_id']] = true;
             if (isset($facts['target_account_id'])) { $accountIds[FinanceValue::id($facts['target_account_id'])] = true; }
         }
@@ -95,13 +91,12 @@ final class FinanceTransitReviews
         $settlements = FinanceAccountTransfers::settlementsMany($references);
         $result = [];
         foreach ($references as $reference) {
-            $source = $sources[$reference]; $snapshot = $source['snapshot']; $opening = str_starts_with($reference, 'o:');
+            $source = $sources[$reference]; $snapshot = $source['snapshot'];
             $frozen = $frozenBySource[$reference] ?? null;
-            if ($source['category'] !== 'transit' || (!$opening && (($snapshot['type'] ?? '') !== 'account_transfer_out'
-                || $source['business_date'] > $cutoff || ($snapshot['posting_month'] ?? '') > $month))) {
+            if (($snapshot['type'] ?? '') !== 'account_transfer_out' || $source['business_date'] > $cutoff || ($snapshot['posting_month'] ?? '') > $month) {
                 throw new \DomainException('此来源不是本月末已入账的互转在途');
             }
-            $facts = $opening ? ($snapshot['details'] ?? []) : $snapshot;
+            $facts = $snapshot;
             $account = $accounts[(int)$source['subject_id']] ?? null;
             if (!$account) { throw new \DomainException('资金账户不存在、已停用或不属于本门店'); }
             $targetId = isset($facts['target_account_id']) ? FinanceValue::id($facts['target_account_id']) : 0;
@@ -115,8 +110,8 @@ final class FinanceTransitReviews
                 'arrived_amount' => isset($facts['arrived_amount']) ? FinanceValue::money($facts['arrived_amount'], true) : null,
                 'returned_amount' => isset($facts['returned_amount']) ? FinanceValue::money($facts['returned_amount'], true) : null,
                 'withheld_fee' => isset($facts['withheld_fee']) ? FinanceValue::money($facts['withheld_fee'], true) : null,
-                'extra_fee' => $opening ? (isset($facts['additional_fee']) ? FinanceValue::money($facts['additional_fee'], true) : null) : ($facts['extra_fee'] ?? null),
-                'original_document_id' => $source['document_id'], 'opening_item_id' => $opening ? (int)($snapshot['id'] ?? 0) : null,
+                'extra_fee' => $facts['extra_fee'] ?? null,
+                'original_document_id' => $source['document_id'],
                 'transfer_correction_amount' => '0.00', 'rebased_arrived_amount' => '0.00', 'rebased_returned_amount' => '0.00',
                 'rebased_withheld_fee' => '0.00', 'replacement_transfer_source' => null, 'replacement_document_id' => null];
             foreach ($settlements[$reference] ?? [] as $entry) {
@@ -199,13 +194,10 @@ final class FinanceTransitReviews
         $page = FinanceValue::id($params['page'] ?? 1); $exact = !empty($params['transfer_source']); $refs = [];
         if ($exact) { $refs[] = FinanceValue::text($params['transfer_source'], 40); }
         else {
-            $parts = [];
-            foreach (['o' => 'finance_opening_source', 'n' => 'finance_source'] as $kind => $table) {
-                $query = Db::name($table)->where('tenant_id', FinanceAccess::tenant())->where('category', 'transit');
-                if ($kind === 'n') { $query->where('business_date', '<=', date('Y-m-t', strtotime($month . '-01')))->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.posting_month')) <= ?", [$month]); }
-                $parts[] = $query->field("CONCAT('{$kind}:',id) AS reference")->buildSql();
-            }
-            $refs = array_column(Db::query(implode(' UNION ALL ', $parts) . ' ORDER BY reference LIMIT ' . (($page - 1) * 20) . ',21'), 'reference');
+            $rows = Db::name('finance_source')->where('tenant_id', FinanceAccess::tenant())->where('category', 'transit')
+                ->where('business_date', '<=', date('Y-m-t', strtotime($month . '-01')))->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.posting_month')) <= ?", [$month])
+                ->field("CONCAT('n:',id) AS reference")->order('reference')->limit(($page - 1) * 20, 21)->select()->toArray();
+            $refs = array_column($rows, 'reference');
         }
         $more = count($refs) > 20; $refs = array_slice($refs, 0, 20);
         $rows = array_values(self::presentMany($refs, $month, $closed));

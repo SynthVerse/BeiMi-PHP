@@ -23,7 +23,7 @@ final class PendingGoodsReturnService
     /** 待退安排的权威范围用于候选读取与写入复验；候选唯一不代表实物已核对。 */
     public static function sourceContext(int $pendingReturn, int $vendor, int $originalSupply = 0): array
     {
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { throw new \DomainException('无权处理待定货物'); }
+        if (!FinanceAccess::requireOperator()) { throw new \DomainException('无权处理待定货物'); }
         $return = self::q('pending_goods_return')->where('id', $pendingReturn)->find();
         $pending = $return ? self::q('pending_goods')->where('id', $return['pending_goods_id'])->find() : null;
         $supply = $return ? self::q('supply_order')->where('id', $return['supply_order_id'])->find() : null;
@@ -156,7 +156,7 @@ final class PendingGoodsReturnService
     /** 财务实际退离调用：必须明确核对原来源；在扣实物前仅解除本次退离量的持有。 */
     public static function financeDeparture(int $pendingReturn, array $arrival, int $warehouse, string $quantity, int $line, array $data): void
     {
-        if (!WorkforceLogic::requirePermission('purchase.plan.manage')) { throw new \DomainException('无权处理待定货物'); }
+        if (!FinanceAccess::requireOperator()) { throw new \DomainException('无权处理待定货物'); }
         $reference = self::q('pending_goods_return')->where('id', $pendingReturn)->find();
         $basis = $reference ? self::q('pending_goods')->where('id', $reference['pending_goods_id'])->find() : null;
         if ($basis) { WarehouseSkuBalanceService::lockBalanceWithinTransaction((int)$basis['warehouse_id'], (int)$basis['sku_id']); }
