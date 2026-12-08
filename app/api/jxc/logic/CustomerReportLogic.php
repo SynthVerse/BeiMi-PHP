@@ -724,13 +724,15 @@ class CustomerReportLogic extends BaseLogic
         $data['sales_orders'] = self::salesOrdersByReport($id);
         $data['sales_document'] = CustomerReportSalesDocument::present($id);
         $data['workspace'] = CustomerReportWorkspace::present($id, $data);
-        $data['sales_options'] = FinanceAccess::has('settlement.bill') ? [
+        $precisionRules = FinanceAccess::has('settlement.bill') ? FinanceSalesPrecision::rules((int)$data['main_customer_id']) : null;
+        $data['sales_options'] = $precisionRules ? [
             'overdue' => FinanceIntegration::active() ? FinanceCustomers::overdue((int)$data['main_customer_id']) : ['amount' => '0.00'],
             'can_round' => FinanceAccess::has('finance.sales.rounding'),
             'can_override_due' => FinanceAccess::has('finance.sales.due_override'),
             'can_adjust_weight_quantity' => FinanceAccess::owner(),
-            'precision_mode' => FinanceIntegration::active() ? FinanceSalesPrecision::rules((int)$data['main_customer_id'])['default_mode'] : 'cents',
-            'precision_rules' => FinanceIntegration::active() ? FinanceSalesPrecision::rules((int)$data['main_customer_id']) : null,
+            'precision_mode' => $precisionRules['default_mode'],
+            'precision_rules' => $precisionRules,
+            'can_override_precision' => FinanceAccess::has('finance.sales.precision_override'),
             'default_due_date' => FinanceIntegration::active() ? FinanceSalesRules::terms((int)$data['main_customer_id'],(string)$data['delivery_date'])['default_due_date'] : null,
         ] : null;
         $data['task_group'] = FulfillmentTaskLogic::groupForReport($id);

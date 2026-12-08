@@ -561,7 +561,7 @@ class SalesReturnOrderLogic extends BaseLogic
             return false;
         }
 
-        $goodsRows = self::buildGoodsRows($params['goods'] ?? [], $originalOrderId, (int)($current['id'] ?? 0));
+        $goodsRows = self::buildGoodsRows($params['goods'] ?? [], $originalOrder->toArray(), (int)($current['id'] ?? 0));
         if ($goodsRows === false) {
             return false;
         }
@@ -600,18 +600,21 @@ class SalesReturnOrderLogic extends BaseLogic
         ];
     }
 
-    protected static function buildGoodsRows(array $goods, int $originalOrderId, int $ignoreReturnOrderId = 0): array|false
+    protected static function buildGoodsRows(array $goods, array $originalOrder, int $ignoreReturnOrderId = 0): array|false
     {
         if (empty($goods)) {
             self::failWithCode('请选择商品', 'RETURN_ITEMS_EMPTY');
             return false;
         }
 
+        $originalOrderId = (int)$originalOrder['id'];
         $originalRows = OrderGoods::where('order_id', $originalOrderId)
             ->where('order_type', 'sales')
             ->where('tenant_id', (int)(request()->tenantId ?? 0))
+            ->order(['sort' => 'asc', 'id' => 'asc'])
             ->select()
             ->toArray();
+        $netAmounts = self::returnableLineAmounts($originalRows, (string)$originalOrder['order_money']);
         $originalById = [];
         $originalByGoodsSku = [];
         foreach ($originalRows as $row) {
@@ -619,7 +622,13 @@ class SalesReturnOrderLogic extends BaseLogic
             $originalByGoodsSku[self::goodsSkuSalesReturnKey($row)] = $row;
         }
 
-        $returnedMap = self::returnedSalesQtyMap($originalOrderId, $ignoreReturnOrderId, true);
+        $returnedRows = self::returnedSalesRows($originalOrderId, $ignoreReturnOrderId, true);
+        $returnedMap = self::salesReturnReturnedQtyMapFromRows($returnedRows);
+        $returnedAmounts = [];
+        foreach ($returnedRows as $returned) {
+            $key = self::salesReturnDimensionKey($returned);
+            $returnedAmounts[$key] = bcadd($returnedAmounts[$key] ?? '0', $returned['amount'], 2);
+        }
         $rows = [];
         foreach (array_values($goods) as $index => $item) {
             $originLineId = (int)($item['original_sales_order_list_id'] ?? $item['original_order_goods_id'] ?? $item['order_goods_id'] ?? 0);
@@ -682,8 +691,19 @@ class SalesReturnOrderLogic extends BaseLogic
                 return false;
             }
 
-            $price = self::money($item['price'] ?? $item['units_money'] ?? $goodsModel->price);
-            $amount = self::money($number * (float)$price);
+            $price = self::money($origin['price']);
+            $cumulativeQty = bcadd($returnedQty, (string)$number, 4);
+            $cumulativeAmount = FinanceSalesPrecision::proratedAmount($netAmounts[$originLineId], $cumulativeQty, $originalQty);
+            $priorAmount = $returnedAmounts[$lineKey] ?? $returnedAmounts[$goodsSkuKey] ?? '0.00';
+            $amount = bcsub($cumulativeAmount, $priorAmount, 2);
+            // 旧退货入口的零价只登记实物，结算退货以原单净额为依据。
+            $physicalOnly = isset($item['price']) && is_numeric($item['price']) && (float)$item['price'] === 0.0;
+            if ($physicalOnly || bccomp($amount, '0', 2) < 0) {
+                if ($physicalOnly) $price = '0.00';
+                $amount = '0.00';
+            }
+            $returnedMap[$lineKey] = $cumulativeQty;
+            $returnedAmounts[$lineKey] = bcadd($priorAmount, $amount, 2);
             $rows[] = [
                 'tenant_id' => (int)(request()->tenantId ?? 0),
                 'order_type' => self::ORDER_TYPE,
@@ -704,11 +724,41 @@ class SalesReturnOrderLogic extends BaseLogic
         return $rows;
     }
 
+    private static function returnableLineAmounts(array $lines, string $net): array
+    {
+        $gross = '0.00';
+        foreach ($lines as $line) $gross = bcadd($gross, $line['amount'], 2);
+        $discount = bcsub($gross, $net, 2);
+        $remainingDiscount = $discount;
+        $amounts = [];
+        foreach ($lines as $line) {
+            $share = bccomp($discount, '0', 2) > 0
+                ? FinanceSalesPrecision::proratedAmount($discount, $line['amount'], $gross)
+                : '0.00';
+            $remainingDiscount = bcsub($remainingDiscount, $share, 2);
+            $amounts[(int)$line['id']] = bcsub($line['amount'], $share, 2);
+        }
+        foreach ($amounts as &$amount) {
+            if (bccomp($remainingDiscount, '0', 2) <= 0) break;
+            if (bccomp($amount, '0', 2) > 0) {
+                $remainingDiscount = bcsub($remainingDiscount, '0.01', 2);
+                $amount = bcsub($amount, '0.01', 2);
+            }
+        }
+        unset($amount);
+        return $amounts;
+    }
+
     protected static function returnedSalesQtyMap(
         int $originalOrderId,
         int $ignoreReturnOrderId = 0,
         bool $lockRows = false
     ): array
+    {
+        return self::salesReturnReturnedQtyMapFromRows(self::returnedSalesRows($originalOrderId, $ignoreReturnOrderId, $lockRows));
+    }
+
+    private static function returnedSalesRows(int $originalOrderId, int $ignoreReturnOrderId, bool $lockRows): array
     {
         $returnIdsQuery = SalesReturnOrder::where('original_sales_order_id', $originalOrderId)
             ->where('tenant_id', (int)(request()->tenantId ?? 0));
@@ -732,11 +782,7 @@ class SalesReturnOrderLogic extends BaseLogic
         if ($lockRows) {
             $rowsQuery->lock(true);
         }
-        $rows = $rowsQuery
-            ->select()
-            ->toArray();
-
-        return self::salesReturnReturnedQtyMapFromRows($rows);
+        return $rowsQuery->select()->toArray();
     }
 
     protected static function salesReturnReturnedQtyMapFromRows(array $rows): array

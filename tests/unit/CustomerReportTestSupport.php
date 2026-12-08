@@ -337,6 +337,10 @@ SQL;
         if (!Db::query("SHOW COLUMNS FROM `la_sales_order` LIKE 'settlement_customer_id'")) {
             $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20261206_000005_order_bill_subject.sql')));
         }
+        if (!Db::query("SHOW COLUMNS FROM `la_sales_order` LIKE 'precision_mode'")) {
+            $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20261208_000001_sales_order_precision.sql')));
+        }
+        $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260907_000011_finance_sales_precision.sql')));
         self::$customerReportSchemaReady = true;
     }
 

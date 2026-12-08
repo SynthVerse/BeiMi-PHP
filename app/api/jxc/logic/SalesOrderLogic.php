@@ -191,11 +191,6 @@ class SalesOrderLogic extends BaseLogic
         $tenantId = (int)(request()->tenantId ?? 0);
         if ($tenantId <= 0) { self::setError('租户无效'); return false; }
         $idempotentKey = trim((string)($params['idempotent_key'] ?? ''));
-        $built = self::buildOrderData($params);
-        if ($built === false) {
-            return false;
-        }
-
         if ($ownsTransaction) {
             Db::startTrans();
         }
@@ -222,6 +217,10 @@ class SalesOrderLogic extends BaseLogic
                         'order_sn' => (string)$existing->order_sn,
                     ];
                 }
+            }
+            $built = self::buildOrderData($params);
+            if ($built === false) {
+                throw new BusinessException(self::getError());
             }
             $now = time();
             $built['order']['create_time'] = $now;
@@ -504,6 +503,23 @@ class SalesOrderLogic extends BaseLogic
         }
     }
 
+    public static function precisionOptions(int $customerId): array
+    {
+        $tenant = FinanceAccess::tenant();
+        if ($tenant <= 0 || $customerId <= 0) {
+            throw new \DomainException('请选择当前门店的客户');
+        }
+        $customer = Customer::where('tenant_id', $tenant)->where('id', $customerId)->findOrEmpty();
+        if ($customer->isEmpty() || (int)$customer->is_disabled === 1) {
+            throw new \DomainException('客户不存在或已停用');
+        }
+        return [
+            'tenant_id' => $tenant,
+            'precision_rules' => FinanceSalesPrecision::rules((int)($customer->parent_id ?: $customer->id)),
+            'can_override_precision' => FinanceAccess::has('finance.sales.precision_override'),
+        ];
+    }
+
     public static function detail(array $params): array
     {
         $tenantId = (int)(request()->tenantId ?? 0);
@@ -519,6 +535,7 @@ class SalesOrderLogic extends BaseLogic
         }
 
         $item = self::formatItem($order->toArray(), true);
+        $item['precision_mode'] = (string)$order->precision_mode;
         $goodsRows = OrderGoods::where('order_id', (int)$order->id)
             ->where('order_type', self::ORDER_TYPE)
             ->where('tenant_id', $tenantId)
@@ -659,7 +676,18 @@ class SalesOrderLogic extends BaseLogic
             return false;
         }
 
-        $goodsRows = self::buildGoodsRows($params['goods'] ?? []);
+        $settlementCustomer = (int)($current['customer_id'] ?? 0) === (int)$customer->id
+            ? (int)$current['settlement_customer_id']
+            : (int)($customer->parent_id ?: $customer->id);
+        try {
+            $mode = $current && !isset($params['precision_mode'])
+                ? ($current['precision_mode'] ?? 'cents')
+                : FinanceSalesPrecision::selection($settlementCustomer, $params + ['precision_override_reason' => '直接开单选择本单小计算法'])['actual_mode'];
+        } catch (\DomainException $error) {
+            self::setError($error->getMessage());
+            return false;
+        }
+        $goodsRows = self::buildGoodsRows($params['goods'] ?? [], $mode);
         if ($goodsRows === false) {
             return false;
         }
@@ -686,12 +714,11 @@ class SalesOrderLogic extends BaseLogic
                 'tenant_id' => $tenantId,
                 'order_sn' => $orderSn,
                 'customer_id' => (int)$customer->id,
-                'settlement_customer_id' => (int)($current['customer_id'] ?? 0) === (int)$customer->id
-                    ? (int)$current['settlement_customer_id']
-                    : (int)($customer->parent_id ?: $customer->id),
+                'settlement_customer_id' => $settlementCustomer,
                 'customer_name' => (string)$customer->customer_name,
                 'warehouse_id' => (int)$warehouse->id,
                 'order_money' => self::money($orderMoney),
+                'precision_mode' => $mode,
                 'order_pay_money' => self::money($orderPayMoney),
                 'order_arrears_money' => bcsub((string)$orderMoney, (string)$orderPayMoney, 2),
                 'datetimesingle' => (int)($params['datetimesingle'] ?? ($current['datetimesingle'] ?? time())),
@@ -708,7 +735,7 @@ class SalesOrderLogic extends BaseLogic
         ];
     }
 
-    protected static function buildGoodsRows(array $goods): array|false
+    protected static function buildGoodsRows(array $goods, string $mode): array|false
     {
         if (empty($goods)) {
             self::setError('请选择商品');
@@ -758,7 +785,7 @@ class SalesOrderLogic extends BaseLogic
             }
 
             $price = self::money($item['price'] ?? $item['units_money'] ?? $goodsModel->price);
-            $amount = bcmul((string)$number, (string)$price, 2);
+            $amount = FinanceSalesPrecision::amount((string)$number, (string)$price, $mode)['amount'];
             $rows[] = [
                 'tenant_id' => (int)(request()->tenantId ?? 0),
                 'order_type' => self::ORDER_TYPE,

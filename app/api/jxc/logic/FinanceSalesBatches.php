@@ -75,6 +75,8 @@ final class FinanceSalesBatches
         $currentTerms = FinanceSalesRules::terms($customer, date('Y-m-d'));
         $before = array_column($previous['lines'] ?? [], null, 'delivery_item_id'); $lines = []; $seen = []; $goods = '0.00'; $automatic = '0.000000';
         $approvedLines = array_column($approval['snapshot']['lines'] ?? [], null, 'report_item_id');
+        $correctionGroups = [];
+        $returnInputs = [];
         foreach ($input as $item) {
             if (!is_array($item)) { throw new \DomainException('交付组成格式无效'); }
             $delivery = FinanceValue::id($item['delivery_item_id'] ?? 0);
@@ -126,14 +128,11 @@ final class FinanceSalesBatches
             $calculation = FinanceSalesPrecision::amount($quantity, $price, $precision['actual_mode']);
             if (($source['fact_version'] ?? 1) >= 2) {
                 $pricing['quantity_difference_amount'] = $difference === null ? null : FinanceSalesPrecision::quantityDifferenceAmount($difference, $price, $precision['actual_mode']);
-                $returns = FinanceCustomerReturnPricing::adjustment($source, $item, $before[$delivery] ?? null, $price, $quantity, $precision['actual_mode']);
-                $calculation['gross_sales_amount'] = $calculation['amount'];
-                $calculation['amount'] = bcsub($calculation['amount'], $returns['return_amount'], 2);
-                $calculation['gross_raw_amount'] = $calculation['raw_amount'];
-                $calculation['raw_amount'] = bcsub($calculation['raw_amount'], $returns['return_raw_amount'], 6);
-                $calculation['automatic_rounding_difference'] = bcsub($calculation['amount'], $calculation['raw_amount'], 6);
-                if (bccomp($calculation['amount'], '0', 2) < 0) { throw new \DomainException('退货冲减金额超过原商品金额'); }
-                $calculation = array_merge($calculation, $returns);
+                $returnInputs[$delivery] = $item;
+                if ($reportCorrection && !empty($before[$delivery]['issued_sales_document_id'])) {
+                    $group = implode(':', [$source['report_id'], $source['report_item_id'], $item['price_unit_id'], $price]);
+                    $correctionGroups[$group][] = count($lines);
+                }
             }
             FinanceValue::money($calculation['amount'], true);
             $terms = $approval ? $approval['snapshot']['payment_terms'] : ($before[$delivery]['terms'] ?? self::datedTerms($currentTerms, $source['date']));
@@ -154,35 +153,87 @@ final class FinanceSalesBatches
             $lines[] = array_merge($source, $calculation, $pricing, ['covered_weight' => $covered, 'settlement_weight' => $weight, 'price' => $price,
                 'weight_difference' => $pricing ? $pricing['weight_difference'] : $difference, 'difference_reason' => $differenceReason, 'zero_price_reason' => $zeroReason,
                 'terms' => $terms, 'due_date' => $due, 'due_override_reason' => $dueReason, 'due_override_applied' => $dueApplied, 'receivable_sources' => $receivableSources]);
-            $goods = bcadd($goods, $calculation['amount'], 2); $automatic = bcadd($automatic, $calculation['automatic_rounding_difference'], 6);
         }
         if ($approval) {
             // 先开整行单据、后分批交付时，仅分摊已批准的金额分位差，不改任何实物事实。
-            $goods = '0.00';
             foreach ($approval['snapshot']['lines'] as $approvedLine) {
                 $indices = []; $quantity = '0.0000';
                 foreach ($lines as $index => $line) if ((int)$line['report_item_id'] === (int)$approvedLine['report_item_id']) { $indices[] = $index; $quantity = bcadd($quantity, $line['settlement_quantity'], 4); }
                 if (!$indices || bccomp($quantity, $approvedLine['settlement_quantity'], 4) !== 0) { throw new \DomainException('交付计价数量与已审批销售单不一致'); }
                 $remainingAmount = $approvedLine['amount'];
                 foreach ($indices as $offset => $index) {
-                    $amount = $offset === count($indices) - 1 ? $remainingAmount : bcdiv(bcmul($approvedLine['amount'], $lines[$index]['settlement_quantity'], 6), $quantity, 2);
+                    $amount = $offset === count($indices) - 1 ? $remainingAmount : FinanceSalesPrecision::proratedAmount($approvedLine['amount'], $lines[$index]['settlement_quantity'], $quantity);
                     $remainingAmount = bcsub($remainingAmount, $amount, 2);
                     $lines[$index]['amount'] = $amount;
                     $lines[$index]['gross_sales_amount'] = $amount;
                     $lines[$index]['automatic_rounding_difference'] = bcsub($amount, $lines[$index]['raw_amount'], 6);
                     $lines[$index]['issued_sales_document_id'] = (int)$approval['document']['id'];
                     $lines[$index]['issued_sales_document_version'] = (int)$approval['document']['version'];
-                    $goods = bcadd($goods, $amount, 2);
                 }
             }
         }
-        $rounding = FinanceValue::money($data['rounding_amount'] ?? '0', true);
-        if (bccomp($rounding, '0', 2) > 0) { if (!$approval) { FinanceAccess::require('finance.sales.rounding'); } if (bccomp($rounding, $goods, 2) >= 0) { throw new \DomainException('人工抹零必须小于商品合计'); } }
-        $remaining = $rounding;
+        foreach ($correctionGroups as $indices) {
+            $quantity = '0.0000';
+            foreach ($indices as $index) $quantity = bcadd($quantity, $lines[$index]['settlement_quantity'], 4);
+            $amount = FinanceSalesPrecision::amount($quantity, $lines[$indices[0]]['price'], $precision['actual_mode'])['amount'];
+            $remaining = $amount;
+            foreach ($indices as $offset => $index) {
+                $part = $offset === count($indices) - 1 || $amount === '0.00'
+                    ? $remaining
+                    : FinanceSalesPrecision::proratedAmount($amount, $lines[$index]['settlement_quantity'], $quantity);
+                $remaining = bcsub($remaining, $part, 2);
+                $line = &$lines[$index];
+                $line['amount'] = $part;
+                $line['issued_sales_document_id'] = $before[$line['delivery_item_id']]['issued_sales_document_id'];
+                $line['issued_sales_document_version'] = $before[$line['delivery_item_id']]['issued_sales_document_version'];
+                unset($line);
+            }
+        }
         foreach ($lines as &$line) {
-            $line['rounding_share'] = bccomp($goods, '0', 2) > 0 ? bcdiv(bcmul($rounding, $line['amount'], 4), $goods, 2) : '0.00';
-            $remaining = bcsub($remaining, $line['rounding_share'], 2);
-        } unset($line);
+            $delivery = $line['delivery_item_id'];
+            if (isset($returnInputs[$delivery])) {
+                $line['gross_sales_amount'] = $line['amount'];
+                $line['gross_raw_amount'] = $line['raw_amount'];
+                $returns = FinanceCustomerReturnPricing::adjustment($line, $returnInputs[$delivery], $before[$delivery] ?? null, $line['price'], $line['settlement_quantity'], $line['amount']);
+                $line = array_merge($line, $returns);
+                $line['amount'] = bcsub($line['amount'], $returns['return_amount'], 2);
+                $line['raw_amount'] = bcsub($line['raw_amount'], $returns['return_raw_amount'], 6);
+            }
+            $line['automatic_rounding_difference'] = bcsub($line['amount'], $line['raw_amount'], 6);
+            $goods = bcadd($goods, $line['amount'], 2);
+            $automatic = bcadd($automatic, $line['automatic_rounding_difference'], 6);
+        }
+        unset($line);
+        $rounding = FinanceValue::money($data['rounding_amount'] ?? '0', true);
+        $retainDiscount = $previous && $precision['actual_mode'] === $previous['precision']['actual_mode']
+            && $rounding === $previous['rounding_amount']
+            && array_filter($lines, static fn(array $line): bool => !empty($line['return_adjustments']));
+        if ($retainDiscount) {
+            $rounding = '0.00';
+            foreach ($lines as &$line) {
+                $prior = $before[$line['delivery_item_id']] ?? [];
+                $discount = $prior['original_rounding_share'] ?? $prior['rounding_share'] ?? '0.00';
+                $gross = $line['gross_sales_amount'] ?? $line['amount'];
+                $line['original_rounding_share'] = $discount;
+                $line['rounding_share'] = $gross === '0.00' ? '0.00'
+                    : FinanceSalesPrecision::proratedAmount($discount, $line['amount'], $gross);
+                $rounding = bcadd($rounding, $line['rounding_share'], 2);
+            }
+            unset($line);
+            $remaining = '0.00';
+        } else {
+            if (bccomp($rounding, '0', 2) > 0) {
+                if (!$approval) FinanceAccess::require('finance.sales.rounding');
+                if (bccomp($rounding, $goods, 2) >= 0) throw new \DomainException('人工抹零必须小于商品合计');
+            }
+            $remaining = $rounding;
+            foreach ($lines as &$line) {
+                $line['rounding_share'] = bccomp($goods, '0', 2) > 0
+                    ? FinanceSalesPrecision::proratedAmount($rounding, $line['amount'], $goods) : '0.00';
+                $remaining = bcsub($remaining, $line['rounding_share'], 2);
+            }
+            unset($line);
+        }
         foreach ($lines as &$line) {
             if (bccomp($remaining, '0', 2) > 0 && bccomp($line['rounding_share'], $line['amount'], 2) < 0) { $line['rounding_share'] = bcadd($line['rounding_share'], '0.01', 2); $remaining = bcsub($remaining, '0.01', 2); }
             $line['net_amount'] = bcsub($line['amount'], $line['rounding_share'], 2);

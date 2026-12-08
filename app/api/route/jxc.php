@@ -187,6 +187,7 @@ Route::group('', function () {
     Route::delete('customer/del', 'jxc.Customer/delete');
     Route::post('customer/del', 'jxc.Customer/delete');
 
+    Route::get('order/precision-options', 'jxc.SalesOrder/precisionOptions');
     Route::get('order/details', 'jxc.SalesOrder/detail');
     Route::get('order/statistics', 'jxc.SalesOrder/statistics');
     Route::post('order/publish', 'jxc.SalesOrder/publish');

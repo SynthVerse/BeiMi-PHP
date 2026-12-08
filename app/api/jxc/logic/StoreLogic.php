@@ -10,6 +10,8 @@ use think\facade\Db;
 
 class StoreLogic extends BaseLogic
 {
+    private const SETTINGS_DEFAULTS = ['show_one' => 2, 'fontsize' => 2, 'show_qian' => 1, 'show_sale' => 1];
+    private const SETTINGS_TYPE = 'jxc_store_preferences';
     /**
      * 获取店铺信息
      * 基于当前租户的主客户信息（或指定的 store_id）
@@ -25,11 +27,11 @@ class StoreLogic extends BaseLogic
                 ->where('id', $tenantId)
                 ->whereNull('delete_time')
                 ->find();
-            return $tenant ? self::formatTenantStore((array)$tenant) : [];
+            return $tenant ? self::withSalesPrecision(self::formatTenantStore((array)$tenant)) : [];
         }
 
         if ($userId > 0) {
-            return StoreMembershipService::currentTenant($userId, $tenantId);
+            return self::withSalesPrecision(StoreMembershipService::currentTenant($userId, $tenantId));
         }
 
         // 如果传了 store_id，查指定店铺
@@ -56,6 +58,10 @@ class StoreLogic extends BaseLogic
         $userId = (int)(request()->adminInfo['user_id'] ?? request()->userId ?? 0);
         $tenantId = (int)(request()->tenantId ?? 0);
         $fromUserToken = (bool)(request()->jxcFromUserToken ?? false);
+
+        if (array_intersect_key($params, self::SETTINGS_DEFAULTS)) {
+            return self::savePreferences($tenantId, $params);
+        }
 
         if (!$fromUserToken && $tenantId > 0) {
             $name = trim((string)($params['store_name'] ?? $params['tenant_name'] ?? $params['name'] ?? ''));
@@ -375,13 +381,75 @@ class StoreLogic extends BaseLogic
             'needs_store_switch' => (bool)($status['needs_store_switch'] ?? false),
             'store_count' => (int)($status['store_count'] ?? 0),
             'current_store_id' => (int)($status['current_store_id'] ?? 0),
-            'current_store' => $status['current_store'] ?? null,
+            'current_store' => empty($status['current_store']) ? null : self::withPreferences($status['current_store']),
             'actions' => [
                 'create' => (bool)($status['actions']['create'] ?? false),
                 'join' => (bool)($status['actions']['join'] ?? false),
                 'switch' => (bool)($status['actions']['switch'] ?? false),
             ],
         ];
+    }
+
+    private static function withPreferences(array $store): array
+    {
+        if (!$store) {
+            return [];
+        }
+        $tenant = (int)($store['tenant_id'] ?? $store['id']);
+        $saved = Db::name('tenant_config')->where('tenant_id', $tenant)->where('type', self::SETTINGS_TYPE)
+            ->whereIn('name', array_keys(self::SETTINGS_DEFAULTS))->column('value', 'name');
+        $settings = self::SETTINGS_DEFAULTS;
+        foreach ($saved as $field => $value) {
+            $settings[$field] = (int)$value;
+        }
+        return array_replace($store, $settings);
+    }
+
+    private static function withSalesPrecision(array $store): array
+    {
+        if (!$store) {
+            return [];
+        }
+        return self::withPreferences($store) + [
+            'sales_precision' => FinanceSalesPrecision::rules(0),
+            'can_set_sales_precision' => FinanceAccess::owner(),
+        ];
+    }
+
+    private static function savePreferences(int $tenant, array $params): array|false
+    {
+        if (!FinanceAccess::owner() || $tenant <= 0) {
+            self::setError('仅当前门店的店主可修改系统设置');
+            return false;
+        }
+        if (isset($params['expected_tenant_id']) && (string)$params['expected_tenant_id'] !== (string)$tenant) {
+            self::setError('当前门店已变化，请重新进入');
+            return false;
+        }
+        $settings = array_intersect_key($params, self::SETTINGS_DEFAULTS);
+        foreach ($settings as $value) {
+            if (!in_array($value, [1, 2, '1', '2'], true)) {
+                self::setError('系统设置选项无效，请重新选择');
+                return false;
+            }
+        }
+        return Db::transaction(static function () use ($tenant, $settings) {
+            $store = Db::name('tenant')->where('id', $tenant)->whereNull('delete_time')->lock(true)->find();
+            if (!$store) {
+                self::setError('店铺不存在');
+                return false;
+            }
+            foreach ($settings as $name => $value) {
+                $query = Db::name('tenant_config')->where('tenant_id', $tenant)->where('type', self::SETTINGS_TYPE)->where('name', $name);
+                $id = $query->value('id');
+                if ($id) {
+                    Db::name('tenant_config')->where('id', $id)->where('tenant_id', $tenant)->update(['value' => (string)$value]);
+                } else {
+                    Db::name('tenant_config')->insert(['tenant_id' => $tenant, 'type' => self::SETTINGS_TYPE, 'name' => $name, 'value' => (string)$value]);
+                }
+            }
+            return self::withPreferences(self::formatTenantStore($store));
+        });
     }
 
     protected static function extractSettings(array $params): array

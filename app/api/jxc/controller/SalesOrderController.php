@@ -19,6 +19,15 @@ class SalesOrderController extends BaseJxcController
         return $this->data(SalesOrderLogic::detail($params));
     }
 
+    public function precisionOptions()
+    {
+        try {
+            return $this->data(SalesOrderLogic::precisionOptions((int)$this->request->get('customer_id', 0)));
+        } catch (\DomainException $error) {
+            return $this->fail($error->getMessage());
+        }
+    }
+
     public function publish()
     {
         $params = (new SalesOrderValidate())->post()->goCheck('publish');

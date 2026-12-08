@@ -96,7 +96,7 @@ final class FinanceCustomerReturnPricing
             'original_sales_document_id' => $group['coverage_document_id'], 'original_pricing' => $pricing, 'return_pricing_quantity' => $pricingQuantity];
     }
 
-    public static function adjustment(array $source, array $input, ?array $before, string $price, string $quantity, string $mode): array
+    public static function adjustment(array $source, array $input, ?array $before, string $price, string $quantity, string $gross): array
     {
         $adjustments = $input['return_adjustments'] ?? ($before['return_adjustments'] ?? []);
         if (!is_array($adjustments) || !array_is_list($adjustments) || count($adjustments) > 100) { throw new \DomainException('退货金额关联格式无效'); }
@@ -121,11 +121,16 @@ final class FinanceCustomerReturnPricing
             if ($available === null) { throw new \DomainException('退货缺少原计价单位的实际数量，不能按今日价或均重推算'); }
             $returned = FinanceSalesQuantity::quantity($part['quantity'] ?? null, (int)($unit['precision'] ?? 0));
             if (bccomp($returned, $available, 4) !== 0) { throw new \DomainException('本次须完整引用该笔退货计价量，不能重复或猜分'); }
-            $calculated = FinanceSalesPrecision::amount($returned, $price, $mode); $amount = $calculated['amount'];
+            $totalQuantity = bcadd($totalQuantity, $returned, 4);
+            if (bccomp($totalQuantity, $quantity, 4) > 0) {
+                throw new \DomainException('累计退货冲减数量超过原成交计价量');
+            }
+            $cumulative = FinanceSalesPrecision::proratedAmount($gross, $totalQuantity, $quantity);
+            $amount = bcsub($cumulative, $total, 2);
             $result[] = ['return_document_id' => $id, 'quantity' => $returned, 'price_unit_id' => (int)$before['price_unit_id'], 'price_unit_name' => $before['price_unit_name'], 'price' => $price, 'amount' => $amount];
-            $total = bcadd($total, $amount, 2); $rawTotal = bcadd($rawTotal, $calculated['raw_amount'], 6); $totalQuantity = bcadd($totalQuantity, $returned, 4);
+            $total = $cumulative;
+            $rawTotal = bcadd($rawTotal, bcmul($returned, $price, 6), 6);
         }
-        if (bccomp($totalQuantity, $quantity, 4) > 0) { throw new \DomainException('累计退货冲减数量超过原成交计价量'); }
         return ['return_adjustments' => $result, 'return_amount' => $total, 'return_raw_amount' => $rawTotal];
     }
 }

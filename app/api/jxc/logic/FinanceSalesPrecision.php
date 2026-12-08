@@ -17,9 +17,11 @@ final class FinanceSalesPrecision
             'store_mode' => $storeMode, 'customer_mode' => $customerMode, 'default_mode' => $customerMode === 'inherit' ? $storeMode : $customerMode];
     }
 
-    private static function latest(int $customer): ?array
+    private static function latest(int $customer, bool $lock = false): ?array
     {
-        return Db::name('finance_sales_precision_rule')->where('tenant_id', FinanceAccess::tenant())->where('customer_id', $customer)->order('version', 'desc')->find();
+        $query = Db::name('finance_sales_precision_rule')->where('tenant_id', FinanceAccess::tenant())->where('customer_id', $customer)->order('version', 'desc');
+        if ($lock) $query->lock(true);
+        return $query->find();
     }
 
     public static function selection(int $customer, array $request): array
@@ -42,6 +44,11 @@ final class FinanceSalesPrecision
         return ['amount' => $rounded, 'raw_amount' => $raw, 'automatic_rounding_difference' => bcsub($rounded, $raw, 6)];
     }
 
+    public static function proratedAmount(string $amount, string $quantity, string $totalQuantity): string
+    {
+        return bcdiv(bcmul($amount, $quantity, 6), $totalQuantity, 2);
+    }
+
     public static function quantityDifferenceAmount(string $difference, string $unitPrice, string $mode): string
     {
         $negative = bccomp($difference, '0', 4) < 0;
@@ -59,11 +66,17 @@ final class FinanceSalesPrecision
         if (!preg_match('/^[a-zA-Z0-9_-]{16,96}$/D', $key)) { throw new \DomainException('提交标识无效'); }
         $actor = FinanceAccess::actor(); $fingerprint = hash('sha256', FinanceValue::json(['sales_precision', $params, $actor['id'], $actor['type']]));
         return Db::transaction(static function () use ($tenant, $customer, $version, $key, $fingerprint, $params, $actor): array {
-            (new FinanceLedger($tenant))->lockBook();
+            if (FinanceIntegration::active()) {
+                (new FinanceLedger($tenant))->lockBook();
+            }
+            // 门店算法也用于尚未启用财务的日常开单。
+            if (!Db::name('tenant')->where('id', $tenant)->whereNull('delete_time')->lock(true)->find()) {
+                throw new \DomainException('当前门店不可用');
+            }
             $command = Db::name('finance_command')->where('tenant_id', $tenant)->where('idempotency_key', $key)->find();
             if ($command) { if (!hash_equals($command['fingerprint'], $fingerprint)) { throw new \DomainException('同一提交标识不能用于不同内容或操作人'); } return FinanceValue::decode($command['result']); }
             if ($customer && !Db::name('customer')->where('tenant_id', $tenant)->where('id', $customer)->where('parent_id', 0)->count()) { throw new \DomainException('请选择本店主客户'); }
-            $current = self::latest($customer);
+            $current = self::latest($customer, true);
             if ((int)($current['version'] ?? 0) !== $version) { throw new \DomainException('金额精度规则已变化，请重新读取'); }
             $mode = FinanceValue::text($params['mode'] ?? '', 16);
             if (!in_array($mode, $customer ? ['cents', 'integer', 'inherit'] : ['cents', 'integer'], true)) { throw new \DomainException('金额精度规则无效'); }

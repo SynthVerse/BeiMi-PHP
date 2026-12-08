@@ -69,7 +69,7 @@ final class CustomerReportSalesDocument
         foreach($requests as $request) { if(!is_array($request)) throw new \DomainException('商品计价明细格式无效'); FinanceValue::id($request['report_item_id']??0); }
         $requestCount=count($requests); $positions=array_flip(array_column($requests,'report_item_id')); $requests=array_column($requests,null,'report_item_id');
         if(count($requests)!==$requestCount) throw new \DomainException('商品计价明细不能重复'); $lines=[]; $goods='0.00'; $missing=[];
-        $precision=FinanceIntegration::active()?FinanceSalesPrecision::selection((int)$report['main_customer_id'],$params):['actual_mode'=>'cents'];
+        $precision=FinanceSalesPrecision::selection((int)$report['main_customer_id'], $params + ['precision_override_reason' => '报货结算选择本单小计算法']);
         $normalizedInput = $params;
         foreach($items as $item) {
             if($item['fulfillment_status']==='undelivered') continue;
@@ -375,7 +375,7 @@ final class CustomerReportSalesDocument
             $amount=$index===count($orders)-1?$unallocated:(bccomp($snapshot['goods_amount'],'0',2)>0?bcdiv(bcmul($snapshot['amount'],$goods,4),$snapshot['goods_amount'],2):'0.00');
             $unallocated=bcsub($unallocated,$amount,2);
             Db::name('sales_order')->where('tenant_id',$tenant)->where('id',$order['id'])->update(['settlement_status'=>'formal','goods_amount'=>$goods,
-                'rounding_amount'=>bcsub($goods,$amount,2),'order_money'=>$amount,'order_arrears_money'=>$amount,'update_time'=>time()]);
+                'rounding_amount'=>bcsub($goods,$amount,2),'precision_mode'=>$snapshot['precision']['actual_mode'],'order_money'=>$amount,'order_arrears_money'=>$amount,'update_time'=>time()]);
         }
         Db::name('customer_report_sales_document')->where('tenant_id',$tenant)->where('id',$doc['id'])->update(['accounting_status'=>'posted','finance_document_id'=>$financeId,'blocked_reason'=>'','update_time'=>time()]);
     }

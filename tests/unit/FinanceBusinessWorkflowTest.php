@@ -135,6 +135,53 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('11.0000', $afterReturn['goods'][0]['source_remaining_quantity']);
     }
 
+    public function test_sales_settings_persist_per_store_and_sales_use_saved_line_precision(): void
+    {
+        $logic = \app\api\jxc\logic\StoreLogic::class;
+        $original = $logic::getStoreInfo([]);
+        $fields = ['show_one' => 1, 'fontsize' => 1, 'show_qian' => 2, 'show_sale' => 2];
+        try {
+            foreach ($fields as $field => $value) {
+                $result = $logic::setStore([$field => $value, 'expected_tenant_id' => self::TENANT_ID]);
+                self::assertNotFalse($result, $logic::getError());
+                self::assertSame($value, $logic::getStoreInfo([])[$field]);
+            }
+            self::assertEquals($fields, array_intersect_key($logic::status()['current_store'], $fields));
+            $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID);
+            self::assertFalse($logic::setStore(['show_sale' => 2, 'expected_tenant_id' => self::TENANT_ID]));
+            $this->prepareCustomerReportRequestContext();
+            self::assertFalse($logic::setStore(['show_sale' => 0]));
+        } finally {
+            $this->prepareCustomerReportRequestContext();
+            $logic::setStore(array_intersect_key($original, $fields));
+        }
+
+        $rules = \app\api\jxc\logic\FinanceSalesPrecision::save([
+            'customer_id' => 0, 'expected_tenant_id' => self::TENANT_ID, 'expected_version' => 0,
+            'mode' => 'integer', 'reason' => '设置门店默认算法', 'idempotency_key' => 'system-setting-sales-precision',
+        ]);
+        self::assertSame('integer', $rules['rule']['store_mode']);
+        $this->activate();
+        $sales = \app\api\jxc\logic\SalesOrderLogic::class;
+        $warehouse = $this->createCustomerReportWarehouse('小计算法验收仓');
+        $goods = $this->createCustomerReportGoods('小计算法验收商品', 'PRECISION-SALE');
+        $sku = $this->customerReportSkuId($goods);
+        self::assertTrue(\app\api\jxc\logic\StockService::inbound($warehouse, $goods, '50', 204, 'purchase', 'PRECISION-STOCK', '', $sku));
+        $params = ['customer_id' => $this->customerId, 'warehouse_id' => $warehouse, 'goods' => [
+            ['goods_id' => $goods, 'sku_id' => $sku, 'number' => '1', 'price' => '10.49'],
+            ['goods_id' => $goods, 'sku_id' => $sku, 'number' => '1', 'price' => '10.50'],
+            ['goods_id' => $goods, 'sku_id' => $sku, 'number' => '1', 'price' => '0.49'],
+        ]];
+        foreach (['integer' => ['10.00', '11.00', '0.00'], 'cents' => ['10.49', '10.50', '0.49']] as $mode => $expected) {
+            $created = $sales::publish($params + ['precision_mode' => $mode]);
+            self::assertNotFalse($created, $sales::getError());
+            $detail = $sales::detail($created);
+            self::assertSame($mode, $detail['precision_mode']);
+            self::assertSame($expected, array_column($detail['goods'], 'amount'));
+            self::assertSame($mode === 'integer' ? '21.00' : '21.48', $detail['order_arrears_money']);
+        }
+    }
+
     public function test_direct_sales_bill_tracks_partial_receipt_without_double_counting_the_initial_receipt(): void
     {
         $this->activate();
