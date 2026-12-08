@@ -41,7 +41,7 @@ final class FinanceReceiptReturns
         if (FinanceValue::id($data['subject_id'] ?? 0) !== $options['subject_id']) { throw new \DomainException('原收款不属于所选客户'); }
         $date = FinanceValue::date($data['actual_date'] ?? null); $month = $this->ledger->postingMonth($date);
         if ($date < $options['received_date']) { throw new \DomainException('实际退回日期不能早于原到账日期'); }
-        $reason = FinanceValue::text($data['reason'] ?? '', 1000); $amount = FinanceValue::money($data['amount'] ?? null);
+        $reason = FinanceValue::text($data['reason'] ?? '', 1000, false); $amount = FinanceValue::money($data['amount'] ?? null);
         if (bccomp($amount, $options['remaining_amount'], 2) > 0) { throw new \DomainException('本次金额超过这笔原到账剩余可退回金额'); }
         $lines = $data['allocations'] ?? [];
         if (!is_array($lines) || !array_is_list($lines) || !$lines || count($lines) > 200) { throw new \DomainException('请明确本次恢复应收或减少未用预收的组成'); }

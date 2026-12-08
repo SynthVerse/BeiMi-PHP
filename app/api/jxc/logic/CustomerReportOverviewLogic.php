@@ -25,6 +25,78 @@ final class CustomerReportOverviewLogic extends BaseLogic
         return self::readSnapshot($params, false);
     }
 
+    public static function purchaseCandidates(array $params): array|false
+    {
+        self::clearError();
+        if (!FinanceAccess::requireOperator()) {
+            return false;
+        }
+        try {
+            $tenantId = (int)(request()->tenantId ?? 0);
+            $skuId = filter_var($params['sku_id'] ?? null, FILTER_VALIDATE_INT);
+            $warehouseId = filter_var($params['warehouse_id'] ?? null, FILTER_VALIDATE_INT);
+            if ($tenantId <= 0 || $skuId < 1 || $warehouseId < 1) {
+                throw new \DomainException('请先选择入库仓库和商品规格');
+            }
+            $date = self::filters(['delivery_date' => $params['delivery_date'] ?? date('Y-m-d')])['delivery_date'];
+            $page = max(1, min(100000, (int)($params['page'] ?? 1)));
+            $size = max(1, min(50, (int)($params['pagesize'] ?? 20)));
+            $query = self::pendingPurchaseItems($tenantId, $warehouseId, $skuId)
+                ->where('r.delivery_date', $date);
+            $count = (clone $query)->count();
+            $rows = $query->orderRaw("CASE WHEN r.earliest_delivery_time IS NULL OR r.earliest_delivery_time = '' THEN 1 ELSE 0 END")
+                ->order('r.earliest_delivery_time asc,r.submitted_time asc,r.id asc,i.sort asc,i.id asc')
+                ->page($page, $size)->select()->toArray();
+            return ['lists' => array_map([self::class, 'purchaseCandidateRow'], $rows), 'count' => $count, 'has_more' => $page * $size < $count];
+        } catch (\DomainException $error) {
+            self::setError($error->getMessage());
+            return false;
+        }
+    }
+
+    public static function purchaseIntent(int $tenantId, int $warehouseId, int $skuId, mixed $ids): array
+    {
+        if (!is_array($ids) || !array_is_list($ids) || count($ids) > 100) {
+            throw new \DomainException('为谁买的最多选择 100 项报货明细');
+        }
+        if ($ids === []) {
+            return [];
+        }
+        foreach ($ids as $id) {
+            if (!is_int($id) || $id <= 0) {
+                throw new \DomainException('关联报货明细无效');
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        $rows = self::pendingPurchaseItems($tenantId, $warehouseId, $skuId)->whereIn('i.id', $ids)->select()->toArray();
+        if (count($rows) !== count($ids)) {
+            throw new \DomainException('所选报货已交完、取消或规格已变化，请重新选择「为谁买的」');
+        }
+        $byId = array_column(array_map([self::class, 'purchaseCandidateRow'], $rows), null, 'report_item_id');
+        return array_map(static fn(int $id): array => $byId[$id], $ids);
+    }
+
+    private static function pendingPurchaseItems(int $tenantId, int $warehouseId, int $skuId)
+    {
+        return Db::name('customer_report_item')->alias('i')
+            ->join('customer_report r', 'r.id = i.report_id AND r.tenant_id = i.tenant_id')
+            ->where('i.tenant_id', $tenantId)->whereNull('r.delete_time')->whereNull('i.delete_time')
+            ->where('i.warehouse_id', $warehouseId)->where('i.sku_id', $skuId)
+            ->whereIn('r.status', self::PENDING)
+            ->whereNotIn('i.fulfillment_status', ['delivered', 'undelivered', 'partially_delivered_complete', 'partially_delivered_completed', 'delivery_exception_completed'])
+            ->field('i.id,i.report_id,r.sn,r.delivery_date,r.earliest_delivery_time,r.status,i.main_customer_name,i.delivery_customer_name,i.order_qty,i.unit_name');
+    }
+
+    private static function purchaseCandidateRow(array $row): array
+    {
+        $customer = $row['delivery_customer_name'] ?: $row['main_customer_name'];
+        return ['report_id' => (int)$row['report_id'], 'report_item_id' => (int)$row['id'], 'sn' => $row['sn'],
+            'customer_name' => $customer, 'delivery_customer_name' => $customer, 'main_customer_name' => $row['main_customer_name'],
+            'delivery_date' => $row['delivery_date'], 'sort_time' => $row['earliest_delivery_time'] ?: '',
+            'status_label' => self::STATUS_LABELS[$row['status']] ?? '',
+            'quantity' => $row['order_qty'], 'unit_name' => $row['unit_name']];
+    }
+
     private static function readSnapshot(array $params, bool $forWord): array|false
     {
         self::clearError();

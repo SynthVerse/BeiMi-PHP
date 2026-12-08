@@ -116,7 +116,6 @@ final class FinanceDeliveries
         foreach ($unitIds as $unitId) {
             $unit = TradeQuantityService::unit($unitId);
             if (!$unit) { continue; }
-            if ($reportHandoff && ($unit['measure_type'] !== 'weight' || $unit['jin_factor'] !== '1')) { continue; }
             $quantity = null; $unavailableReason = '';
             foreach ($facts as $fact) { if ((int)$fact['unit_id'] === $unitId) { $quantity = (string)$fact['quantity']; break; } }
             if ($unit['measure_type'] === 'weight' && $weight !== null) {

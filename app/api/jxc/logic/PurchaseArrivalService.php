@@ -115,6 +115,7 @@ class PurchaseArrivalService
 
     public static function deleteBySupplyOrder(int $orderId): void
     {
+        ReportDeliverySources::removeSupply($orderId);
         $batchIds = GoodsBatch::where('tenant_id', self::tenantId())
             ->where('supply_order_id', $orderId)
             ->column('id');

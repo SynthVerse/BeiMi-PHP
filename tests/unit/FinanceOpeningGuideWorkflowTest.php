@@ -15,7 +15,7 @@ require_once __DIR__ . '/CustomerReportTestSupport.php';
 final class FinanceOpeningGuideWorkflowTest extends TestCase
 {
     use CustomerReportTestSupport;
-    private const CATEGORIES = ['account', 'inventory', 'payment', 'receipt', 'recovery'];
+    private const CATEGORIES = ['inventory', 'payment', 'receipt', 'recovery'];
     private int $sequence = 0;
 
     protected function setUp(): void
@@ -124,22 +124,21 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         self::assertNotFalse(FinanceSetupLogic::startOpening($params));
         self::assertFalse(FinanceSetupLogic::startOpening(array_merge($params, ['activation_date' => '2026-09-02'])));
         self::assertStringContainsString('同一提交标识', FinanceSetupLogic::getError());
-        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command(0) + ['category' => 'account', 'choice' => 'none']));
+        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command(0) + ['category' => 'inventory', 'choice' => 'none']));
         self::assertStringContainsString('已更新', FinanceSetupLogic::getError());
     }
 
-    public function test_system_groups_six_items_and_restores_unknown_after_other_cards(): void
+    public function test_system_groups_five_items_and_restores_unknown_after_other_cards(): void
     {
         $guide = $this->start();
         self::assertSame(self::CATEGORIES, array_column($guide['cards'], 'key'));
-        self::assertSame('account', $guide['current_card']);
-        $this->card('account', 'none');
+        self::assertSame('inventory', $guide['current_card']);
         $unknown = $this->card('inventory', 'unknown', '盘存成本资料正在查找');
         self::assertSame('payment:supplier_payable', $unknown['current_card']);
         $this->markNone(['payment', 'receipt', 'recovery']);
         $restored = FinanceSetupLogic::openingGuide();
         self::assertSame('inventory', $restored['current_card']);
-        self::assertSame(5, $restored['progress']['completed']);
+        self::assertSame(4, $restored['progress']['completed']);
         self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command((int)$restored['opening']['version'])));
         self::assertStringContainsString('尚未核清', FinanceSetupLogic::getError());
     }
@@ -160,12 +159,12 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         self::assertSame('complete', array_column($this->card('receipt', 'complete')['cards'], null, 'key')['receipt']['state']);
     }
 
-    public function test_complete_carryover_can_confirm_all_six_items_without_repeated_evidence(): void
+    public function test_complete_carryover_can_confirm_all_five_items_without_repeated_evidence(): void
     {
         $this->start();
         $this->markNone(self::CATEGORIES);
         $guide = FinanceSetupLogic::openingGuide();
-        self::assertSame(6, $guide['progress']['completed']);
+        self::assertSame(5, $guide['progress']['completed']);
         self::assertSame([], $guide['opening']['blockers']);
         $pending = FinanceSetupLogic::openingAction('submit', $this->command((int)$guide['opening']['version']));
         self::assertNotFalse($pending, FinanceSetupLogic::getError());
@@ -229,7 +228,7 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
 
     public static function noneAllowedDrafts(): array
     {
-        return ['真正空态' => [null], '不同事项稿' => ['account']];
+        return ['真正空态' => [null], '不同事项稿' => ['inventory']];
     }
 
     public function test_business_change_after_submission_blocks_confirmation_and_preserves_draft(): void
@@ -310,7 +309,7 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         $this->start();
         $this->item('receipt', $customer, '30.00');
         $this->card('receipt', 'complete');
-        $guide = $this->card('account', 'none');
+        $guide = $this->card('inventory', 'none');
         $openingVersion = (int)$guide['opening']['version'];
         $payload = $this->command((int)$guide['opening']['preparation_version']) + [
             'activation_date' => '2026-09-02', 'inventory_cost_reviewed' => 1,
@@ -324,21 +323,21 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         self::assertSame((int)$payload['expected_version'] + 1, (int)$changed['version']);
         self::assertCount(1, $guide['opening']['items']);
         self::assertSame('pending_review', array_column($guide['cards'], null, 'key')['receipt']['state']);
-        self::assertSame('pending_choice', array_column($guide['cards'], null, 'key')['account']['state']);
+        self::assertSame('pending_choice', array_column($guide['cards'], null, 'key')['inventory']['state']);
         foreach (['inventory_cost_reviewed', 'legacy_settlement_reviewed'] as $flag) { self::assertSame(0, (int)$changed[$flag]); }
-        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command($openingVersion) + ['category' => 'account', 'choice' => 'none']));
+        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command($openingVersion) + ['category' => 'inventory', 'choice' => 'none']));
         self::assertStringContainsString('已更新', FinanceSetupLogic::getError());
     }
 
     public function test_preparation_same_date_retains_reviews_and_does_not_advance_opening_version(): void
     {
         $this->start();
-        $guide = $this->card('account', 'none');
+        $guide = $this->card('inventory', 'none');
         $saved = FinanceSetupLogic::savePreparation($this->command((int)$guide['opening']['preparation_version']) + ['activation_date' => '2026-09-01', 'notes' => '只补充说明']);
         self::assertNotFalse($saved, FinanceSetupLogic::getError());
         $latest = FinanceSetupLogic::openingGuide();
         self::assertSame($guide['opening']['version'], $latest['opening']['version']);
-        self::assertSame('none', array_column($latest['cards'], null, 'key')['account']['state']);
+        self::assertSame('none', array_column($latest['cards'], null, 'key')['inventory']['state']);
     }
 
     public function test_preparation_cannot_change_pending_or_active_opening(): void
@@ -370,7 +369,7 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         self::assertArrayNotHasKey('items', $guide['opening']);
         self::assertNull($guide['preparation']);
         self::assertFalse(FinanceSetupLogic::startOpening($this->command((int)$guide['opening']['version']) + ['mode' => 'zero']));
-        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version']) + ['category' => 'account', 'choice' => 'none']));
+        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version']) + ['category' => 'inventory', 'choice' => 'none']));
     }
 
     public function test_retired_opening_funds_do_not_accept_new_balances(): void

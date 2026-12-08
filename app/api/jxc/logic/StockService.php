@@ -34,6 +34,18 @@ class StockService
                     if ($movement === false) {
                         throw new \RuntimeException('Unable to receive warehouse stock.');
                     }
+                    if ($orderType === 'supply' && $batchId > 0) {
+                        $source = Db::name('goods_batch')->alias('b')
+                            ->join('supply_order o', 'o.id=b.supply_order_id AND o.tenant_id=b.tenant_id')
+                            ->where('b.tenant_id', FinanceAccess::tenant())->where('b.id', $batchId)->where('o.id', $orderId)
+                            ->where('b.warehouse_id', $warehouseId)->where('b.sku_id', $skuId)
+                            ->field('b.order_goods_id AS supply_line_id,o.supplier_name,o.datetimesingle')->find();
+                        if (!$source) { throw new \DomainException('进货行与实际入库商品不一致'); }
+                        ReportDeliverySources::received(['warehouse_id' => $warehouseId, 'sku_id' => $skuId,
+                            'supply_order_id' => $orderId, 'supply_line_id' => (int)$source['supply_line_id'],
+                            'source_sn' => $orderSn, 'supplier_name' => (string)$source['supplier_name'],
+                            'arrival_date' => date('Y-m-d', (int)$source['datetimesingle'])], $quantity, (string)$movement['after_on_hand_qty']);
+                    }
 
                     self::writeFlow([
                         'warehouse_id' => $warehouseId,
@@ -174,6 +186,7 @@ class StockService
     {
         FinanceIntegration::lock(); $movement = WarehouseSkuBalanceService::inboundWithinTransaction($warehouse, $sku, $quantity);
         if ($movement === false) { throw new \DomainException('采购退货实际返回入库失败'); }
+        ReportDeliverySources::supplierReturnBack($warehouse, $quantity, (string)$movement['after_on_hand_qty'], (int)$returned['arrival_line_id']);
         $flow = self::writeFlow(['warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'batch_id' => 0, 'order_id' => $document,
             'order_type' => 'finance_purchase_return_back', 'order_sn' => 'FIN-BACK-' . $document, 'flow_type' => StockFlow::FLOW_IN,
             'quantity' => $quantity, 'remark' => '采购退货争议实际返回-明细' . $returned['id']], $movement,
@@ -644,6 +657,22 @@ class StockService
         $id = (int)Db::name('stock_flow')->insertGetId($row);
         if ($id <= 0) {
             throw new \RuntimeException('Unable to write stock flow.');
+        }
+        if ($row['order_type'] !== 'sales_delivery' && bccomp((string)$row['before_stock'], (string)$row['after_stock'], 4) > 0) {
+            $financeLine = $supplyLine = 0;
+            if ($row['order_type'] === 'finance_purchase_return') {
+                $financeLine = (int)Db::name('finance_purchase_return_line')->where('tenant_id', $row['tenant_id'])
+                    ->where('id', $costContext['return_line_id'])->value('arrival_line_id');
+            } elseif (in_array($row['order_type'], ['purchase-return', 'supply'], true) && !empty($row['batch_id'])) {
+                $supplyLine = (int)Db::name('goods_batch')->where('tenant_id', $row['tenant_id'])
+                    ->where('id', $row['batch_id'])->value('order_goods_id');
+            }
+            ReportDeliverySources::otherOutbound((int)$row['warehouse_id'], (int)$row['sku_id'],
+                bcsub((string)$row['before_stock'], (string)$row['after_stock'], 4), $supplyLine, $financeLine);
+        } elseif ($row['order_type'] === 'purchase-return' && !empty($row['batch_id'])
+            && bccomp((string)$row['after_stock'], (string)$row['before_stock'], 4) > 0) {
+            $supplyLine = (int)Db::name('goods_batch')->where('tenant_id', $row['tenant_id'])->where('id', $row['batch_id'])->value('order_goods_id');
+            ReportDeliverySources::supplierReturnBack((int)$row['warehouse_id'], (string)$row['quantity'], (string)$row['after_stock'], 0, $supplyLine);
         }
         if (empty($costContext['paired_transfer'])) { FinanceStockCosts::flowWithinTransaction($id, $row, $costContext); }
         return $id;

@@ -10,7 +10,7 @@ use think\facade\Db;
 final class FinanceOpeningService
 {
     public const CATEGORIES = [
-        'account' => '资金账户余额', 'inventory' => '库存数量与价值',
+        'inventory' => '库存数量与价值',
         'payable' => '采购应付', 'expense_payable' => '费用应付',
         'receivable' => '客户应收', 'recovery' => '坏账追偿备查',
     ];
@@ -204,7 +204,9 @@ final class FinanceOpeningService
                     if ($previousDate && $previousDate !== $date) {
                         $reviews = $this->reviewsForChangedCutoff($reviews);
                     }
-                    $reviews['_guide'] = array_merge($reviews['_guide'] ?? [], ['mode' => 'carryover', 'current_card' => $previousDate === $date ? ($reviews['_guide']['current_card'] ?? 'account') : 'account', 'started_by' => $this->actor, 'started_at' => time()]);
+                    $previousCard = $reviews['_guide']['current_card'] ?? '';
+                    $firstCard = array_key_first(self::CATEGORIES);
+                    $reviews['_guide'] = array_merge($reviews['_guide'] ?? [], ['mode' => 'carryover', 'current_card' => $previousDate === $date && $this->categoryAvailable($previousCard) ? $previousCard : $firstCard, 'started_by' => $this->actor, 'started_at' => time()]);
                 }
                 $sameCutoff = $mode === 'carryover' && $before['activation_date'] === $date;
                 $prepared = Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->find();
@@ -437,7 +439,7 @@ final class FinanceOpeningService
             unset($reviews[$key]['confirmed_by'], $reviews[$key]['confirmed_at'], $reviews[$key]['candidate_basis']);
         }
         if (isset($reviews['_guide'])) {
-            $reviews['_guide']['current_card'] = 'account';
+            $reviews['_guide']['current_card'] = array_key_first(self::CATEGORIES);
             unset($reviews['_guide']['submitted_business_basis']);
         }
         return $reviews;
@@ -665,14 +667,9 @@ final class FinanceOpeningService
             }
             foreach (FinanceOpeningAssets::blockers($this->tenantId, $item, $date) as $error) { $details[] = $this->blocker('opening_item_composition_invalid', $label . $error, $item['category'], 'opening_item', (int)$item['id']); }
         }
-        $accountIds = array_map('intval', array_column(array_filter($items, static fn(array $item): bool => $item['category'] === 'account'), 'subject_id'));
         $book = $this->book();
         $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
         $guide = new FinanceOpeningGuide($this->tenantId);
-        foreach ($guide->accountCandidates($reviews['_operating_baseline'] ?? null) as $account) {
-            $id = (int)$account['subject_id'];
-            if (!in_array($id, $accountIds, true)) { $details[] = $this->blocker('opening_account_subject_missing', '资金账户 #' . $id . '缺少核实余额，零余额也须录入', 'account', 'opening_category'); }
-        }
         $stockIds = array_map('intval', array_column(array_filter($items, static fn(array $item): bool => $item['category'] === 'inventory'), 'subject_id'));
         $stocks = FinanceOpeningAssets::stockAtCutoff($this->tenantId, $date, $this->lockStock);
         $stockNames = FinanceOpeningAssets::inventoryNames($this->tenantId, array_column($stocks, 'id'));

@@ -133,8 +133,12 @@ final class FinanceCorrections
         $oldPayload = FinanceValue::decode($original['payload']); $keptPayload = FinanceValue::decode($kept['payload']);
         if (!$oldMoney || !$keptMoney || $oldMoney['transaction_id'] === $keptMoney['transaction_id'] ||
             $oldMoney['amount'] !== $keptMoney['amount'] || $oldMoney['actual_date'] !== $keptMoney['actual_date'] ||
-            (int)$oldPayload['account_id'] !== (int)$keptPayload['account_id']) { throw new \DomainException('两笔记录的账户、方向、金额与日期不符，不能作为重复登记反向'); }
+            (($oldMoney['scope'] ?? 'account') !== ($keptMoney['scope'] ?? 'account')) ||
+            (($oldMoney['scope'] ?? 'account') === 'account' && (int)($oldPayload['account_id'] ?? 0) !== (int)($keptPayload['account_id'] ?? 0)) ||
+            ((int)($result['subject_id'] ?? 0) !== (int)($keptResult['subject_id'] ?? 0) || (empty($result['subject_id']) && ($result['subject_name'] ?? '') !== ($keptResult['subject_name'] ?? '')))) { throw new \DomainException('两笔记录的往来对象、资金归属、金额或日期不符，不能作为重复登记反向'); }
         $oldNumber = $oldMoney['evidence']['transaction_no'] ?? ''; $keptNumber = $keptMoney['evidence']['transaction_no'] ?? '';
-        if ($oldNumber !== '' && $keptNumber !== '' && $oldNumber !== $keptNumber) { throw new \DomainException('外部交易号不同，不能将两笔实际交易合并'); }
+        if ($oldNumber !== '' && $keptNumber !== '' && ($oldNumber !== $keptNumber || ($oldMoney['evidence']['transaction_scope'] ?? '') !== ($keptMoney['evidence']['transaction_scope'] ?? ''))) {
+            throw new \DomainException('外部交易号或所属渠道不同，不能将两笔实际交易合并');
+        }
     }
 }

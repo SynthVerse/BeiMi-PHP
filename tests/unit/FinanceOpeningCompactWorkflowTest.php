@@ -35,7 +35,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         $customer=$this->createCustomer('六类期初客户');
         $guide=FinanceSetupLogic::startOpening($this->command(0)+['mode'=>'carryover','activation_date'=>'2026-09-01']);
         self::assertNotFalse($guide,FinanceSetupLogic::getError());
-        self::assertSame(['account','inventory','payment','receipt','recovery'],array_column($guide['cards'],'category'));
+        self::assertSame(['inventory','payment','receipt','recovery'],array_column($guide['cards'],'category'));
         $version=(int)$guide['opening']['version'];
         $form=['subject_id'=>$customer,'amount'=>'125.00','entry_contract'=>2,'remark'=>"月末再核对\n原单在店里",'details'=>[]];
         $draft=FinanceSetupLogic::openingAction('editor',$this->command($version)+['category'=>'receipt','form'=>$form]);
@@ -124,9 +124,9 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         ],$guide['opening']['retired_preparation_records']);
         self::assertFalse(FinanceSetupLogic::openingAction('remove',$this->command((int)$guide['opening']['version'])+['id'=>$item]));
         $review=FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version'])+
-            ['categories'=>['account','inventory','payment','receipt','recovery'],'choice'=>'none']);
+            ['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
-        self::assertSame(['completed'=>6,'total'=>6,'pending'=>0],$review['progress']);
+        self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
         $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
         self::assertNotFalse($pending,FinanceSetupLogic::getError());
         $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));
@@ -156,13 +156,14 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         }
     }
 
-    public function test_all_six_reviewed_items_can_submit_and_confirm_without_retired_flag(): void
+    public function test_all_five_reviewed_items_can_submit_and_confirm_with_a_payment_account(): void
     {
+        self::assertNotFalse(FinanceSetupLogic::saveAccount($this->command(0)+['name'=>'收款账户','account_type'=>'cash']));
         $guide=FinanceSetupLogic::startOpening($this->command(0)+['mode'=>'carryover','activation_date'=>'2026-09-01']);
         self::assertNotFalse($guide,FinanceSetupLogic::getError());
-        $review=FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version'])+['categories'=>['account','inventory','payment','receipt','recovery'],'choice'=>'none']);
+        $review=FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version'])+['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
-        self::assertSame(['completed'=>6,'total'=>6,'pending'=>0],$review['progress']);
+        self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
         $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
         self::assertNotFalse($pending,FinanceSetupLogic::getError());
         $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));

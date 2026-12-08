@@ -26,7 +26,7 @@ final class FinanceOpeningCompactContractTest extends TestCase
 
     public static function obsoleteCategories(): array
     {
-        return array_map(static fn($category)=>[$category],['receivable','payable','advance','supplier_advance','salary','reimbursement','deferred','transit','unclaimed','capital','excluded']);
+        return array_map(static fn($category)=>[$category],['account','receivable','payable','advance','supplier_advance','salary','reimbursement','deferred','transit','unclaimed','capital','excluded']);
     }
 
     /** @dataProvider retiredInputs */
@@ -58,7 +58,7 @@ final class FinanceOpeningCompactContractTest extends TestCase
         ]]);
         self::assertSame('payment',$guide['cards'][0]['category']);
         self::assertSame('pending_review',$guide['cards'][0]['state']);
-        self::assertSame(['completed'=>1,'total'=>6,'pending'=>5],$guide['progress']);
+        self::assertSame(['completed'=>1,'total'=>5,'pending'=>4],$guide['progress']);
         self::assertCount(2,$guide['cards'][0]['variants']);
     }
 

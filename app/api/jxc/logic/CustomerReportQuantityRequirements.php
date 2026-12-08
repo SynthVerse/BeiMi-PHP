@@ -33,7 +33,8 @@ final class CustomerReportQuantityRequirements
         foreach (array_unique([$baseId, $pricingId, ...((int)($item['piece_weight_confirmed'] ?? 0) === 1 ? [$orderId] : [])]) as $id) {
             if (($units[$id]['measure_type'] ?? '') === 'count') $required[] = ['id' => $id, 'name' => $units[$id]['unit_name']];
         }
-        return ['weight_only_fulfillment' => $baseIsWeight && $priceIsWeight, 'net_weight_required' => $baseIsWeight || $priceIsWeight,
+        $weightRequired = $baseIsWeight || $priceIsWeight || bccomp((string)($item['acceptable_base_qty_max'] ?? '0'), '0', 4) > 0;
+        return ['weight_only_fulfillment' => $baseIsWeight && $priceIsWeight, 'net_weight_required' => $weightRequired,
             'required_count_units' => $required, 'pricing_unit_id' => $pricingId];
     }
 

@@ -48,11 +48,8 @@ final class TodoTaskSourceProvider
             ->leftJoin('goods g', 'g.id=p.goods_id AND g.tenant_id=p.tenant_id')
             ->leftJoin('goods_sku s', 's.id=p.sku_id AND s.tenant_id=p.tenant_id')
             ->leftJoin('customer_report r', 'r.id=p.report_id AND r.tenant_id=p.tenant_id')
-            ->leftJoin('purchase_plan_allocation a', "a.tenant_id=p.tenant_id AND p.origin_key LIKE 'allocation:%' AND a.id=CAST(SUBSTRING_INDEX(p.origin_key, ':', -1) AS UNSIGNED)")
-            ->leftJoin('purchase_plan_source src', "src.tenant_id=p.tenant_id AND src.report_id=p.report_id AND src.id=CASE WHEN p.origin_key LIKE 'plan-arrival:%:source:%' THEN CAST(SUBSTRING_INDEX(p.origin_key, ':', -1) AS UNSIGNED) ELSE a.source_id END")
-            ->field("p.id,p.report_id,p.goods_id,p.create_time,p.pending_qty,h.handoff_qty,r.sn,r.main_customer_name,src.customer_name,"
-                . "COALESCE(NULLIF(src.goods_name,''),g.name) AS goods_name,COALESCE(NULLIF(src.sku_name,''),s.sku_name) AS sku_name,"
-                . "COALESCE(NULLIF(src.base_unit_name,''),s.base_unit_name) AS base_unit_name");
+            ->field("p.id,p.report_id,p.goods_id,p.create_time,p.pending_qty,h.handoff_qty,r.sn,r.main_customer_name,r.main_customer_name AS customer_name,"
+                . "g.name AS goods_name,s.sku_name,s.base_unit_name");
         $includeNativeReturns = !FinanceIntegration::active();
         if ($includeNativeReturns) {
             // 财务退货明细及退款沿用各自的待办，只有未启用账套的原业务退货需要在这里接续。

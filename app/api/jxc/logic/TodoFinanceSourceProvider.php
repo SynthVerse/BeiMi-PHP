@@ -478,14 +478,6 @@ final class TodoFinanceSourceProvider
         $activation = (string)Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->value('activation_date');
         if (!FinanceIntegration::active()
             || $activation === '' || substr($activation, 0, 7) > $month) { return; }
-        self::chunks('finance_account', static fn($query) => $query->where('is_enabled', 1),
-            static function (array $row) use ($buffer, $month): void {
-                $state = FinanceReconciliations::followup((int)$row['id'], $month);
-                if (in_array($state['state'], ['matched','opening_pending'], true)) { return; }
-                $buffer->add(self::item('account-reconcile:' . $row['id'] . ':' . $month, 'finance_account', (int)$row['id'],
-                    $month . ' 账户余额待核对', (string)$row['name'], $month . '-01', date('Y-m-t', strtotime($month . '-01')),
-                    '核对状态：' . (string)$state['state'], '核对账户', 'fund_reconciliation', ['account_id' => (int)$row['id'], 'month' => $month]));
-            });
         $ledger = new FinanceLedger(FinanceAccess::tenant()); $page = 1;
         do {
             $options = FinanceTransitReviews::options($ledger, ['month' => $month, 'page' => $page]);

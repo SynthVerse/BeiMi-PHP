@@ -260,10 +260,6 @@ class CustomerReportLogic extends BaseLogic
             return self::transactionWithRetry(static function () use ($reportId, $version, $params, $items) {
                 $report = self::editableReport($reportId, $version);
                 if ($report === false) { return false; }
-                if (self::hasActivePurchasePlanSource($reportId, true)) {
-                    self::setError('报货已有采购安排，请先调整未买数量并核清在途与实物去向');
-                    return false;
-                }
                 $oldItems = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', $reportId)->lock(true)->select()->toArray();
                 $oldById = [];
                 foreach ($oldItems as $old) { $oldById[(int)$old['id']] = $old; }
@@ -317,10 +313,6 @@ class CustomerReportLogic extends BaseLogic
                 if ($report === false) { return false; }
                 Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('report_id', $reportId)
                     ->order('id')->lock(true)->field('id')->select()->toArray();
-                if (self::hasActivePurchasePlanSource($reportId, true)) {
-                    self::setError('报货缺货已归入采购计划，请先调整采购清单再重试缺货预留');
-                    return false;
-                }
                 $rows = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', $reportId)->order(['sku_id' => 'asc', 'goods_id' => 'asc', 'warehouse_id' => 'asc', 'id' => 'asc'])->lock(true)->select()->toArray();
                 $now = time(); $summaryRows = [];
                 foreach ($rows as $row) {
@@ -389,14 +381,11 @@ class CustomerReportLogic extends BaseLogic
                 $now=time();
                 $before = $report->toArray();
                 $before['items'] = $items; $before['tasks'] = $tasks;
-                $pendingHolds = PendingGoodsLogic::captureAllocatedWithinTransaction($reportId, $items);
-                PurchasePlanLogic::releaseReportSourcesWithinTransaction($reportId, $reason);
                 foreach ($items as $item) {
                     self::releaseLine($item);
                     CustomerReportItem::where('tenant_id', self::tenantId())->where('id',(int)$item['id'])->update(['reserved_base_qty'=>'0.00','shortage_base_qty'=>'0.00','status'=>'cancelled','update_time'=>$now]);
                     CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id',(int)$item['id'])->update(['reserved_base_qty'=>'0.00','released_base_qty'=>self::decimal((string)$item['reserved_base_qty']),'status'=>'released','update_time'=>$now]);
                 }
-                PendingGoodsLogic::retainAllocatedWithinTransaction($pendingHolds);
                 $cancelled = [
                     'status'=>'cancelled','reserved_base_qty'=>'0.00','shortage_base_qty'=>'0.00',
                     'cancellation_reason'=>$reason,'cancelled_by'=>self::operatorId(),'cancelled_time'=>$now,
@@ -622,7 +611,7 @@ class CustomerReportLogic extends BaseLogic
             $changedReports[(int)$item['report_id']] = true;
         }
         foreach (array_keys($changedReports) as $reportId) {
-            self::refreshProcurementWithinTransaction($reportId);
+            self::refreshReservationSummary($reportId);
         }
     }
 
@@ -652,104 +641,8 @@ class CustomerReportLogic extends BaseLogic
         return $items;
     }
 
-    public static function completePurchaseForItem(int $itemId): bool
-    {
-        self::clearError();
-        try {
-            return Db::transaction(static function () use ($itemId): bool {
-                $item = CustomerReportItem::where('tenant_id', self::tenantId())->where('id', $itemId)->whereNull('delete_time')->lock(true)->find();
-                if (!$item) {
-                    self::setError('采购任务关联的报货明细不存在');
-                    return false;
-                }
-                $shortage = self::decimal((string)$item->shortage_base_qty);
-                if (bccomp($shortage, '0.00', self::SCALE) <= 0) {
-                    return true;
-                }
-                $added = WarehouseSkuBalanceService::reserveUpToWithinTransaction((int)$item->warehouse_id, (int)$item->sku_id, $shortage);
-                if ($added === false || bccomp($added, $shortage, self::SCALE) !== 0) {
-                    self::setError('采购库存尚未入库或数量不足，不能完成采购工票');
-                    throw new \RuntimeException('purchase_stock_shortage');
-                }
-                $now = time();
-                $reserved = bcadd(self::decimal((string)$item->reserved_base_qty), $added, self::SCALE);
-                CustomerReportItem::where('tenant_id', self::tenantId())->where('id', $itemId)->update([
-                    'reserved_base_qty' => $reserved, 'shortage_base_qty' => '0.00', 'status' => 'submitted_ready', 'update_time' => $now,
-                ]);
-                CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id', $itemId)->update([
-                    'reserved_base_qty' => $reserved, 'status' => 'reserved', 'update_time' => $now,
-                ]);
-                $rows = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', (int)$item->report_id)
-                    ->whereNull('delete_time')->select()->toArray();
-                $report = CustomerReport::where('tenant_id', self::tenantId())->where('id', (int)$item->report_id)->lock(true)->find();
-                if ($report) {
-                    CustomerReport::where('tenant_id', self::tenantId())->where('id', (int)$report->id)->update(
-                        self::summary($rows) + ['version' => (int)$report->version + 1, 'update_time' => $now]
-                    );
-                }
-                return true;
-            });
-        } catch (\Throwable) {
-            if (!self::hasError()) {
-                self::setError('采购库存确认失败');
-            }
-            return false;
-        }
-    }
-
-    /**
-     * 采购计划到货已在采购批次事务内整体锁定；此处只把持有量归因到明确选择的来源。
-     */
-    public static function allocateHeldPurchaseForItemWithinTransaction(int $itemId, string $quantity): bool
-    {
-        self::clearError();
-        $quantity = self::decimal($quantity);
-        if ($itemId <= 0 || bccomp($quantity, '0.00', self::SCALE) <= 0) {
-            self::setError('采购来源分配数量必须大于 0');
-            return false;
-        }
-        $item = CustomerReportItem::where('tenant_id', self::tenantId())->where('id', $itemId)
-            ->whereNull('delete_time')->lock(true)->find();
-        if (!$item) {
-            self::setError('采购来源关联的报货明细不存在');
-            return false;
-        }
-        $shortage = self::decimal((string)$item->shortage_base_qty);
-        if (bccomp($quantity, $shortage, self::SCALE) > 0) {
-            self::setError('采购来源分配数量超过当前未满足缺口');
-            return false;
-        }
-        $now = time();
-        $reserved = bcadd(self::decimal((string)$item->reserved_base_qty), $quantity, self::SCALE);
-        $remaining = bcsub($shortage, $quantity, self::SCALE);
-        $status = bccomp($remaining, '0.00', self::SCALE) === 0 ? 'submitted_ready' : 'submitted_shortage';
-        CustomerReportItem::where('tenant_id', self::tenantId())->where('id', $itemId)->update([
-            'reserved_base_qty' => $reserved,
-            'shortage_base_qty' => $remaining,
-            'status' => $status,
-            'update_time' => $now,
-        ]);
-        CustomerReportReservation::where('tenant_id', self::tenantId())->where('report_item_id', $itemId)->update([
-            'reserved_base_qty' => $reserved,
-            'status' => 'reserved',
-            'update_time' => $now,
-        ]);
-        $report = CustomerReport::where('tenant_id', self::tenantId())->where('id', (int)$item->report_id)
-            ->lock(true)->find();
-        if (!$report) {
-            self::setError('采购来源关联的报货单不存在');
-            return false;
-        }
-        $rows = CustomerReportItem::where('tenant_id', self::tenantId())->where('report_id', (int)$item->report_id)
-            ->whereNull('delete_time')->select()->toArray();
-        CustomerReport::where('tenant_id', self::tenantId())->where('id', (int)$report->id)->update(
-            self::summary($rows) + ['version' => (int)$report->version + 1, 'update_time' => $now]
-        );
-        FulfillmentTaskLogic::syncForReport((int)$report->id);
-        return true;
-    }
-    /** 采购预留已在同一事务内取得后，刷新报货汇总及工票，不制造估重事实。 */
-    public static function refreshProcurementWithinTransaction(int $reportId): void
+    /** 库存盘清并按明细预留后，刷新本单汇总。 */
+    private static function refreshReservationSummary(int $reportId): void
     {
         $report=Db::name('customer_report')->where('tenant_id',self::tenantId())->where('id',$reportId)->lock(true)->find();
         if(!$report||$report['status']==='cancelled'){return;}
@@ -803,7 +696,14 @@ class CustomerReportLogic extends BaseLogic
         $data['delivery_arrangement'] = CustomerReportDeliveryArrangementService::fromRow($data);
         $data['items']=CustomerReportItem::where('tenant_id',self::tenantId())->where('report_id',$id)->whereNull('delete_time')->order('sort asc,id asc')->select()->toArray();
         $canControl = FinanceAccess::owner();
+        $sources = $canControl ? ReportDeliverySources::forReport($id) : [];
+        $availableSources = [];
         foreach ($data['items'] as &$item) {
+            $dimension = $item['warehouse_id'] . ':' . $item['sku_id'];
+            $item['source_allocations'] = $sources[$item['id']] ?? [];
+            $item['source_options'] = $canControl && $data['status'] !== 'cancelled' && !CustomerReportSalesDocument::closed($data)
+                && !in_array($item['fulfillment_status'], ['undelivered','delivered','partially_delivered_completed','delivery_exception_completed'], true)
+                ? ($availableSources[$dimension] ??= ReportDeliverySources::options($item)) : [];
             $item['fulfillment_actions'] = FulfillmentChangeLogic::actionsForItem($data, $item, true, $canControl);
             $item['processing_groups'] = self::processingGroupsForItem((int)$item['id']);
             $item['pricing_units'] = CustomerReportSalesDocument::pricingUnits($item);
@@ -835,7 +735,6 @@ class CustomerReportLogic extends BaseLogic
         ] : null;
         $data['task_group'] = FulfillmentTaskLogic::groupForReport($id);
         $data['actions'] = self::actionStates($id, $data, $data['items']);
-        $data['procurement_sources'] = self::procurementSources($id);
         $data['older_open_reports'] = CustomerReport::where('tenant_id', self::tenantId())
             ->where('main_customer_id', (int)$data['main_customer_id'])->where('id', '<>', $id)
             ->where('delivery_date', '<', (string)$data['delivery_date'])
@@ -843,42 +742,11 @@ class CustomerReportLogic extends BaseLogic
             ->field('id,sn,delivery_date,status')->order('delivery_date asc,id asc')->select()->toArray();
         $data['cancellation_followup'] = [
             'purchase_returns_automatic' => false,
-            'stock_note' => '原库存预留已释放；关联采购余货转入待定，确认留库存前不能被新订单使用。',
+            'stock_note' => '本单预留已释放。已登记的到货保留在原进货单，实际退给供应商时从原单办理。',
         ];
         return $data;
     }
 
-    /** 采购分配依据保留到原进货单；取消后也显示历史来源，退货必须再核对实际可退量。 */
-    private static function procurementSources(int $reportId): array
-    {
-        $sources = Db::name('purchase_plan_source')->where('tenant_id', self::tenantId())->where('report_id', $reportId)
-            ->order('id')->select()->toArray();
-        $result = [];
-        foreach ($sources as $source) {
-            $allocations = Db::name('purchase_plan_allocation')->alias('a')
-                ->join('purchase_plan_arrival r', 'r.id=a.arrival_id AND r.tenant_id=a.tenant_id')
-                ->join('purchase_batch b', 'b.id=r.purchase_batch_id AND b.tenant_id=r.tenant_id')
-                ->where('a.tenant_id', self::tenantId())->where('a.source_id', (int)$source['id'])
-                ->field('a.allocated_qty,b.id as purchase_batch_id,b.batch_no')->select()->toArray();
-            foreach ($allocations as &$allocation) {
-                $allocation['supply_orders'] = Db::name('purchase_batch_supply_order')->where('tenant_id', self::tenantId())
-                    ->where('purchase_batch_id', $allocation['purchase_batch_id'])->select()->toArray();
-            }
-            unset($allocation);
-            $attached = Db::name('purchase_plan_arrival')->where('tenant_id', self::tenantId())
-                ->where('purchase_plan_id', $source['purchase_plan_id'])->column('purchase_batch_id');
-            $pendingQuery = Db::name('purchase_batch')->where('tenant_id', self::tenantId())->where('purchase_plan_id', $source['purchase_plan_id']);
-            if ($attached !== []) { $pendingQuery->whereNotIn('id', $attached); }
-            $pending = $pendingQuery->field('id,batch_no,plan_held_qty')->order('id')->select()->toArray();
-            foreach ($pending as &$batch) {
-                $batch['supply_orders'] = Db::name('purchase_batch_supply_order')->where('tenant_id', self::tenantId())
-                    ->where('purchase_batch_id', $batch['id'])->select()->toArray();
-            }
-            unset($batch);
-            $result[] = $source + ['allocations' => $allocations, 'unallocated_arrivals' => $pending];
-        }
-        return $result;
-    }
 
     /** One physical quantity record per item, independent of preparation notes. */
     private static function saveQuantityGroup(int $reportId, int $itemId, string $quantity, int $now): void
@@ -922,7 +790,6 @@ class CustomerReportLogic extends BaseLogic
         $canBill = FinanceAccess::has('settlement.bill');
         $canRecordWeight = FinanceAccess::owner();
         $usesQuantityFacts = $items !== [] && count(array_filter($items, static fn(array $item): bool => (int)($item['quantity_contract_version'] ?? 1) === 2)) === count($items);
-        $hasActivePurchasePlanSource = self::hasActivePurchasePlanSource($reportId);
         $issued = $report['sales_document'] ?? null;
         $conversion = ['allowed' => $canBill && ($report['status'] ?? '') !== 'cancelled' && (!$issued || $issued['can_revise']),
             'blocked_reason' => !$canBill ? '没有开销售单权限' : (($report['status'] ?? '') === 'cancelled' ? '报货已取消' : ($issued && !$issued['can_revise'] ? '已入账的销售单请走正式更正' : ''))];
@@ -935,13 +802,10 @@ class CustomerReportLogic extends BaseLogic
         return [
             'retry' => [
                 'allowed' => $canEditReport
-                    && !$hasActivePurchasePlanSource
                     && (string)($report['status'] ?? '') === 'submitted_shortage',
                 'blocked_reason' => !$canEditReport
                     ? '没有执行该操作的电子权限'
-                    : ($hasActivePurchasePlanSource
-                        ? '报货缺货已归入采购计划，请先调整采购清单'
-                        : ((string)($report['status'] ?? '') === 'submitted_shortage' ? '' : '当前报货单没有可重试的缺货预留')),
+                    : ((string)($report['status'] ?? '') === 'submitted_shortage' ? '' : '当前报货单没有可重试的缺货预留'),
             ],
             'cancel' => $cancellation,
             'issue_sales_document' => $conversion,
@@ -982,20 +846,6 @@ class CustomerReportLogic extends BaseLogic
         return ['allowed' => true, 'blocked_reason' => '', 'reason_required' => true];
     }
 
-    private static function hasActivePurchasePlanSource(int $reportId, bool $lock = false): bool
-    {
-        $query = Db::name('purchase_plan_source')->alias('s')
-            ->join('purchase_plan p', 'p.id=s.purchase_plan_id AND p.tenant_id=s.tenant_id')
-            ->where('s.tenant_id', self::tenantId())
-            ->where('s.report_id', $reportId)
-            ->where('s.status', '<>', 'released')
-            ->whereRaw('s.planned_qty > 0')
-            ->field('s.id');
-        if ($lock) {
-            $query->lock(true);
-        }
-        return (bool)$query->find();
-    }
 
     /**
      * 在详情展示和转换事务中共用同一份履约前置条件。

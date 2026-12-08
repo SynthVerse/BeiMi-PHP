@@ -81,8 +81,6 @@ class PurchaseBatchLogic extends BaseLogic
                     $now = time();
                     $batch = PurchaseBatch::create([
                         'tenant_id' => $tenantId,
-                        'purchase_plan_id' => $base['purchase_plan_id'],
-                        'plan_held_qty' => '0.0000',
                         'batch_no' => self::generateBatchNo($tenantId),
                         'warehouse_id' => $base['warehouse_id'],
                         'warehouse_name' => $base['warehouse_name'],
@@ -137,23 +135,10 @@ class PurchaseBatchLogic extends BaseLogic
                         $children[] = $child;
                     }
 
-                    $planHeldQty = '0.0000';
-                    if ($base['purchase_plan_id'] > 0) {
-                        $held = PurchasePlanLogic::holdArrivalWithinTransaction(
-                            $base['purchase_plan_id'],
-                            (int)$batch->id
-                        );
-                        if ($held === false) {
-                            self::fail(PurchasePlanLogic::getError() ?: '采购计划到货库存锁定失败');
-                            throw new BusinessException(self::getError());
-                        }
-                        $planHeldQty = $held;
-                    }
 
                     $batch->save([
                         'line_count' => $lineCount,
                         'total_amount' => $totalAmount,
-                        'plan_held_qty' => $planHeldQty,
                         'update_time' => $now,
                     ]);
                     AuditService::logWithinTransaction(
@@ -305,15 +290,12 @@ class PurchaseBatchLogic extends BaseLogic
             ->order(['id' => 'asc'])
             ->select()
             ->toArray();
-        $planId = (int)($batch->purchase_plan_id ?? 0);
-        $suggestions = PurchasePlanLogic::prioritySuggestions($planId > 0 ? [$planId] : []);
         return array_merge($batch->toArray(), [
             'supply_orders' => $children,
-            'priority_suggestion' => $suggestions[$planId] ?? PurchasePlanLogic::emptyPrioritySuggestion(),
         ]);
     }
 
-    /** @return array{warehouse_id:int,warehouse_name:string,datetimesingle:int,remarks:string,purchase_plan_id:int}|false */
+    /** @return array{warehouse_id:int,warehouse_name:string,datetimesingle:int,remarks:string}|false */
     private static function normalizeBase(array $params, int $tenantId): array|false
     {
         $warehouseId = (int)($params['warehouse_id'] ?? 0);
@@ -333,22 +315,11 @@ class PurchaseBatchLogic extends BaseLogic
             ]]);
             return false;
         }
-        $purchasePlanId = (int)($params['purchase_plan_id'] ?? 0);
-        if ($purchasePlanId > 0) {
-            $plan = Db::name('purchase_plan')->where('tenant_id', $tenantId)->where('id', $purchasePlanId)->lock(true)->find();
-            $outstanding = Db::name('purchase_plan_source')->where('tenant_id',$tenantId)->where('purchase_plan_id',$purchasePlanId)
-                ->whereRaw("planned_qty > fulfilled_qty")->count();
-            if (!$plan || (int)$plan['warehouse_id'] !== $warehouseId || !$outstanding) {
-                self::fail('采购计划不存在、没有待到货范围或入库仓库不一致');
-                return false;
-            }
-        }
         return [
             'warehouse_id' => $warehouseId,
             'warehouse_name' => (string)($warehouse->name ?? ''),
             'datetimesingle' => $datetimesingle,
             'remarks' => trim((string)($params['remarks'] ?? $params['remark'] ?? '')),
-            'purchase_plan_id' => $purchasePlanId,
         ];
     }
 
@@ -493,7 +464,6 @@ class PurchaseBatchLogic extends BaseLogic
     private static function fingerprint(array $params): string
     {
         $payload = [
-            'purchase_plan_id' => (int)($params['purchase_plan_id'] ?? 0),
             'warehouse_id' => (int)($params['warehouse_id'] ?? 0),
             'datetimesingle' => (int)($params['datetimesingle'] ?? 0),
             'remarks' => trim((string)($params['remarks'] ?? $params['remark'] ?? '')),

@@ -69,7 +69,7 @@ abstract class BaseDataLists implements ListsInterface
     public function __construct()
     {
         //参数验证
-        (new ListsValidate())->get()->goCheck();
+        $this->listValidator()->get()->goCheck();
 
         //请求参数设置
         $this->request = request();
@@ -86,6 +86,11 @@ abstract class BaseDataLists implements ListsInterface
 
         //导出初始化
         $this->initExport();
+    }
+
+    protected function listValidator(): ListsValidate
+    {
+        return new ListsValidate();
     }
 
 

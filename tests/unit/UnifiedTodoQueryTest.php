@@ -136,10 +136,16 @@ final class UnifiedTodoQueryTest extends TestCase
 
     public function test_pending_goods_are_counted_per_actionable_hold_and_finance_returns_stay_separate(): void
     {
-        $hold = static function (string $origin, int $tenant, string $pending, string $returning): int {
+        $goods = $this->createCustomerReportGoods('鲈鱼', 'TODO-PENDING-GOODS');
+        $sku = $this->customerReportSkuId($goods);
+        Db::name('goods_sku')->where('tenant_id', self::TENANT_ID)->where('id', $sku)->update(['sku_name' => '大号', 'base_unit_name' => '斤']);
+        $reportId = (int)Db::name('customer_report')->insertGetId(['tenant_id' => self::TENANT_ID, 'sn' => 'TODO-PENDING-REPORT',
+            'main_customer_id' => 1, 'main_customer_name' => '东店收货', 'status' => 'cancelled', 'delivery_date' => date('Y-m-d'),
+            'idempotency_key' => 'todo-pending-report', 'request_fingerprint' => hash('sha256', 'todo-pending-report')]);
+        $hold = static function (string $origin, int $tenant, string $pending, string $returning) use ($reportId, $goods, $sku): int {
             return (int)Db::name('pending_goods')->insertGetId([
-                'tenant_id' => $tenant, 'origin_key' => $origin, 'report_id' => 150, 'purchase_batch_id' => 1,
-                'goods_id' => 1, 'sku_id' => 1, 'warehouse_id' => 1, 'total_qty' => '10', 'pending_qty' => $pending,
+                'tenant_id' => $tenant, 'origin_key' => $origin, 'report_id' => $reportId, 'purchase_batch_id' => 1,
+                'goods_id' => $goods, 'sku_id' => $sku, 'warehouse_id' => 1, 'total_qty' => '10', 'pending_qty' => $pending,
                 'return_qty' => $returning, 'create_time' => strtotime('-3 days'), 'update_time' => time(),
             ]);
         };
@@ -150,10 +156,7 @@ final class UnifiedTodoQueryTest extends TestCase
                 'create_time' => time(), 'update_time' => time(),
             ]);
         };
-        $source = Db::name('purchase_plan_source')->insertGetId(['tenant_id' => self::TENANT_ID,
-            'purchase_plan_id' => 150, 'report_id' => 150, 'customer_name' => '东店收货',
-            'goods_name' => '鲈鱼', 'sku_name' => '大号', 'base_unit_name' => '斤']);
-        $mixed = $hold('plan-arrival:15:source:' . $source, self::TENANT_ID, '3', '7');
+        $mixed = $hold('pending-mixed', self::TENANT_ID, '3', '7');
         $arrange($mixed, 4);
         $arrange($mixed, 3);
         $handoff = $hold('handoff', self::TENANT_ID, '0', '4');
@@ -181,7 +184,7 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame($page['branches'], TodoQueryLogic::summary()['branches']);
         $items = array_column($page['items'], null, 'key');
         self::assertEqualsCanonicalizing(["pending-goods:$mixed", "pending-goods:$handoff", "pending-goods:$native"], array_keys($items));
-        self::assertSame(['type' => 'pending_goods', 'params' => ['id' => $mixed, 'report_id' => 150]], $items["pending-goods:$mixed"]['target']);
+        self::assertSame(['type' => 'pending_goods', 'params' => ['id' => $mixed, 'report_id' => $reportId]], $items["pending-goods:$mixed"]['target']);
         self::assertSame('鲈鱼 · 大号', $items["pending-goods:$mixed"]['title']);
         self::assertStringContainsString('待定 3斤', $items["pending-goods:$mixed"]['reason']);
         self::assertStringContainsString('待退离 7斤', $items["pending-goods:$mixed"]['reason']);
@@ -865,7 +868,7 @@ final class UnifiedTodoQueryTest extends TestCase
         foreach (['finance_command', 'finance_sales_print', 'finance_inventory_count_measurement', 'finance_inventory_count_line',
             'finance_inventory_count', 'finance_entry', 'finance_source', 'finance_document', 'finance_period', 'finance_opening_book',
             'negative_inventory_action', 'negative_inventory_todo', 'negative_inventory_attribution',
-            'pending_goods_return_resolution', 'pending_goods_return_fact', 'pending_goods_return', 'pending_goods', 'purchase_plan_source',
+            'pending_goods_return_resolution', 'pending_goods_return_fact', 'pending_goods_return', 'pending_goods',
             'tenant_member', 'fulfillment_delivery_event', 'customer_report_sales_document', 'sales_order',
             'line_vehicle_trip', 'fulfillment_task', 'customer_report_item', 'customer_report'] as $table) {
             Db::name($table)->whereIn('tenant_id', $tenants)->delete();

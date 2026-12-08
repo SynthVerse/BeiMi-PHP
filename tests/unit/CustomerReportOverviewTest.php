@@ -24,6 +24,38 @@ final class CustomerReportOverviewTest extends TestCase
 
     protected function tearDown(): void { $this->cleanCustomerReportData(); }
 
+    public function test_purchase_candidates_use_the_selected_day_warehouse_and_specification(): void
+    {
+        $later = $this->report('甲总店', '甲', '10', '条', ['earliest_delivery_time' => '06:00']);
+        $earlier = $this->report('乙总店', '乙', '15', '条', [
+            'earliest_delivery_time' => '05:00', 'status' => 'submitted_pending_measurement',
+        ]);
+        $otherSku = $this->report('丙', '丙', '2', '条');
+        $otherWarehouse = $this->report('丁', '丁', '2', '条');
+        $delivered = $this->report('戊', '戊', '2', '条', ['status' => 'completed']);
+        $mixed = $this->report('己', '己', '2', '条', ['status' => 'partially_delivered_pending']);
+        Db::name('customer_report_item')->whereIn('report_id', [$later, $earlier, $otherSku, $delivered, $mixed])->update(['warehouse_id' => 71]);
+        Db::name('customer_report_item')->where('report_id', $mixed)->update(['fulfillment_status' => 'partially_delivered_complete']);
+        Db::name('customer_report_item')->where('report_id', $otherSku)->update(['sku_id' => 202]);
+        Db::name('customer_report_item')->where('report_id', $otherWarehouse)->update(['warehouse_id' => 72]);
+
+        $filters = ['delivery_date' => '2026-10-10', 'warehouse_id' => 71, 'sku_id' => 201, 'pagesize' => 1];
+        $first = CustomerReportOverviewLogic::purchaseCandidates($filters);
+        self::assertNotFalse($first, CustomerReportOverviewLogic::getError());
+        self::assertSame(2, (int)$first['count']);
+        self::assertTrue($first['has_more']);
+        self::assertSame($earlier, $first['lists'][0]['report_id']);
+        self::assertSame('乙', $first['lists'][0]['customer_name']);
+        self::assertSame('待称重', $first['lists'][0]['status_label']);
+        self::assertSame('条', $first['lists'][0]['unit_name']);
+        $second = CustomerReportOverviewLogic::purchaseCandidates($filters + ['page' => 2]);
+        self::assertSame($later, $second['lists'][0]['report_id']);
+        self::assertFalse($second['has_more']);
+        self::assertSame($first['lists'], CustomerReportOverviewLogic::purchaseIntent(self::TENANT_ID, 71, 201, [$first['lists'][0]['report_item_id']]));
+        $this->expectException(\DomainException::class);
+        CustomerReportOverviewLogic::purchaseIntent(self::TENANT_ID, 72, 201, [$first['lists'][0]['report_item_id']]);
+    }
+
     public function test_overview_keeps_all_customers_supplements_and_original_units(): void
     {
         $first = $this->report('甲总店', '甲分店', '2.5', '斤');

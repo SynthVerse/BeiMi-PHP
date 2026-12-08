@@ -6,9 +6,7 @@ class PendingGoodsController extends BaseJxcController
 {
     public function lists() { return $this->respond('lists', true); }
     public function detail() { return $this->respond('detail', true); }
-    public function recoveryPreview() { return $this->respond('recoveryPreview', true); }
     public function action() { return $this->respond('action'); }
-    public function recover() { return $this->respond('recover'); }
     private function respond(string $action, bool $get = false)
     {
         $validator = new PendingGoodsValidate();

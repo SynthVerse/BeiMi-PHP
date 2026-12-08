@@ -69,43 +69,6 @@ final class FinanceSetupLogic extends BaseLogic
         } catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
     }
 
-    /** 从经营资金建档后，登记需要补填截止日余额的账户。 */
-    public static function includeOpeningAccount(array $params): array|false
-    {
-        if (!self::authorize(false)) { return false; }
-        try {
-            $id = self::integer($params['account_id'] ?? 0);
-            $key = $params['creation_key'] ?? null;
-            if (!$id || !is_string($key) || !preg_match('/^[a-zA-Z0-9_-]{16,96}$/D', $key)) {
-                throw new \DomainException('请提供原资金账户的创建回执');
-            }
-            $command = ['expected_tenant_id' => $params['expected_tenant_id'] ?? 0, 'expected_version' => 0,
-                'idempotency_key' => 'include_account_' . hash('sha256', $key)];
-            $result = ['tenant_id' => self::tenantId(), 'account_id' => $id];
-            return self::mutate('opening.account.include', $command, $result, static fn() => [[], $result], static function () use ($id, $key): void {
-                $book = Db::name('finance_opening_book')->where('tenant_id', self::tenantId())->field('status,reviews')->find();
-                $guide = FinanceValue::decode($book['reviews'] ?? '{}')['_guide'] ?? [];
-                if (($book['status'] ?? '') !== 'draft' || ($guide['mode'] ?? '') !== 'carryover' || !empty($guide['published_categories']['account'])) {
-                    throw new \DomainException('当前经营资金准备事项不可修改');
-                }
-                $receipt = Db::name('finance_setup_action')->where(['tenant_id' => self::tenantId(), 'operator_id' => self::operatorId(),
-                    'action_type' => 'account.save', 'idempotency_key' => $key])->find();
-                $created = FinanceValue::decode($receipt['result_data'] ?? '{}');
-                if (!$receipt || (int)($created['id'] ?? 0) !== $id || FinanceValue::decode($receipt['before_data']) !== []) {
-                    throw new \DomainException('账户与原建档回执不一致，请核对原操作');
-                }
-                // 旧回执的操作人类型在指纹内；同编号的用户与后台管理员不能互认回执。
-                $input = ['id' => 0, 'name' => $created['name'], 'account_type' => $created['account_type'], 'is_enabled' => (int)$created['is_enabled']];
-                if (!hash_equals($receipt['fingerprint'], self::commandFingerprint('account.save', $input, 0))) {
-                    throw new \DomainException('账户与原建档身份不一致，请核对原操作');
-                }
-                if (!Db::name('finance_account')->where(['tenant_id' => self::tenantId(), 'id' => $id])->find()) {
-                    throw new \DomainException('原资金账户已删除或不存在');
-                }
-            });
-        } catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
-    }
-
     public static function startOpening(array $params): array|false
     {
         if (!self::authorize(false)) { return false; }
@@ -208,7 +171,6 @@ final class FinanceSetupLogic extends BaseLogic
             return FinanceOpeningContract::guide($result + ['start_status' => $opening['status'] === 'active' ? 'active' : 'waiting_owner', 'opening' => $summary, 'preparation' => null]);
         }
         $result['preparation'] = self::preparationResult(self::preparationRow());
-        $result['removed_account_ids'] = FinanceAccountLifecycle::removedIds(self::tenantId());
         $result['opening'] = FinanceOpeningCategory::visibleSnapshot($opening);
         if (!$owner) { unset($result['opening']['retired_preparation_records']); }
         if ($opening['status'] === 'active') { $result['start_status'] = 'active'; $result['progress'] = ['completed' => $total, 'total' => $total, 'pending' => 0]; return FinanceOpeningContract::guide($result); }

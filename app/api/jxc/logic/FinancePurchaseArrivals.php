@@ -93,6 +93,10 @@ final class FinancePurchaseArrivals
                 'snapshot' => FinanceValue::json($snapshot), 'create_time' => time()]);
             $flowId = StockService::inboundFinancePurchaseWithinTransaction($warehouseId, (int)$sku['goods_id'], $skuId, $estimate['actual_quantity'],
                 (int)$document['id'], $id, $date, $estimate['estimated_amount'], $snapshot);
+            ReportDeliverySources::received(['warehouse_id' => $warehouseId, 'sku_id' => $skuId,
+                'arrival_id' => (int)$document['id'], 'arrival_line_id' => $id, 'source_sn' => 'FIN-ARR-' . $document['id'],
+                'supplier_name' => (string)$vendor['supplier_name'], 'arrival_date' => $date], $estimate['actual_quantity'],
+                WarehouseSkuBalanceService::onHand($warehouseId, $skuId));
             if (!empty($item['packaging'])) {
                 $package = $item['packaging'];
                 $snapshot['packaging_source_id'] = GoodsPackagingSourceService::recordInbound($flowId, FinanceValue::id($package['rule_id'] ?? null),

@@ -225,6 +225,9 @@ final class FinanceBusinessLogic extends BaseLogic
                 }
             }
             $presented = self::present($document);
+            if ($presented['type'] === 'purchase_arrival' && isset($presented['confirmed_result']['lines'])) {
+                ReportDeliverySources::attachDeliveries($presented['confirmed_result']['lines'], true);
+            }
             if ($presented['type'] === 'supplier_payment' && is_array($presented['payload']['allocations'] ?? null)) {
                 $presented['payload']['allocations'] = (new FinanceLedger(FinanceAccess::tenant()))->supplierPaymentAllocations(
                     $presented['payload']['subject_id'] ?? null, $presented['payload']['allocations']);
@@ -270,7 +273,6 @@ final class FinanceBusinessLogic extends BaseLogic
             $page = max(1, FinanceValue::id($params['page'] ?? 1));
             $sources = match ($type) {
                 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund' => FinanceFunds::options($ledger, $params),
-                'account_reconcile', 'cash_shortage' => FinanceReconciliations::options($ledger, $params),
                 'transit_reconcile' => FinanceTransitReviews::options($ledger, $params),
                 'unclaimed_receipt', 'unclaimed_customer_claim', 'unclaimed_recovery_claim', 'unclaimed_supplier_refund_claim', 'unclaimed_expense_refund_claim', 'unclaimed_equipment_refund_claim' => FinanceUnclaimed::options($ledger, $type, $params),
                 'account_transfer_out', 'account_transfer_arrival', 'account_transfer_return' => FinanceAccountTransfers::options($ledger, $params),
@@ -352,9 +354,10 @@ final class FinanceBusinessLogic extends BaseLogic
             }
             $masterSubject = $policy['subject'] === 'account' ? 'finance_account' : $policy['subject'];
             $masterKinds = $type === 'customer_return_actual' ? ['warehouse'] : array_values(array_unique(array_filter(
-                [$masterSubject, $policy['direction'] !== 'none' || $type === 'expense' ? 'finance_account' : '', $type === 'purchase_arrival' ? 'goods' : '', $type === 'purchase_arrival' ? 'warehouse' : ''],
+                [$masterSubject, $policy['direction'] !== 'none' && !FinanceBusinessValidation::storePayment($type) ? 'finance_account' : '', $type === 'purchase_arrival' ? 'goods' : '', $type === 'purchase_arrival' ? 'warehouse' : ''],
                 static fn(string $kind): bool => in_array($kind, ['customer', 'vendor', 'finance_account', 'goods', 'warehouse'], true))));
             return ['tenant_id' => FinanceAccess::tenant(), 'type' => $type, 'policy' => $policy,
+                'can_record_paid_expense' => $type === 'expense' && FinanceAccess::owner(),
                 'supports_continue_later' => $type !== 'customer_return_actual',
                 'validation_rules' => FinanceBusinessValidation::rules($type, FinanceAccess::owner()),
                 'master_create_kinds' => FinanceAccess::owner() ? $masterKinds : [],
@@ -362,7 +365,7 @@ final class FinanceBusinessLogic extends BaseLogic
                 'can_confirm' => FinanceAccess::owner() || (!$policy['owner'] && FinanceAccess::has($policy['confirm'])),
                 'can_prepare' => FinanceAccess::has($policy['prepare']),
                 'can_return_receipt' => $type === 'receipt' && FinanceAccess::has('finance.refund.prepare'),
-                'accounts' => $accounts] + $sources;
+                'accounts' => FinanceBusinessValidation::storePayment($type) ? [] : $accounts] + $sources;
         } catch (\DomainException $error) { FinanceBusinessException::capture($error); return false; }
     }
 

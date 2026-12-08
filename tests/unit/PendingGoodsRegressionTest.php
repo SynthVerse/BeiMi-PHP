@@ -7,7 +7,6 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerReportBatchLogic;
 use app\api\jxc\logic\CustomerReportLogic;
 use app\api\jxc\logic\FulfillmentTaskLogic;
-use app\api\jxc\logic\PurchasePlanLogic;
 use app\api\jxc\logic\PendingGoodsLogic;
 use app\api\jxc\logic\PurchaseReturnOrderLogic;
 use app\api\jxc\logic\PurchaseBatchLogic;
@@ -69,9 +68,8 @@ final class PendingGoodsRegressionTest extends TestCase
         $customer = $this->createCustomer('分阶段退货客户'); $goods = $this->createCustomerReportGoods('退货鲈鱼', 'PENDING-RETURN');
         $warehouse = $this->createCustomerReportWarehouse('退货仓'); $sku = $this->customerReportSkuId($goods);
         $report = CustomerReportLogic::submit($this->fulfillmentPayload($customer, $goods, $warehouse, 'pending-return-report', '5', '20'));
-        $plan = ['id'=>0];
-        $batch = $this->createArrivalBatch((int)$plan['id'], $warehouse, $goods, $sku, '5.0000');
-        WarehouseSkuBalanceService::inbound($warehouse, $sku, '5'); $this->holdArrivalForTest($batch, $warehouse, $sku, '5');
+        $batch = $this->createArrivalBatch($warehouse, $goods, $sku, '5.0000');
+        WarehouseSkuBalanceService::inbound($warehouse, $sku, '5'); $this->holdArrivalForTest($warehouse, $sku, '5');
         $orderId = (int)Db::name('purchase_batch_supply_order')->where('tenant_id', self::TENANT_ID)->where('purchase_batch_id', $batch)->value('supply_order_id');
         Db::name('supply_order')->where('id', $orderId)->update(['supplier_id' => $vendor]);
         $cancelled = CustomerReportLogic::cancel(['id' => $report['id'], 'version' => $report['version'], 'reason' => '需要退货']);
@@ -127,9 +125,8 @@ final class PendingGoodsRegressionTest extends TestCase
         $customer = $this->createCustomer('分阶段退货客户'); $goods = $this->createCustomerReportGoods('退货鲈鱼', 'PENDING-RETURN');
         $warehouse = $this->createCustomerReportWarehouse('退货仓'); $sku = $this->customerReportSkuId($goods);
         $report = CustomerReportLogic::submit($this->fulfillmentPayload($customer, $goods, $warehouse, 'pending-return-report', '5', '20'));
-        $plan = ['id'=>0];
-        $batch = $this->createArrivalBatch((int)$plan['id'], $warehouse, $goods, $sku, '5.0000');
-        WarehouseSkuBalanceService::inbound($warehouse, $sku, '5'); $this->holdArrivalForTest($batch, $warehouse, $sku, '5');
+        $batch = $this->createArrivalBatch($warehouse, $goods, $sku, '5.0000');
+        WarehouseSkuBalanceService::inbound($warehouse, $sku, '5'); $this->holdArrivalForTest($warehouse, $sku, '5');
         $orderId = (int)Db::name('purchase_batch_supply_order')->where('tenant_id', self::TENANT_ID)->where('purchase_batch_id', $batch)->value('supply_order_id');
         Db::name('supply_order')->where('id', $orderId)->update(['supplier_id' => $vendor]);
         $cancelled = CustomerReportLogic::cancel(['id' => $report['id'], 'version' => $report['version'], 'reason' => '需要退货']);
@@ -167,19 +164,6 @@ final class PendingGoodsRegressionTest extends TestCase
         Db::name('vendor')->where('tenant_id', self::TENANT_ID)->where('id', $vendor)->delete();
     }
 
-    public function test_purchase_plan_delivery_priority_migration_is_safe_to_replay(): void
-    {
-        $root = dirname(__DIR__, 2);
-        $migration = $this->prepareMigration((string)file_get_contents(
-            $root . '/database/migrations/20260930_000004_purchase_plan_delivery_priority.sql'
-        ));
-
-        $this->runStatements($migration);
-        $this->runStatements($migration);
-
-        self::assertNotEmpty(Db::query("SHOW COLUMNS FROM `la_purchase_plan_source` LIKE 'earliest_delivery_time'"));
-        self::assertNotEmpty(Db::query("SHOW INDEX FROM `la_purchase_plan_source` WHERE Key_name = 'idx_purchase_plan_source_priority'"));
-    }
 
     protected function fulfillmentPayload(int $customerId,int $goodsId,int $warehouseId,string $key,string $quantity='3',string $processing='20'): array
     {
@@ -191,7 +175,6 @@ final class PendingGoodsRegressionTest extends TestCase
     }
 
     private function createArrivalBatch(
-        int $planId,
         int $warehouseId,
         int $goodsId,
         int $skuId,
@@ -200,7 +183,6 @@ final class PendingGoodsRegressionTest extends TestCase
         $now = time();
         $batchId = (int)Db::name('purchase_batch')->insertGetId([
             'tenant_id' => self::TENANT_ID,
-            'purchase_plan_id' => $planId,
             'batch_no' => 'TEST-PB-' . uniqid(),
             'warehouse_id' => $warehouseId,
             'warehouse_name' => '分批到货仓',
@@ -266,13 +248,11 @@ final class PendingGoodsRegressionTest extends TestCase
         return $batchId;
     }
 
-    private function holdArrivalForTest(int $batchId, int $warehouseId, int $skuId, string $quantity): void
+    private function holdArrivalForTest(int $warehouseId, int $skuId, string $quantity): void
     {
         self::assertNotFalse(
             WarehouseSkuBalanceService::reserve($warehouseId, $skuId, $quantity),
             '测试采购到货应先从通用可用库存锁定'
         );
-        Db::name('purchase_batch')->where('tenant_id', self::TENANT_ID)->where('id', $batchId)
-            ->update(['plan_held_qty' => $quantity, 'update_time' => time()]);
     }
 }

@@ -3,10 +3,9 @@
 namespace app\api\jxc\lists;
 
 use app\api\jxc\logic\SalesOrderLogic;
-use app\common\lists\BaseDataLists;
 use app\common\model\jxc\SalesOrder;
 
-class SalesOrderLists extends BaseDataLists
+class SalesOrderLists extends TradeOrderLists
 {
     protected function baseQuery()
     {
@@ -36,13 +35,7 @@ class SalesOrderLists extends BaseDataLists
         ])->where('tenant_id', $tenantId > 0 ? $tenantId : -1)
             ->where('settlement_status', 'formal');
 
-        $keyword = trim((string)($this->params['keyword'] ?? $this->params['order_sn'] ?? $this->params['customer_name'] ?? ''));
-        if ($keyword !== '') {
-            $query->where(function ($builder) use ($keyword) {
-                $builder->whereLike('order_sn', '%' . $keyword . '%')
-                    ->whereOr('customer_name', 'like', '%' . $keyword . '%');
-            });
-        }
+        $this->keywordSearch($tenantId, 'sales', 'customer_name')->apply($query, 'customer_name');
 
         $customerId = (int)($this->params['customer_id'] ?? 0);
         if ($customerId > 0) {
@@ -58,15 +51,7 @@ class SalesOrderLists extends BaseDataLists
             $query->where('status', '<>', SalesOrder::STATUS_RETURNED);
         }
 
-        $startTime = (int)($this->params['start_time'] ?? 0);
-        $endTime = (int)($this->params['end_time'] ?? 0);
-        if ($startTime > 0 && $endTime > 0) {
-            $query->whereBetween('datetimesingle', [$startTime, $endTime]);
-        } elseif ($startTime > 0) {
-            $query->where('datetimesingle', '>=', $startTime);
-        } elseif ($endTime > 0) {
-            $query->where('datetimesingle', '<=', $endTime);
-        }
+        $this->applyDateBounds($query);
 
         return $query->order(['datetimesingle' => 'desc', 'id' => 'desc']);
     }
@@ -78,7 +63,8 @@ class SalesOrderLists extends BaseDataLists
             ->select()
             ->toArray();
 
-        return SalesOrderLogic::formatList($lists);
+        return $this->keywordSearch((int)(request()->tenantId ?? 0), 'sales', 'customer_name')
+            ->appendMatches(SalesOrderLogic::formatList($lists));
     }
 
     public function count(): int

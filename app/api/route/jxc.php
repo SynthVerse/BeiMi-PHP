@@ -39,7 +39,6 @@ Route::group('', function () {
     Route::get('finance/workbench', 'jxc.FinanceSetup/workbench');
     Route::get('finance/preparation', 'jxc.FinanceSetup/preparation');
     Route::get('finance/opening/guide', 'jxc.FinanceSetup/openingGuide');
-    Route::post('finance/opening/account/include', 'jxc.FinanceSetup/includeOpeningAccount');
     Route::post('finance/opening/start', 'jxc.FinanceSetup/startOpening');
     Route::post('finance/opening/operate', 'jxc.FinanceSetup/startOperating');
     Route::get('finance/opening/customer/preview', 'jxc.FinanceSetup/customerOpeningPreview');
@@ -89,6 +88,7 @@ Route::group('', function () {
     Route::get('finance/business/statements', 'jxc.FinanceBusiness/statements');
     Route::get('finance/business/supplierBalances', 'jxc.FinanceBusiness/supplierBalances');
     Route::get('finance/business/supplierBalanceDetail', 'jxc.FinanceBusiness/supplierBalanceDetail');
+    Route::get('finance/business/orderBills', 'jxc.FinanceBusiness/orderBills');
     Route::get('finance/business/statementDetail', 'jxc.FinanceBusiness/statementDetail');
     Route::post('finance/business/statementAction', 'jxc.FinanceBusiness/statementAction');
     Route::get('finance/business/overdueTodos', 'jxc.FinanceBusiness/overdueTodos');
@@ -227,6 +227,7 @@ Route::group('', function () {
     Route::post('jxc/customer_report/quick_create_goods', 'jxc.CustomerReport/quickCreateGoods');
     Route::get('jxc/customer_report/lists', 'jxc.CustomerReport/lists');
     Route::get('jxc/customer_report/overview', 'jxc.CustomerReportOverview/overview');
+    Route::get('jxc/customer_report/purchase_candidates', 'jxc.CustomerReportOverview/purchaseCandidates');
     Route::post('jxc/customer_report/export_word', 'jxc.CustomerReportOverview/exportWord');
     Route::post('jxc/customer_report/submit', 'jxc.CustomerReport/submit');
     Route::post('jxc/customer_report/submit_grouped', 'jxc.CustomerReport/submitGrouped');
@@ -244,24 +245,10 @@ Route::group('', function () {
     Route::post('jxc/customer_report/batch_end', 'jxc.CustomerReport/batchEnd');
     Route::get('jxc/customer_report/batch_detail', 'jxc.CustomerReport/batchDetail');
 
-    // === 采购计划与到货关联 ===
+    // === 待定货物 ===
     Route::get('jxc/pending_goods/lists', 'jxc.PendingGoods/lists');
     Route::get('jxc/pending_goods/detail', 'jxc.PendingGoods/detail');
-    Route::get('jxc/pending_goods/recovery_preview', 'jxc.PendingGoods/recoveryPreview');
     Route::post('jxc/pending_goods/action', 'jxc.PendingGoods/action');
-    Route::post('jxc/pending_goods/recover', 'jxc.PendingGoods/recover');
-    Route::get('jxc/purchase_plans/demands', 'jxc.PurchasePlan/demands');
-    Route::get('jxc/purchase_plans/lists', 'jxc.PurchasePlan/lists');
-    Route::get('jxc/purchase_plans/detail', 'jxc.PurchasePlan/detail');
-    Route::get('jxc/purchase_plans/preview', 'jxc.PurchasePlan/preview');
-    Route::get('jxc/purchase_plans/arrival_preview', 'jxc.PurchasePlan/arrivalPreview');
-    Route::post('jxc/purchase_plans/verify_stock', 'jxc.PurchasePlan/verifyStock');
-    Route::post('jxc/purchase_plans/create', 'jxc.PurchasePlan/create');
-    Route::post('jxc/purchase_plans/prepare_print', 'jxc.PurchasePlan/preparePrint');
-    Route::post('jxc/purchase_plans/print_result', 'jxc.PurchasePlan/printResult');
-    Route::post('jxc/purchase_plans/record_bought', 'jxc.PurchasePlan/recordBought');
-    Route::post('jxc/purchase_plans/revise', 'jxc.PurchasePlan/revise');
-    Route::post('jxc/purchase_plans/attach_arrival', 'jxc.PurchasePlan/attachArrival');
 
     // === 报货调度与履约变更 ===
     Route::get('jxc/tasks/dashboard', 'jxc.FulfillmentTask/dashboard');

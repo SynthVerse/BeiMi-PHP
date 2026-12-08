@@ -18,7 +18,7 @@ final class FinancePurchaseLegacySources
     {
         FinanceDocumentPolicy::authorize('purchase_arrival', true);
         $tenant = FinanceAccess::tenant(); $ledger = new FinanceLedger($tenant); $ledger->lockBook();
-        if (bccomp((string)$order['order_pay_money'], '0', 2) > 0) { throw new \DomainException('请先登记到货，再从财务实际付款选择账户与来源，不能在进货单内代记付款'); }
+        if (bccomp((string)$order['order_pay_money'], '0', 2) > 0) { throw new \DomainException('请先登记到货，再从财务实际付款选择应付来源，不能在进货单内代记付款'); }
         $payload = ['subject_id' => (int)$order['supplier_id'], 'warehouse_id' => (int)$order['warehouse_id'],
             'actual_date' => date('Y-m-d', (int)$order['datetimesingle']), 'source_reference' => '原进货单 ' . $order['order_sn'],
             'reason' => '按原进货行确认实际到货，供应商结算与付款另外办理',
@@ -31,6 +31,7 @@ final class FinancePurchaseLegacySources
         foreach ($result['lines'] as $index => &$line) {
             $original = $goods[$index];
             $arrival = Db::name('purchase_arrival_detail')->where('tenant_id', $tenant)->where('order_goods_id', $original['id'])->where('supply_order_id', $order['id'])->find();
+            ReportDeliverySources::linkSupply((int)$line['arrival_line_id'], (int)$order['id'], (int)$original['id'], (string)$order['order_sn']);
             $line += ['original_supply_order_id' => (int)$order['id'], 'original_order_sn' => $order['order_sn'], 'original_order_goods_id' => (int)$original['id'],
                 'original_arrival_detail_id' => (int)$arrival['id'], 'historical_returned_quantity' => '0.0000', 'legacy_history' => false];
             Db::name('finance_purchase_arrival_line')->where('tenant_id', $tenant)->where('id', $line['arrival_line_id'])->update(['snapshot' => FinanceValue::json($line)]);

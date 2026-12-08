@@ -13,22 +13,24 @@ final class FinanceBusinessValidation
     private const CONFIRM_ACTIONS = ['record', 'confirm', 'correct'];
     private const REASON_LIMIT = 1000;
     private const EVIDENCE_LIMIT = 12;
-    private const OPTIONAL_SUPPLIER_SOURCES = ['payable'];
+    /** Outbound business payments are store-scoped. Internal transfers keep both actual accounts. */
+    public static function storePayment(string $type): bool
+    {
+        return $type === 'expense' || ((FinanceDocumentPolicy::TYPES[$type]['direction'] ?? '') === 'out' && $type !== 'account_transfer_out');
+    }
+
+    public static function optionalPaymentNote(string $type): bool
+    {
+        return self::storePayment($type) || $type === 'receipt';
+    }
 
     public static function rules(string $type, bool $canUseException): array
     {
         if (!in_array($type, self::TYPES, true)) { return []; }
-        $mayRequireEvidence = FinanceDocumentPolicy::TYPES[$type]['direction'] !== 'none' && $type !== 'receipt';
+        $mayRequireEvidence = FinanceDocumentPolicy::TYPES[$type]['direction'] !== 'none' && !self::optionalPaymentNote($type);
         $evidence = ['required_actions' => $mayRequireEvidence ? self::CONFIRM_ACTIONS : [],
-            'max_files' => self::EVIDENCE_LIMIT, 'can_use_exception' => $type !== 'receipt' && $canUseException];
-        if ($type === 'supplier_payment') { $evidence['optional_when_all_source_categories'] = self::OPTIONAL_SUPPLIER_SOURCES; }
-        return ['reason' => ['required_actions' => self::CONFIRM_ACTIONS, 'max_length' => self::REASON_LIMIT], 'evidence' => $evidence];
-    }
-
-    public static function requiresElectronicScreenshot(string $type, array $resolvedSourceCategories): bool
-    {
-        if ($type === 'receipt') { return false; }
-        return $type !== 'supplier_payment' || !$resolvedSourceCategories || array_diff($resolvedSourceCategories, self::OPTIONAL_SUPPLIER_SOURCES) !== [];
+            'max_files' => self::EVIDENCE_LIMIT, 'can_use_exception' => $mayRequireEvidence && $canUseException];
+        return ['reason' => ['required_actions' => self::optionalPaymentNote($type) ? [] : self::CONFIRM_ACTIONS, 'max_length' => self::REASON_LIMIT], 'evidence' => $evidence];
     }
 
     public static function validate(string $type, string $action, array $payload, int $tenant): void
@@ -36,7 +38,7 @@ final class FinanceBusinessValidation
         $rules = self::rules($type, FinanceAccess::owner());
         if (!$rules || !in_array($action, self::CONFIRM_ACTIONS, true)) { return; }
         $accountType = null;
-        if ($type !== 'supplier_payment' && $rules['evidence']['required_actions'] && (is_int($payload['account_id'] ?? null) || is_string($payload['account_id'] ?? null))) {
+        if ($rules['evidence']['required_actions'] && (is_int($payload['account_id'] ?? null) || is_string($payload['account_id'] ?? null))) {
             $accountType = Db::name('finance_account')->where('tenant_id', $tenant)->where('id', (int)$payload['account_id'])->where('is_enabled', 1)->value('account_type');
         }
         $errors = self::errors($type, $action, $payload, $accountType, $rules['evidence']['can_use_exception']);
@@ -47,10 +49,9 @@ final class FinanceBusinessValidation
     {
         $rules = self::rules($type, $canUseException);
         if (!$rules || !in_array($action, self::CONFIRM_ACTIONS, true)) { return []; }
-        $errors = self::textErrors('reason', $payload['reason'] ?? '', self::REASON_LIMIT, true, '用途与核对说明');
+        $errors = self::textErrors('reason', $payload['reason'] ?? '', self::REASON_LIMIT, !self::optionalPaymentNote($type), '用途与核对说明');
         if (FinanceDocumentPolicy::TYPES[$type]['direction'] !== 'none') {
-            // 供应商付款会在核销时取得真实来源类别，再决定是否需要截图。
-            $required = $type !== 'supplier_payment' && $accountType !== null && $accountType !== 'cash'
+            $required = $accountType !== null && $accountType !== 'cash'
                 && in_array($action, $rules['evidence']['required_actions'], true);
             $errors = array_merge($errors, self::evidenceErrors($payload, $required, $canUseException));
         }

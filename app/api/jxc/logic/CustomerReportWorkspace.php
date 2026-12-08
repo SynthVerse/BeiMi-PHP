@@ -214,8 +214,9 @@ final class CustomerReportWorkspace
         $unitId = self::field($path . '.price_unit_id', static function () use ($line): int {
             $id = FinanceValue::id($line['price_unit_id'] ?? 0);
             $unit = TradeQuantityService::unit($id);
-            if (($unit['measure_type'] ?? '') !== 'weight' || $unit['jin_factor'] !== '1') {
-                throw new \DomainException('本次报货按斤计价');
+            $kind = $unit['measure_type'] ?? '';
+            if ($kind !== 'count' && ($kind !== 'weight' || empty($unit['jin_factor']))) {
+                throw new \DomainException('请选择有效的打包单位');
             }
             return $id;
         });
@@ -238,6 +239,7 @@ final class CustomerReportWorkspace
         if (Db::name('fulfillment_delivery_event')->where('tenant_id', $tenant)->where('report_id', $id)->count()) { throw new \DomainException('本单已有交付记录，不能再次交付'); }
         $items = Db::name('customer_report_item')->where('tenant_id', $tenant)->where('report_id', $id)->whereNull('delete_time')->order('sort,id')->lock(true)->select()->toArray();
         $positions = array_flip(array_column($salesLines, 'report_item_id'));
+        $sourceChoices = ReportDeliverySources::submittedItems($delivery['source_allocations'] ?? []);
         $rows = [];
         foreach ($items as $item) {
             if ($item['fulfillment_status'] === 'undelivered') { continue; }
@@ -246,14 +248,17 @@ final class CustomerReportWorkspace
             $factsVersion = 0;
             foreach ($groups as $group) {
                 $fact = TradeQuantityService::snapshot($group);
-                if (bccomp((string)($fact['actual_delivery_weight'] ?? '0'), '0', 4) <= 0) {
+                if (bccomp((string)($fact['inventory_base_quantity'] ?? '0'), '0', 4) <= 0) {
                     self::assertComplete([['path' => 'sales.lines.' . ($positions[$item['id']] ?? 0) . '.actual_quantity',
                         'message' => '请填写实际打包数量']]);
                 }
                 $factsVersion = max($factsVersion, (int)$fact['version']);
             }
-            $rows[] = ['report_item_id' => $item['id'], 'delivery_group_ids' => array_column($groups, 'id'), 'facts_version' => $factsVersion, 'remaining_action' => 'none'];
+            $rows[] = ['report_item_id' => $item['id'], 'delivery_group_ids' => array_column($groups, 'id'), 'facts_version' => $factsVersion,
+                'remaining_action' => 'none', 'sources' => $sourceChoices[$item['id']] ?? []];
+            unset($sourceChoices[$item['id']]);
         }
+        if ($sourceChoices) { throw new \DomainException('所选货源对应的商品不属于本单当前交货明细'); }
         if (!$rows) { throw new \DomainException('本单没有可交付的商品'); }
         DeliveryVariantLogic::confirmReportWithinTransaction(array_intersect_key($delivery, ['exception_reason' => true, 'second_confirmed' => true]) + [
             'report_id' => $id, 'idempotency_key' => 'ws-delivery:' . hash('sha1', $key), 'items' => $rows]);

@@ -33,9 +33,6 @@ final class PurchaseBatchContractTest extends TestCase
         self::assertStringContainsString('AuditService::logWithinTransaction(', $logic);
         self::assertStringContainsString('AuditService::MODULE_PURCHASE_BATCH', $logic);
         self::assertStringContainsString('refreshSummaryWithinTransaction', $logic);
-        self::assertStringContainsString('PurchasePlanLogic::holdArrivalWithinTransaction(', $logic);
-
-        // 多单位计划锁库与分配通过 PurchaseArrangementTest 的公开行为验证。
 
         self::assertStringContainsString('public static function publishWithinTransaction(array $params, bool $auditWithinTransaction = true): array|false', $supply);
         self::assertStringContainsString('PurchaseArrivalService::rebuildForSupplyOrder(', $supply);
@@ -47,7 +44,6 @@ final class PurchaseBatchContractTest extends TestCase
         self::assertStringContainsString('PurchaseBatchLogic::refreshSummaryWithinTransaction', $supply);
         self::assertStringContainsString('采购批次子进货单不可变更供应商', $supply);
         self::assertStringContainsString('采购批次子进货单不可删除', $supply);
-        self::assertStringContainsString('采购计划到货批次的子进货单不可编辑', $supply);
         self::assertStringContainsString('仓库、采购日期和总备注由采购批次统一维护', $supply);
         $matrix = $this->read('app/api/jxc/logic/GoodsSupplierMatrixLogic.php');
         self::assertStringContainsString("available_for_purchase'] ?? 0) === 1", $matrix);
@@ -58,7 +54,6 @@ final class PurchaseBatchContractTest extends TestCase
     {
         $logic = $this->read('app/api/jxc/logic/PurchaseBatchLogic.php');
         $migration = $this->read('database/migrations/20260827_000001_create_purchase_batch.sql');
-        $planMigration = $this->read('database/migrations/20260925_000002_processing_groups_and_purchase_plans.sql');
 
         self::assertStringContainsString('idempotency_key', $logic);
         self::assertStringContainsString('request_fingerprint', $logic);
@@ -73,8 +68,6 @@ final class PurchaseBatchContractTest extends TestCase
         self::assertStringContainsString('`purchase_batch_id`', $migration);
         self::assertStringNotContainsString('order_pay_money', $migration);
         self::assertStringNotContainsString('order_paid_money', $migration);
-        self::assertStringContainsString('plan_held_qty', $planMigration);
-        self::assertStringContainsString('采购计划待显式分配的锁定库存', $planMigration);
     }
 
     private function read(string $relativePath): string

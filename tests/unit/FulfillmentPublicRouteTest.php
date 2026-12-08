@@ -9,20 +9,11 @@ final class FulfillmentPublicRouteTest extends TestCase
     /** @return array<string,array{string,string,string}> */
     public static function missingFulfillmentRoutes(): array
     {
-        $purchaseRoutes = json_decode(file_get_contents(__DIR__ . '/../fixtures/purchase_public_routes.json'), true, 512, JSON_THROW_ON_ERROR);
-        $purchaseCases = [];
-        foreach ($purchaseRoutes as $name => [$method, $action, $target]) {
-            $purchaseCases[$name] = [$method, 'purchase_plans/' . $action, 'jxc.PurchasePlan/' . $target];
-        }
         return [
             'pending goods list' => ['GET', 'pending_goods/lists', 'jxc.PendingGoods/lists'],
             'pending goods detail' => ['GET', 'pending_goods/detail', 'jxc.PendingGoods/detail'],
-            'pending goods recovery preview' => ['GET', 'pending_goods/recovery_preview', 'jxc.PendingGoods/recoveryPreview'],
             'pending goods action' => ['POST', 'pending_goods/action', 'jxc.PendingGoods/action'],
-            'pending goods recover' => ['POST', 'pending_goods/recover', 'jxc.PendingGoods/recover'],
-            ...$purchaseCases,
             'processing weights' => ['POST', 'customer_report/processing_weights', 'jxc.CustomerReport/processingWeights'],
-            'pending print recovery' => ['GET', 'tasks/pending_print', 'jxc.FulfillmentTask/pendingPrint'],
         ];
     }
 

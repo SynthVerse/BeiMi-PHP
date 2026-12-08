@@ -34,7 +34,7 @@ final class FinanceFunds
             $originalMonth = Db::name('finance_entry')->where('tenant_id', $tenant)->where('document_id', $correctingDocument)->where('metric', 'cash')->value('posting_month');
             if ($originalMonth && Db::name('finance_period')->where('tenant_id', $tenant)->where('month', $originalMonth)->find()) { $month = $ledger->postingMonth(date('Y-m-d')); }
         }
-        $reason = FinanceValue::text($data['reason'] ?? '', 1000);
+        $reason = FinanceValue::text($data['reason'] ?? '', 1000, !FinanceBusinessValidation::optionalPaymentNote($type));
         $vendor = str_starts_with($type, 'supplier_advance');
         $subject = $vendor ? FinanceValue::id($data['subject_id'] ?? 0) : 0;
         $name = $vendor ? Db::name('vendor')->where('tenant_id', $tenant)->where('id', $subject)->value('supplier_name') : FinanceValue::text($data['counterparty'] ?? '', 100);

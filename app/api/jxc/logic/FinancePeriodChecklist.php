@@ -20,7 +20,7 @@ final class FinancePeriodChecklist
         FinanceValue::date($month . '-01');
         if ($month < substr($activation, 0, 7) || $month > date('Y-m')) { throw new \DomainException('结账检查月份须在启用月与当前月之间'); }
         $cutoff = date('Y-m-t', strtotime($month . '-01')); $items = [];
-        foreach (['account' => 'account', 'inventory' => 'inventory', 'receipt' => 'receivable', 'payment' => 'payable'] as $category => $settlement) {
+        foreach (['inventory' => 'inventory', 'receipt' => 'receivable', 'payment' => 'payable'] as $category => $settlement) {
             if (FinanceIntegration::openingPending($tenant, $settlement, $cutoff)) {
                 $items[] = self::item('opening_pending', $category, FinanceOpeningContract::TITLES[$category] . '期初仍待核实', 'hard',
                     ['category' => $category, 'route' => '/sub-finance/preparation/index']);
@@ -30,12 +30,6 @@ final class FinancePeriodChecklist
         if (isset($closed[$month])) { $items[] = self::item('month_closed', $month, '本月已经结账，历史快照保持不变', 'hard'); }
         elseif ($month !== $next) { $items[] = self::item('month_order', $next, '请先完成 ' . $next . ' 月结账，不能跳月', 'hard'); }
         if ($month < date('Y-m')) {
-            foreach (FinanceReconciliations::options($ledger, ['month' => $month])['checks'] as $account) {
-                if ($account['state'] !== 'matched') {
-                    $items[] = self::item('account_reconciliation', (string)$account['account_id'], $account['account_name'] . '：' . match ($account['state']) { 'needs_review' => '账面已变，需重新核对', 'difference' => '差额待处理', default => '尚未核对' }, 'blocking',
-                        ['account_id' => $account['account_id'], 'month' => $month, 'book_balance' => $account['book_balance'], 'reconciliation_document_id' => $account['latest']['document_id'] ?? null, 'route' => '/sub-finance/reconciliation/edit?type=account_reconcile&month=' . $month]);
-                }
-            }
             $page = 1;
             do {
                 $transits = FinanceTransitReviews::options($ledger, ['month' => $month, 'page' => $page++]);

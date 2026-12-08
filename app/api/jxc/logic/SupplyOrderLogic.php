@@ -178,10 +178,6 @@ class SupplyOrderLogic extends BaseLogic
             self::setError('进货单不存在');
             return false;
         }
-        if (self::isPurchasePlanBatch((int)($order->purchase_batch_id ?? 0), $tenantId)) {
-            self::setError('采购计划到货批次的子进货单不可编辑，请按原到货事实完成分配，差异另行办理采购退货或新建到货批次');
-            return false;
-        }
 
 
         $built = self::buildOrderData($params, $order->toArray());
@@ -198,9 +194,6 @@ class SupplyOrderLogic extends BaseLogic
                 ->findOrEmpty();
             if ($order->isEmpty()) {
                 throw new BusinessException('进货单不存在');
-            }
-            if (self::isPurchasePlanBatch((int)($order->purchase_batch_id ?? 0), $tenantId, true)) {
-                throw new BusinessException('采购计划到货批次的子进货单不可编辑，请按原到货事实完成分配，差异另行办理采购退货或新建到货批次');
             }
             $built = self::buildOrderData($params, $order->toArray());
             if ($built === false) {
@@ -393,6 +386,7 @@ class SupplyOrderLogic extends BaseLogic
             ->select()
             ->toArray();
         $item['goods'] = self::formatGoodsRows($goodsRows, self::purchaseReturnedQtyMap((int)$order->id));
+        ReportDeliverySources::attachDeliveries($item['goods'], false);
         if (FinanceIntegration::active()) {
             $links = Db::name('finance_purchase_legacy_link')->where('tenant_id', $tenantId)->where('original_supply_order_id', $order->id)->column('arrival_line_id', 'original_order_goods_id');
             $item['arrival_line_ids'] = array_map('intval', array_values($links));
@@ -561,7 +555,7 @@ class SupplyOrderLogic extends BaseLogic
             }
         }
 
-        $goodsRows = self::buildGoodsRows($params['goods'] ?? [], (int)$vendor->id, $datetimesingle);
+        $goodsRows = self::buildGoodsRows($params['goods'] ?? [], (int)$vendor->id, $datetimesingle, (int)$warehouse->id);
         if ($goodsRows === false) {
             return false;
         }
@@ -599,20 +593,8 @@ class SupplyOrderLogic extends BaseLogic
         ];
     }
 
-    private static function isPurchasePlanBatch(int $purchaseBatchId, int $tenantId, bool $lock = false): bool
-    {
-        if ($purchaseBatchId <= 0) {
-            return false;
-        }
-        $query = PurchaseBatch::where('id', $purchaseBatchId)->where('tenant_id', $tenantId);
-        if ($lock) {
-            $query->lock(true);
-        }
-        $batch = $query->findOrEmpty();
-        return !$batch->isEmpty() && (int)($batch->purchase_plan_id ?? 0) > 0;
-    }
 
-    protected static function buildGoodsRows(array $goods, int $supplierId, int $datetimesingle): array|false
+    protected static function buildGoodsRows(array $goods, int $supplierId, int $datetimesingle, int $warehouseId): array|false
     {
         if (empty($goods)) {
             self::setError('请选择商品');
@@ -725,7 +707,7 @@ class SupplyOrderLogic extends BaseLogic
             }
             $price = self::money($priceInput);
             $amount = self::money((float)$stockNumber * (float)$price);
-            $rows[] = [
+            $row = [
                 'tenant_id' => (int)(request()->tenantId ?? 0),
                 'order_type' => self::ORDER_TYPE,
                 'goods_id' => $goodsId,
@@ -754,6 +736,18 @@ class SupplyOrderLogic extends BaseLogic
                 'remark' => trim((string)($item['remark'] ?? '')),
                 'sort' => $index,
             ];
+            if (array_key_exists('purchase_for_report_item_ids', $item)) {
+                try {
+                    $intent = CustomerReportOverviewLogic::purchaseIntent($row['tenant_id'], $warehouseId, $skuId, $item['purchase_for_report_item_ids']);
+                    if ($intent) {
+                        $row['purchase_intent'] = json_encode($intent, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                    }
+                } catch (\DomainException $exception) {
+                    self::setError($exception->getMessage());
+                    return false;
+                }
+            }
+            $rows[] = $row;
         }
 
         return $rows;
@@ -885,6 +879,7 @@ class SupplyOrderLogic extends BaseLogic
             return [
                 'id' => (int)($row['id'] ?? 0),
                 'order_goods_id' => (int)($row['id'] ?? 0),
+                'purchase_intent' => json_decode($row['purchase_intent'] ?? '[]', true) ?: [],
                 'goods_id' => (int)($row['goods_id'] ?? 0),
                 'sku_id' => (int)($row['sku_id'] ?? 0),
                 'sku_name' => (string)($row['sku_name'] ?? ''),

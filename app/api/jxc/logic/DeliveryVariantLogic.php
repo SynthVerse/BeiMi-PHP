@@ -350,6 +350,12 @@ final class DeliveryVariantLogic extends BaseLogic
 
                         $actual = (string)$row['actual_delivery_weight'];
                         if (bccomp($actual, '0.0000', self::SCALE) > 0) {
+                            try {
+                                ReportDeliverySources::record($eventId, $item, $actual, $row['source_quantities']);
+                            } catch (\DomainException $error) {
+                                throw FinanceBusinessException::validation([['field' => 'delivery.source_allocations.' . $itemId . '.sources',
+                                    'code' => 'source_quantity', 'report_item_id' => $itemId, 'message' => $error->getMessage()]]);
+                            }
                             if (!isset($orders[$warehouseId])) {
                                 $orders[$warehouseId] = SalesOrderLogic::ensurePendingDeliveryOrderWithinTransaction(
                                     $report,
@@ -632,6 +638,12 @@ final class DeliveryVariantLogic extends BaseLogic
                 }
                 return $result;
             } catch (\Throwable $exception) {
+                if ($exception instanceof FinanceBusinessException) {
+                    if (!$ownsTransaction) { throw $exception; }
+                    self::setError($exception->getMessage());
+                    self::setReturnData($exception->details());
+                    return false;
+                }
                 if (!$ownsTransaction) { throw new \DomainException(self::hasError() ? self::getError() : $exception->getMessage(), 0, $exception); }
                 if (self::isLockRetryable($exception) && $attempt < 2) {
                     self::clearError();
@@ -696,7 +708,14 @@ final class DeliveryVariantLogic extends BaseLogic
                 return false;
             }
             $seen[$itemId] = true;
+            try { $sourceQuantities = ReportDeliverySources::quantities($row['sources'] ?? []); }
+            catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
+            if ($sourceQuantities && bccomp($actual, '0', self::SCALE) <= 0) {
+                self::setError('未交出的商品不能分配出库货源');
+                return false;
+            }
             $normalized[] = [
+                'source_quantities' => $sourceQuantities,
                 'fact_version' => (int)($row['fact_version'] ?? 1),
                 'delivery_group_ids' => (array)($row['delivery_group_ids'] ?? []),
                 'facts_version' => (int)($row['facts_version'] ?? 0),

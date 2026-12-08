@@ -55,14 +55,14 @@ final class CustomerReportSalesDocument
                 'reason'=>$reason,'actor'=>FinanceValue::json(FinanceAccess::actor()),'operation_key'=>$key,'fingerprint'=>$fingerprint,'create_time'=>$now]);
     }
 
-    public static function inspectWorkspace(array $report, array $params, bool $defaultToDeliveredWeight = false): array
+    public static function inspectWorkspace(array $report, array $params, bool $defaultToActualPackingQuantity = false): array
     {
         $items = Db::name('customer_report_item')->where('tenant_id', FinanceAccess::tenant())->where('report_id', $report['id'])
             ->whereNull('delete_time')->order('sort,id')->lock(true)->select()->toArray();
-        return self::snapshot($report, $items, $params, true, $defaultToDeliveredWeight);
+        return self::snapshot($report, $items, $params, true, $defaultToActualPackingQuantity);
     }
 
-    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false,bool $defaultToDeliveredWeight=false): array
+    private static function snapshot(array $report,array $items,array $params,bool $allowIncomplete=false,bool $defaultToActualPackingQuantity=false): array
     {
         $requests=$params['lines']??null;
         if(!is_array($requests)||!array_is_list($requests)||count($requests)>200) throw new \DomainException('请核对商品计价明细');
@@ -125,14 +125,16 @@ final class CustomerReportSalesDocument
             };
             $packed = $physicalQuantity($referenceUnit);
             $expected = $unitId === $referenceUnitId ? $packed : $physicalQuantity($unit);
-            if ($defaultToDeliveredWeight && $quantity === null) {
+            if ($defaultToActualPackingQuantity && $quantity === null) {
                 $quantity = $expected;
             }
             $normalizedInput['lines'][$positions[$id]] = array_merge($input, ['quantity_mode' => 'manual', 'reference_price_unit_id' => $referenceUnitId,
                 'ticket_goods_name' => $ticketName,
                 'reference_price' => $referencePriceInput, 'price_unit_id' => $unitId,
                 'settlement_quantity' => $quantity ?? '', 'price' => $input['price'] ?? '']);
-            if($quantity===null) $missing[]=['path'=>$path.'.settlement_quantity','message'=>'请补客户结算数量'];
+            if ($quantity === null && (!$defaultToActualPackingQuantity || $packed !== null)) {
+                $missing[] = ['path' => $path . '.settlement_quantity', 'message' => '请补客户结算数量'];
+            }
             if($price===null) $missing[]=['path'=>$path.'.price','message'=>'请补充单价'];
             if($packed===null) $missing[]=['path'=>$path.'.actual_quantity','message'=>'请补实际打包数量'];
             $delta = $quantity !== null && $expected !== null ? bcsub($quantity, $expected, 4) : null;

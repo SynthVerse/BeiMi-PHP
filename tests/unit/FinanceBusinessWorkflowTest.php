@@ -29,8 +29,11 @@ final class FinanceBusinessWorkflowTest extends TestCase
             (string)file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260521_000002_add_tenant_relation_and_invite_types.sql'),
             'tenant_relation'
         ));
-        foreach (['20260907_000001_finance_preparation.sql', '20260907_000002_finance_opening.sql', '20260907_000003_finance_opening_details.sql', '20260907_000004_finance_business.sql', '20260907_000005_finance_sales.sql', '20260907_000006_finance_receivables.sql', '20260907_000007_finance_advance_revisions.sql'] as $file) {
+        foreach (['20260907_000001_finance_preparation.sql', '20260907_000002_finance_opening.sql', '20260907_000003_finance_opening_details.sql', '20260907_000004_finance_business.sql', '20261206_000004_store_payment_scope.sql', '20260907_000005_finance_sales.sql', '20260907_000006_finance_receivables.sql', '20260907_000007_finance_advance_revisions.sql'] as $file) {
             $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/' . $file)));
+        }
+        if (!Db::query("SHOW COLUMNS FROM `la_finance_source` LIKE 'order_bill_origin_id'")) {
+            $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20261206_000006_order_bill_source_index.sql')));
         }
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20261130_000002_finance_opening_compact.sql')));
         $this->runStatements($this->prepareMigration(file_get_contents(dirname(__DIR__, 2) . '/database/migrations/20260907_000008_finance_statements.sql')));
@@ -104,10 +107,21 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($order, \app\api\jxc\logic\SupplyOrderLogic::publish($command));
         self::assertSame('12.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
         self::assertSame(1, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->where('sku_id', $sku)->count());
+        $sources = \app\api\jxc\logic\ReportDeliverySources::options(['warehouse_id' => $warehouse, 'sku_id' => $sku, 'base_unit_name' => '斤']);
+        self::assertCount(1, $sources);
+        self::assertSame((int)$order['id'], $sources[0]['supply_order_id']);
+        self::assertGreaterThan(0, $sources[0]['arrival_line_id']);
+        self::assertSame('12.0000', $sources[0]['available_quantity']);
         self::assertSame('0.00', (string)Db::name('vendor')->where('id', $vendor)->value('order_payable'));
         self::assertSame([], (new FinanceLedger(self::TENANT_ID))->sources('payable', $vendor));
         $detail = \app\api\jxc\logic\SupplyOrderLogic::detail(['id' => $order['id']]);
         self::assertCount(1, $detail['arrival_line_ids']);
+        $bills = \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind' => 'vendor', 'subject_id' => $vendor, 'date_from' => date('Y-m-d'), 'date_to' => date('Y-m-d')]);
+        self::assertSame(1, $bills['total']);
+        self::assertSame('supply', $bills['rows'][0]['kind']);
+        self::assertSame((int)$order['id'], $bills['rows'][0]['id']);
+        self::assertSame('pending', $bills['rows'][0]['status']);
+        self::assertSame('0.00', $bills['totals']['remaining']);
         $options = FinanceBusinessLogic::options(['type' => 'purchase_return_actual', 'subject_id' => $vendor, 'arrival_line_id' => $detail['arrival_line_ids'][0]]);
         self::assertNotFalse($options, FinanceBusinessLogic::getError()); self::assertSame('12.0000', $options['arrivals'][0]['returnable_quantity']);
         self::assertFalse(\app\api\jxc\logic\SupplyOrderLogic::remove(['id' => $order['id']]));
@@ -117,6 +131,55 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertNotFalse($return, FinanceBusinessLogic::getError());
         self::assertSame('', $return['confirmed_result']['source_reference']); self::assertNotEmpty($return['confirmed_result']['confirmed_by']);
         self::assertSame('11.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
+        $afterReturn = \app\api\jxc\logic\SupplyOrderLogic::detail(['id' => $order['id']]);
+        self::assertSame('11.0000', $afterReturn['goods'][0]['source_remaining_quantity']);
+    }
+
+    public function test_direct_sales_bill_tracks_partial_receipt_without_double_counting_the_initial_receipt(): void
+    {
+        $this->activate();
+        $warehouse = $this->createCustomerReportWarehouse('直接销售归单仓');
+        $goods = $this->createCustomerReportGoods('直接销售归单商品', 'DIRECT-SALE-BILL');
+        $sku = $this->customerReportSkuId($goods);
+        self::assertTrue(\app\api\jxc\logic\StockService::inbound($warehouse, $goods, '4', 203, 'purchase', 'DIRECT-STOCK', '', $sku));
+        $originalDate = date('Y-m-01');
+        $child = $this->createCustomer('原单实际收货点', $this->customerId);
+        $other = $this->createCustomer('迁移后客户');
+        $params = ['customer_id' => $child, 'warehouse_id' => $warehouse, 'datetimesingle' => strtotime($originalDate . ' 10:00:00'),
+            'order_pay_money' => '10.00', 'idempotent_key' => 'direct-order-bill', 'goods' => [['goods_id' => $goods, 'sku_id' => $sku, 'number' => '2', 'price' => '25']]];
+        $order = \app\api\jxc\logic\SalesOrderLogic::publish($params);
+        self::assertNotFalse($order, \app\api\jxc\logic\SalesOrderLogic::getError());
+        self::assertSame($order, \app\api\jxc\logic\SalesOrderLogic::publish($params));
+        $id = (int)$order['id'];
+        $source = Db::name('finance_source')->where('tenant_id', self::TENANT_ID)
+            ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.direct_sale_id'))=?", [(string)$id])->find();
+        self::assertSame('40.00', (string)$source['amount']);
+        $trace = \app\api\jxc\logic\FinanceCustomerBalances::source(['source' => 'n:' . $source['id']]);
+        self::assertSame($id, $trace['source']['snapshot']['sales_order_id']);
+        self::assertSame($order['order_sn'], $trace['source']['snapshot']['source_reference']);
+        self::assertSame('direct_sale_receivable', Db::name('finance_document')->where('id', $source['document_id'])->value('type'));
+        self::assertFalse(FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $source['document_id'], 'payload' => [], 'correction_reason' => '内部来源不能走销售结算更正']));
+        Db::name('customer')->where('id', $child)->update(['parent_id' => $other]);
+        $payment = $this->receipt('25', '25');
+        $payment['allocations'][0]['source'] = 'n:' . $source['id'];
+        $command = $this->command(0) + ['type' => 'receipt', 'payload' => $payment];
+        $result = FinanceBusinessLogic::action('record', $command);
+        self::assertNotFalse($result, FinanceBusinessLogic::getError());
+        self::assertSame($result['id'], FinanceBusinessLogic::action('record', $command)['id']);
+        $read = static fn(int $subject) => \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind' => 'customer', 'subject_id' => $subject, 'date_from' => $originalDate, 'date_to' => $originalDate]);
+        $bills = $read($this->customerId);
+        self::assertSame(0, $read($other)['total']);
+        self::assertSame('原单实际收货点', $bills['rows'][0]['delivery_customer']);
+        self::assertSame(1, $bills['total']);
+        self::assertSame(['50.00','35.00','15.00','partial'], array_map(static fn($key) => $bills['rows'][0][$key], ['confirmed','paid','remaining','status']));
+        self::assertFalse(\app\api\jxc\logic\SalesOrderLogic::edit(array_merge($params, ['id' => $id,'order_pay_money' => '12.00'])));
+        self::assertFalse(\app\api\jxc\logic\SalesOrderLogic::remove(['id' => $id]));
+        $payment['amount'] = $payment['allocations'][0]['amount'] = '15.00';
+        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $payment]), FinanceBusinessLogic::getError());
+        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $payment]));
+        $closed = $read($this->customerId)['rows'][0];
+        self::assertSame(['50.00','50.00','0.00','settled',date('Y-m-d')], array_map(static fn($key) => $closed[$key], ['confirmed','paid','remaining','status','settled_date']));
+        self::assertSame('2.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
     }
 
     public function test_native_purchase_requires_explicit_price_and_accepts_zero_without_cost_or_sale_price_fallback(): void
@@ -179,6 +242,21 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertCount(0, FinanceBusinessLogic::options(['type' => 'purchase_return_actual', 'subject_id' => $vendor, 'arrival_line_id' => $arrival + 999999])['arrivals']);
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_return_actual', 'payload' => ['subject_id' => $vendor,
             'warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'reason' => '超过历史可退余量', 'lines' => [['arrival_line_id' => $arrival, 'quantity' => '81']]]]));
+        $read = static fn(string $day) => \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind'=>'vendor','subject_id'=>$vendor,'date_from'=>$day,'date_to'=>$day]);
+        Db::name('finance_purchase_arrival_line')->where('id', $arrival)->update(['business_date' => date('Y-m-d')]);
+        $original = $read($date)['rows'][0];
+        self::assertSame(['80.00','0.00','80.00','unpaid'], array_map(static fn($key) => $original[$key], ['confirmed','paid','remaining','status']));
+        self::assertSame(0, $read(date('Y-m-d'))['total']);
+        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type'=>'supplier_payment','payload'=>[
+            'subject_id'=>$vendor,'actual_date'=>date('Y-m-d'),'amount'=>'20','reason'=>'支付已归属原采购的旧欠',
+            'allocations'=>[['source'=>'o:' . $opening,'amount'=>'20']]]]), FinanceBusinessLogic::getError());
+        $current = $read($date)['rows'][0];
+        self::assertSame(['80.00','20.00','60.00','partial'], array_map(static fn($key) => $current[$key], ['confirmed','paid','remaining','status']));
+        Db::name('finance_opening_source')->where('id', $opening)->update(['amount'=>'100']);
+        $mixed = $read($date);
+        self::assertSame('unallocated', $mixed['rows'][0]['status']);
+        self::assertNull($mixed['rows'][0]['paid']);
+        self::assertNull($mixed['totals']['remaining']);
     }
 
     public static function deferredClosureCases(): array { return [[false], [true]]; }
@@ -795,7 +873,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => json_encode(['reports' => $reports]), 'closed_by' => '{}', 'closed_at' => time()]);
         $changed = FinanceBusinessLogic::action('correct', $this->command($original['version']) + ['id' => $original['id'], 'correction_reason' => '原到账为120，20明确留预收', 'payload' => array_replace($payload, ['amount' => '120', 'advance_amount' => '20'])]); self::assertNotFalse($changed, FinanceBusinessLogic::getError());
         foreach ($reports as $kind => $expected) { self::assertSame($expected, FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => $kind])); }
-        $cash = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($cash, FinanceBusinessLogic::getError()); self::assertSame('0.00', $cash['data']['summary']['external_in']); self::assertSame('20.00', $cash['data']['summary']['cash_adjustment']); self::assertSame('5120.00', $cash['data']['summary']['closing_accounts']);
+        $cash = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($cash, FinanceBusinessLogic::getError()); self::assertSame('0.00', $cash['data']['summary']['external_in']); self::assertSame('20.00', $cash['data']['summary']['cash_adjustment']); self::assertSame('0.00', $cash['data']['summary']['external_net']);
         $customer = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'customer']); self::assertSame('20.00', array_column($customer['data']['categories'], 'closing', 'category')['advance']);
     }
 
@@ -844,7 +922,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $query = $this->command(0) + ['report' => 'cash', 'period_type' => 'month', 'period' => $month];
         $export = FinanceBusinessLogic::reportExport('prepare', $query); self::assertNotFalse($export, FinanceBusinessLogic::getError());
         self::assertSame($export, FinanceBusinessLogic::reportExport('prepare', $query)); self::assertSame(1, Db::name('finance_report_export')->where('tenant_id', self::TENANT_ID)->count());
-        $snapshot = json_decode(Db::name('finance_report_export')->where('id', $export['id'])->value('snapshot'), true); self::assertSame('5000.00', $snapshot['data']['summary']['closing_accounts']);
+        $snapshot = json_decode(Db::name('finance_report_export')->where('id', $export['id'])->value('snapshot'), true); self::assertSame('0.00', $snapshot['data']['summary']['external_net']); self::assertArrayNotHasKey('closing_accounts', $snapshot['data']['summary']);
         self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $this->receipt('100', '100')]), FinanceBusinessLogic::getError());
         $content = FinanceBusinessLogic::reportExport('content', ['id' => $export['id']]); self::assertNotFalse($content, FinanceBusinessLogic::getError());
         self::assertSame($snapshot, json_decode(Db::name('finance_report_export')->where('id', $export['id'])->value('snapshot'), true));
@@ -852,7 +930,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $file = tempnam(sys_get_temp_dir(), 'finance-xlsx-');
         try {
             file_put_contents($file, base64_decode($content['base64'])); $book = \PhpOffice\PhpSpreadsheet\IOFactory::load($file);
-            self::assertStringContainsString('5000.00', json_encode($book->getSheetByName('报表汇总')->toArray(), JSON_UNESCAPED_UNICODE));
+            self::assertStringNotContainsString('5000.00', json_encode($book->getSheetByName('报表汇总')->toArray(), JSON_UNESCAPED_UNICODE));
             self::assertGreaterThanOrEqual(3, $book->getSheetCount()); $book->disconnectWorksheets();
         } finally { unlink($file); }
         $new = FinanceBusinessLogic::reportExport('prepare', array_replace($query, ['idempotency_key' => $this->command(0)['idempotency_key']])); self::assertNotFalse($new); self::assertNotSame($export['snapshot_hash'], $new['snapshot_hash']);
@@ -912,7 +990,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $query = ['period_type' => 'year', 'period' => substr($month, 0, 4)];
         $cash = FinanceBusinessLogic::monthlyReport($query + ['report' => 'cash']); self::assertNotFalse($cash, FinanceBusinessLogic::getError());
         self::assertSame('year', $cash['period_type']); self::assertSame($month, $cash['start_month']);
-        self::assertSame('5000.00', $cash['data']['summary']['opening_accounts']); self::assertSame($sameYear ? '5200.00' : '5100.00', $cash['data']['summary']['closing_accounts']); self::assertSame($sameYear ? '200.00' : '100.00', $cash['data']['summary']['external_in']);
+        self::assertArrayNotHasKey('opening_accounts', $cash['data']['summary']); self::assertSame($sameYear ? '200.00' : '100.00', $cash['data']['summary']['external_net']); self::assertSame($sameYear ? '200.00' : '100.00', $cash['data']['summary']['external_in']);
         self::assertSame($closed['snapshot']['reports']['cash'], $cash['months'][0]); self::assertTrue($cash['verification']['has_unresolved']);
         $customer = FinanceBusinessLogic::monthlyReport($query + ['report' => 'customer']); self::assertNotFalse($customer);
         $ar = array_values(array_filter($customer['data']['categories'], static fn(array $row): bool => $row['category'] === 'receivable'))[0];
@@ -948,43 +1026,14 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($closed['snapshot'], FinanceBusinessLogic::periodAction('detail', ['month' => $month])['snapshot']);
     }
 
-    public function test_closed_account_followup_verifies_zero_difference_without_rewriting_snapshot_or_creating_money(): void
+    public function test_retired_account_reconciliation_and_shortage_cannot_post_money(): void
     {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
-        $preview = FinanceBusinessLogic::periodAction('preview', ['month' => $month]);
-        $closed = FinanceBusinessLogic::periodAction('close', $this->command(0) + ['month' => $month, 'mode' => 'estimated', 'acknowledge_unresolved' => 1, 'expected_fingerprint' => $preview['fingerprint'], 'reason' => '月末证明待取得']); self::assertNotFalse($closed, FinanceBusinessLogic::getError());
-        $options = FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month]); self::assertTrue($options['closed_followup_allowed']);
-        $before = Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->count();
-        $confirmed = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => date('Y-m-t', strtotime($month . '-01')) . ' 23:59:59', 'actual_balance' => '5000', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '取得原月末现金盘点签字单']]); self::assertNotFalse($confirmed, FinanceBusinessLogic::getError());
-        self::assertTrue($confirmed['confirmed_result']['closed_period_followup']); self::assertSame('5000.00', $confirmed['confirmed_result']['frozen_book_balance']);
-        self::assertSame($before, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->count());
-        $followups = FinanceBusinessLogic::periodAction('followups', ['month' => $month]); self::assertTrue($followups['all_resolved']); self::assertSame('estimated', $followups['original_mode']);
-        $receipt = $this->receipt('10', '10'); $receipt['actual_date'] = date('Y-m-d');
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $receipt]), FinanceBusinessLogic::getError());
-        self::assertTrue(FinanceBusinessLogic::periodAction('followups', ['month' => $month])['all_resolved'], '当前月新收款不能混入原月末核对');
-        self::assertSame($closed['snapshot'], FinanceBusinessLogic::periodAction('detail', ['month' => $month])['snapshot']);
-    }
-
-    public function test_closed_account_shortage_is_adjusted_in_current_month_and_requires_final_reverification(): void
-    {
-        $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01'); $cutoff = date('Y-m-t', strtotime($month . '-01'));
-        $preview = FinanceBusinessLogic::periodAction('preview', ['month' => $month]);
-        $closed = FinanceBusinessLogic::periodAction('close', $this->command(0) + ['month' => $month, 'mode' => 'estimated', 'acknowledge_unresolved' => 1, 'expected_fingerprint' => $preview['fingerprint'], 'reason' => '原月末现金事实待核实']); self::assertNotFalse($closed, FinanceBusinessLogic::getError());
-        $payload = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '4900', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '原月末签字盘点查明短款100'];
-        $first = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $payload]); self::assertNotFalse($first, FinanceBusinessLogic::getError());
-        foreach (['70', '30'] as $amount) {
-            $loss = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => ['reconciliation_document_id' => $first['id'], 'actual_date' => $cutoff, 'amount' => $amount, 'loss_verified' => 1, 'reason' => '分次查明现金遗失原因']]); self::assertNotFalse($loss, FinanceBusinessLogic::getError());
-            self::assertSame(date('Y-m'), $loss['confirmed_result']['posting_month']);
+        $this->activate();
+        foreach (['account_reconcile', 'cash_shortage'] as $type) {
+            self::assertFalse(FinanceBusinessLogic::options(['type' => $type]));
+            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => $type, 'payload' => []]));
         }
-        self::assertFalse(FinanceBusinessLogic::periodAction('followups', ['month' => $month])['all_resolved'], '差额入账后必须复核原月末事实');
-        $options = FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month]); self::assertSame('4900.00', $options['checks'][0]['book_balance']); self::assertSame('5000.00', $options['checks'][0]['frozen_book_balance']);
-        $payload['expected_book_balance'] = '4900'; $payload['expected_reconciliation_id'] = $first['id']; $payload['reason'] = '原月末余额与后续合法调整逐笔勾稽';
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $payload]), FinanceBusinessLogic::getError());
-        self::assertTrue(FinanceBusinessLogic::periodAction('followups', ['month' => $month])['all_resolved']);
-        $receipt = $this->receipt('10', '10'); $receipt['actual_date'] = $cutoff;
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $receipt]), FinanceBusinessLogic::getError());
-        self::assertFalse(FinanceBusinessLogic::periodAction('followups', ['month' => $month])['all_resolved'], '再次补录原月资金后核实进度须失效');
-        self::assertSame($closed['snapshot'], FinanceBusinessLogic::periodAction('detail', ['month' => $month])['snapshot']);
+        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
     }
 
     /** @dataProvider expenseClosureCases */
@@ -1034,7 +1083,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
     {
         $month = date('Y-m', strtotime('first day of last month')); $this->activate('cash', $month . '-01');
         $cutoff = date('Y-m-t', strtotime($month . '-01'));
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '5000', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '实点月末资金']]), FinanceBusinessLogic::getError());
         $preview = FinanceBusinessLogic::periodAction('preview', ['month' => $month]); self::assertNotFalse($preview, FinanceBusinessLogic::getError());
         self::assertTrue($preview['checklist']['ordinary_ready']);
         $command = $this->command(0) + ['month' => $month, 'mode' => 'ordinary', 'expected_fingerprint' => $preview['fingerprint'], 'reason' => '逐项核对后正式月结'];
@@ -1045,7 +1093,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $receipt = $this->receipt('100', '100'); $receipt['actual_date'] = $month . '-02';
         self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $receipt]), FinanceBusinessLogic::getError());
         self::assertSame($frozen, FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']));
-        $current = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertSame('5000.00', $current['data']['summary']['opening_accounts']); self::assertSame('5100.00', $current['data']['summary']['closing_accounts']);
+        $current = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertSame('100.00', $current['data']['summary']['external_in']); self::assertSame('100.00', $current['data']['summary']['external_net']);
         self::assertSame('0.00', FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'profit'])['data']['summary']['revenue']);
         self::assertFalse(FinanceBusinessLogic::periodAction('close', array_replace($command, ['idempotency_key' => $this->command(0)['idempotency_key']])));
     }
@@ -1228,9 +1276,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
     public function test_period_checklist_distinguishes_draft_reminders_pending_documents_and_normal_unpaid_balances(): void
     {
         $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
-        $initial = FinanceBusinessLogic::closingChecklist(['month' => $month]); self::assertNotFalse($initial, FinanceBusinessLogic::getError()); self::assertFalse($initial['ordinary_ready']); self::assertTrue($initial['estimated_ready']);
-        self::assertContains('account_reconciliation', array_column($initial['items'], 'category'));
-        $reconciliation = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '5000', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '月末现金实点已核对']]); self::assertNotFalse($reconciliation, FinanceBusinessLogic::getError());
+        $initial = FinanceBusinessLogic::closingChecklist(['month' => $month]); self::assertNotFalse($initial, FinanceBusinessLogic::getError()); self::assertTrue($initial['ordinary_ready']); self::assertTrue($initial['estimated_ready']);
+        self::assertNotContains('account_reconciliation', array_column($initial['items'], 'category'));
         $draft = FinanceBusinessLogic::action('save', $this->command(0) + ['type' => 'receipt', 'payload' => array_replace($this->receipt('100', '100'), ['actual_date' => $cutoff])]); self::assertNotFalse($draft, FinanceBusinessLogic::getError());
         $withDraft = FinanceBusinessLogic::closingChecklist(['month' => $month]); self::assertNotFalse($withDraft, FinanceBusinessLogic::getError()); self::assertTrue($withDraft['ordinary_ready'], '未收期初应收与未提交草稿不阻止普通月结');
         self::assertSame('warning', array_values(array_filter($withDraft['items'], static fn(array $row): bool => $row['category'] === 'draft'))[0]['severity']);
@@ -1264,112 +1311,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => array_replace($payload, ['expected_reconciliation_id' => $review['id']])]));
         $unresolved = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'transit_reconcile', 'payload' => array_replace($payload, ['expected_fingerprint' => $options['selected_transfer']['fingerprint'], 'expected_reconciliation_id' => $review['id'], 'review_state' => 'unresolved', 'transfer_verified' => 0, 'reason' => '剩余在途证据还需补充'])]); self::assertNotFalse($unresolved, FinanceBusinessLogic::getError()); self::assertFalse($unresolved['confirmed_result']['ordinary_close_allowed']);
         self::assertSame($review['confirmed_result'], FinanceBusinessLogic::detail(['id' => $review['id']])['confirmed_result']);
-    }
-
-    public static function staleShortageCases(): array { return [['backdated'], ['later_reconciliation']]; }
-
-    /** @dataProvider staleShortageCases */
-    public function test_cash_shortage_cannot_reuse_stale_or_superseded_difference(string $case): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
-        $data = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '4900', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '核实原短款100'];
-        $record = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-        $lossData = ['reconciliation_document_id' => $record['id'], 'actual_date' => $cutoff, 'amount' => '100', 'loss_verified' => 1, 'reason' => '实际遗失已核实'];
-        if ($case === 'backdated') {
-            $receipt = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => array_replace($this->receipt('100', '100'), ['actual_date' => $cutoff])]); self::assertNotFalse($receipt, FinanceBusinessLogic::getError());
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData]), '补录改变原核对账面后不能按旧差额登记损失');
-            self::assertSame('5100.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
-        } else {
-            $first = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => array_replace($lossData, ['amount' => '50'])]); self::assertNotFalse($first, FinanceBusinessLogic::getError());
-            $next = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['expected_book_balance' => '4950', 'expected_reconciliation_id' => $record['id']])]); self::assertNotFalse($next, FinanceBusinessLogic::getError());
-            $second = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => array_replace($lossData, ['reconciliation_document_id' => $next['id'], 'amount' => '50'])]); self::assertNotFalse($second, FinanceBusinessLogic::getError());
-            self::assertFalse(FinanceBusinessLogic::action('correct', $this->command($first['version']) + ['id' => $first['id'], 'payload' => $lossData, 'correction_reason' => '不能绕过后续核对增加原损失']), '同一短款已在新核对处理，不能调增旧记录再次消耗');
-            self::assertSame('4900.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
-        }
-    }
-
-    public function test_cash_shortage_after_close_keeps_snapshot_and_limits_original_difference_across_corrections(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
-        $data = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '4900', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '保留原月末短款事实'];
-        $record = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'estimated', 'snapshot' => '{"frozen":true}', 'closed_by' => '{}', 'closed_at' => time()]);
-        $lossData = ['reconciliation_document_id' => $record['id'], 'actual_date' => $cutoff, 'amount' => '100', 'loss_verified' => 1, 'reason' => '结后查明现金遗失'];
-        foreach ([['amount' => '101'], ['loss_verified' => 0], ['actual_date' => date('Y-m-d')], ['reconciliation_document_id' => 999999999]] as $invalid) {
-            self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => array_replace($lossData, $invalid)]));
-        }
-        $loss = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData]); self::assertNotFalse($loss, FinanceBusinessLogic::getError()); self::assertSame(date('Y-m'), $loss['confirmed_result']['posting_month']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData]));
-        $options = FinanceBusinessLogic::options(['type' => 'cash_shortage', 'reconciliation_document_id' => $record['id']]); self::assertNotFalse($options, FinanceBusinessLogic::getError());
-        self::assertTrue($options['closed']); self::assertSame('5000.00', $options['checks'][0]['book_balance']); self::assertSame('0.00', $options['selected_reconciliation']['remaining_shortage']);
-        $reverse = FinanceBusinessLogic::action('reverse', $this->command($loss['version']) + ['id' => $loss['id'], 'correction_reason' => '错误遗失结论按关联反向恢复']); self::assertNotFalse($reverse, FinanceBusinessLogic::getError());
-        self::assertSame('5000.00', (new FinanceLedger(self::TENANT_ID))->account($this->accountId)['balance']);
-        $replacement = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData]); self::assertNotFalse($replacement, FinanceBusinessLogic::getError());
-        self::assertSame('{"frozen":true}', Db::name('finance_period')->where('tenant_id', self::TENANT_ID)->where('month', $month)->value('snapshot'));
-        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
-    }
-
-    public function test_account_reconciliation_rejects_unseen_balance_changes_and_shortage_requires_owner_and_real_cash(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('bank', $start);
-        $data = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '4900', 'expected_book_balance' => '4999', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '核对月末银行对账单'];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]), '不能把用户未看到的新账面余额自动确认');
-        $data['expected_book_balance'] = '5000';
-        $record = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-        $loss = ['reconciliation_document_id' => $record['id'], 'actual_date' => $cutoff, 'amount' => '100', 'loss_verified' => 1, 'reason' => '银行差额不能虚构现金遗失'];
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $loss])); self::assertStringContainsString('现金账户', FinanceBusinessLogic::getError());
-        Db::name('finance_period')->insert(['tenant_id' => self::TENANT_ID, 'month' => $month, 'status' => 'closed', 'snapshot' => '{"frozen":true}', 'closed_by' => '{}', 'closed_at' => time()]);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['expected_reconciliation_id' => $record['id']])]));
-        self::assertStringContainsString('已结', FinanceBusinessLogic::getError());
-        request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 996948; request()->adminId = 0;
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $loss])); self::assertStringContainsString('最高权限', FinanceBusinessLogic::getError());
-        $this->prepareCustomerReportRequestContext();
-        self::assertNotFalse(FinanceBusinessLogic::action('prepare', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]), FinanceBusinessLogic::getError());
-    }
-
-    public function test_cash_shortage_uses_verified_difference_without_external_payment_and_requires_reconciliation_again(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start)); $this->activate('cash', $start);
-        $data = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '4900', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '实盘发现短款100元'];
-        $record = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-        $lossData = ['reconciliation_document_id' => $record['id'], 'actual_date' => $cutoff, 'amount' => '100', 'loss_verified' => 1, 'reason' => '查明为门店承担的现金遗失，清点记录已核对'];
-        $command = $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData];
-        $loss = FinanceBusinessLogic::action('record', $command); self::assertNotFalse($loss, FinanceBusinessLogic::getError());
-        self::assertSame($loss, FinanceBusinessLogic::action('record', $command));
-        $ledger = new FinanceLedger(self::TENANT_ID); self::assertSame('4900.00', $ledger->account($this->accountId)['balance']);
-        self::assertEquals(100, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('metric', 'loss')->sum('amount'));
-        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => $lossData]));
-        $checks = FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month])['checks']; self::assertSame('needs_review', $checks[0]['state']);
-        $corrected = FinanceBusinessLogic::action('correct', $this->command($loss['version']) + ['id' => $loss['id'], 'payload' => array_replace($lossData, ['amount' => '80']), 'correction_reason' => '查明20元不是遗失，纠正原短款损失']); self::assertNotFalse($corrected, FinanceBusinessLogic::getError());
-        self::assertSame('4920.00', $ledger->account($this->accountId)['balance']);
-        $rest = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => array_replace($lossData, ['amount' => '20'])]); self::assertNotFalse($rest, FinanceBusinessLogic::getError());
-        $newRecord = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['expected_book_balance' => '4900', 'expected_reconciliation_id' => $record['id']])]); self::assertNotFalse($newRecord, FinanceBusinessLogic::getError());
-        self::assertSame('matched', FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month])['checks'][0]['state']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'cash_shortage', 'payload' => array_replace($lossData, ['reconciliation_document_id' => $newRecord['id'], 'amount' => '1'])]));
-        self::assertFalse(FinanceBusinessLogic::action('reverse', $this->command($record['version']) + ['id' => $record['id'], 'correction_reason' => '不能删除原核对历史']));
-    }
-
-    public function test_account_reconciliation_preserves_cutoff_and_requires_review_only_for_changed_account(): void
-    {
-        $start = date('Y-m-01', strtotime('first day of last month')); $month = substr($start, 0, 7); $cutoff = date('Y-m-t', strtotime($start));
-        $this->activate('cash', $start);
-        $other = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '备用现金', 'account_type' => 'cash']); self::assertNotFalse($other);
-        $data = ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => $cutoff . ' 23:59:59', 'actual_balance' => '5000', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '按月末同一时点清点现金'];
-        $record = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => $data]); self::assertNotFalse($record, FinanceBusinessLogic::getError());
-        self::assertSame('5000.00', $record['confirmed_result']['book_balance']); self::assertSame('0.00', $record['confirmed_result']['difference']);
-        $otherRecord = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['account_id' => (int)$other['id'], 'actual_balance' => '0', 'expected_book_balance' => '0'])]); self::assertNotFalse($otherRecord, FinanceBusinessLogic::getError());
-        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
-        $receipt = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => $this->receipt('100', '100')]); self::assertNotFalse($receipt, FinanceBusinessLogic::getError());
-        $options = FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month]); self::assertNotFalse($options, FinanceBusinessLogic::getError());
-        $checks = array_column($options['checks'], null, 'account_id'); self::assertSame('matched', $checks[$this->accountId]['state']);
-        $backdated = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'receipt', 'payload' => array_replace($this->receipt('200', '200'), ['actual_date' => $cutoff])]); self::assertNotFalse($backdated, FinanceBusinessLogic::getError());
-        $options = FinanceBusinessLogic::options(['type' => 'account_reconcile', 'month' => $month]); $checks = array_column($options['checks'], null, 'account_id');
-        self::assertSame('needs_review', $checks[$this->accountId]['state']); self::assertSame('5200.00', $checks[$this->accountId]['book_balance']); self::assertSame('matched', $checks[(int)$other['id']]['state']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['actual_balance' => '5200'])]));
-        $updated = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['actual_balance' => '5200', 'expected_book_balance' => '5200', 'expected_reconciliation_id' => $record['id']])]); self::assertNotFalse($updated, FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $updated['confirmed_result']['difference']); self::assertSame($record['confirmed_result'], FinanceBusinessLogic::detail(['id' => $record['id']])['confirmed_result']);
-        self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => array_replace($data, ['actual_cutoff' => date('Y-m-d') . ' 23:59:59', 'expected_reconciliation_id' => $updated['id']])]));
     }
 
     public function test_unclaimed_customer_to_vendor_correction_records_reopened_customer_overdue_history(): void
@@ -1602,7 +1543,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertTrue($review['composition_known']); self::assertSame('497.00', $review['remaining_amount']); self::assertSame('395.00', $review['frozen_remaining_amount']); self::assertSame('102.00', $review['post_close_adjustments']);
         self::assertSame($closed['snapshot'], FinanceBusinessLogic::periodAction('detail', ['month' => $month])['snapshot']);
         $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($report);
-        self::assertSame('0.00', $report['data']['summary']['external_in']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertSame('102.00', $report['data']['summary']['closing_transit']);
+        self::assertSame('0.00', $report['data']['summary']['external_in']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertArrayNotHasKey('closing_transit', $report['data']['summary']);
         self::assertNotContains($changed['id'], array_column($report['data']['internal_transfers'], 'document_id'));
         foreach ([['amount' => '900'], ['transaction_no' => 'ANOTHER-FACT'], ['account_id' => $this->accountId], ['source' => 'n:999999999']] as $invalid) {
             self::assertFalse(FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $changed['id'], 'payload' => array_replace($data, $invalid), 'correction_reason' => '无效更正必须整笔回滚']));
@@ -1620,7 +1561,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('500.00', FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $otherSource])['selected_transfer']['arrived_amount']);
         $review = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => $source])['selected_transfer']; self::assertTrue($review['composition_known']); self::assertSame('1000.00', $review['remaining_amount']);
         self::assertSame($original['confirmed_result']['money']['transaction_id'], $moved['confirmed_result']['money']['transaction_id']); self::assertSame(4, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
-        $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertSame('1197.00', $report['data']['summary']['closing_transit']);
+        $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertArrayNotHasKey('closing_transit', $report['data']['summary']);
         self::assertNotContains($moved['id'], array_column($report['data']['internal_transfers'], 'document_id'));
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID]; request()->jxcFromUserToken = true; request()->userId = 999973; request()->adminId = 0;
         self::assertFalse(FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $moved['id'], 'payload' => $data, 'correction_reason' => '无权限用户不能更正']));
@@ -1652,7 +1593,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $followups = FinanceBusinessLogic::periodAction('followups', ['month' => $month]); $oldFollowup = array_values(array_filter($followups['items'], static fn(array $item): bool => ($item['original']['details']['transfer_source'] ?? '') === $oldSource))[0]['current']; self::assertSame('resolved', $oldFollowup['status']); self::assertContains($changed['id'], array_map('intval', array_column($oldFollowup['evidence'], 'document_id')));
         $current = FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $newSource]); self::assertNotFalse($current, FinanceBusinessLogic::getError()); self::assertSame('900.00', $current['selected_transfer']['remaining_amount']);
         $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($report, FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertSame('900.00', $report['data']['summary']['closing_transit']);
+        self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('2.00', $report['data']['summary']['cash_adjustment']); self::assertArrayNotHasKey('closing_transit', $report['data']['summary']);
         $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID); self::assertFalse(FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $changed['id'], 'payload' => $data, 'correction_reason' => '跨店拒绝']));
     }
 
@@ -1677,7 +1618,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('100.00', $old['arrived_amount']); self::assertSame('150.00', $old['returned_amount']); self::assertSame('-100.00', $old['rebased_arrived_amount']); self::assertSame('-150.00', $old['rebased_returned_amount']); self::assertSame('0.00', $old['remaining_amount']); self::assertSame($replacement, $old['replacement_transfer_source']);
         self::assertSame('0.00', $new['arrived_amount']); self::assertSame('0.00', $new['returned_amount']); self::assertSame('100.00', $new['rebased_arrived_amount']); self::assertSame('150.00', $new['rebased_returned_amount']); self::assertSame('650.00', $new['remaining_amount']);
         $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($report, FinanceBusinessLogic::getError());
-        self::assertSame('0.00', $report['data']['summary']['external_in']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('4350.00', $report['data']['summary']['closing_accounts']); self::assertSame('650.00', $report['data']['summary']['closing_transit']);
+        self::assertSame('0.00', $report['data']['summary']['external_in']); self::assertSame('0.00', $report['data']['summary']['external_out']); self::assertSame('0.00', $report['data']['summary']['external_net']);
     }
 
     public function test_closed_month_transfer_out_correction_rebases_settlements_without_rewriting_history(): void
@@ -1693,14 +1634,14 @@ final class FinanceBusinessWorkflowTest extends TestCase
             'transfer_verified' => 1, 'reason' => '上月实际返还', 'transaction_no' => 'RETURNED-CLOSED-REBASE-74', 'transaction_scope' => '原真实返还凭据']]), FinanceBusinessLogic::getError());
         $preview = FinanceBusinessLogic::periodAction('preview', ['month' => $month]); self::assertNotFalse($preview, FinanceBusinessLogic::getError());
         self::assertNotFalse(FinanceBusinessLogic::periodAction('close', $this->command(0) + ['month' => $month, 'mode' => 'estimated', 'acknowledge_unresolved' => 1, 'expected_fingerprint' => $preview['fingerprint'], 'reason' => '冻结上月互转结清组成']), FinanceBusinessLogic::getError());
-        $frozen = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']); self::assertNotFalse($frozen, FinanceBusinessLogic::getError()); self::assertSame('4250.00', $frozen['data']['summary']['closing_accounts']); self::assertSame('750.00', $frozen['data']['summary']['closing_transit']);
+        $frozen = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']); self::assertNotFalse($frozen, FinanceBusinessLogic::getError()); self::assertSame('0.00', $frozen['data']['summary']['external_net']); self::assertCount(3, $frozen['data']['internal_transfers']);
         $data['amount'] = '900'; $changed = FinanceBusinessLogic::action('correct', $this->command(1) + ['id' => $original['id'], 'payload' => $data, 'correction_reason' => '上月转出本金误录']); self::assertNotFalse($changed, FinanceBusinessLogic::getError()); $replacement = $changed['confirmed_result']['transfer_source'];
         $old = FinanceBusinessLogic::options(['type' => 'transit_reconcile', 'month' => $month, 'transfer_source' => $source])['selected_transfer'];
         $new = FinanceBusinessLogic::options(['type' => 'account_transfer_arrival', 'transfer_source' => $replacement])['selected_transfer'];
         self::assertSame('replaced', $old['state']); self::assertTrue($old['composition_known']); self::assertSame('0.00', $old['remaining_amount']); self::assertSame('-100.00', $old['rebased_arrived_amount']); self::assertSame('-150.00', $old['rebased_returned_amount']);
         self::assertSame('650.00', $new['remaining_amount']); self::assertSame('100.00', $new['rebased_arrived_amount']); self::assertSame('150.00', $new['rebased_returned_amount']);
         self::assertSame(date('Y-m'), Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('document_id', $changed['id'])->where('purpose', 'transfer_settlement_rebase')->value('posting_month'));
-        $history = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']); self::assertSame('4250.00', $history['data']['summary']['closing_accounts']); self::assertSame('750.00', $history['data']['summary']['closing_transit']);
+        $history = FinanceBusinessLogic::monthlyReport(['month' => $month, 'report' => 'cash']); self::assertSame($frozen, $history);
     }
 
     public function test_transfer_out_correction_rebases_each_settlement_event_across_multiple_replacements(): void
@@ -1835,7 +1776,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('5.00', $state['selected_transfer']['withheld_fee']); self::assertSame('0.00', $state['selected_transfer']['remaining_amount']);
         $report = FinanceBusinessLogic::monthlyReport(['month' => date('Y-m'), 'report' => 'cash']); self::assertNotFalse($report, FinanceBusinessLogic::getError());
         self::assertSame('0.00', $report['data']['summary']['external_in']); self::assertSame('15.00', $report['data']['summary']['external_out']);
-        self::assertSame('4985.00', $report['data']['summary']['closing_accounts']); self::assertSame('0.00', $report['data']['summary']['closing_transit']);
+        self::assertSame('-15.00', $report['data']['summary']['external_net']);
         self::assertCount(3, $report['data']['internal_transfers']);
         $data['amount'] = '10'; $data['fee_amount'] = '0'; $data['source_reference'] = 'TRANSFER-FULL-FEE-51';
         $feeOnlyOut = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_transfer_out', 'payload' => $data]); self::assertNotFalse($feeOnlyOut, FinanceBusinessLogic::getError());
@@ -2277,7 +2218,6 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $payment = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => ['subject_id' => $vendor,
             'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '1300', 'reason' => '分次费用先付',
             'allocations' => [['source' => $original['confirmed_result']['created_sources'][0], 'amount' => '1300']]]]); self::assertNotFalse($payment, FinanceBusinessLogic::getError());
-        self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'account_reconcile', 'payload' => ['account_id' => $this->accountId, 'month' => $month, 'actual_cutoff' => date('Y-m-t', strtotime($month . '-01')) . ' 23:59:59', 'actual_balance' => '5000', 'expected_book_balance' => '5000', 'reconciliation_verified' => 1, 'expected_reconciliation_id' => 0, 'reason' => '月末余额已核实']]), FinanceBusinessLogic::getError());
         $closing = FinanceBusinessLogic::periodAction('preview', ['month' => $month]); self::assertNotFalse($closing, FinanceBusinessLogic::getError());
         $closed = FinanceBusinessLogic::periodAction('close', $this->command(0) + ['month' => $month, 'mode' => 'ordinary', 'expected_fingerprint' => $closing['fingerprint'], 'reason' => '合理费用暂估进入普通月结']); self::assertNotFalse($closed, FinanceBusinessLogic::getError());
         $frozen = $closed['snapshot'];
@@ -4089,6 +4029,12 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('141.400000', $cost->balance($warehouse, $sku)['value']);
         self::assertSame('60.600000', $cost->destination($warehouse, $sku, 'sale', 'sales_order:901')['cost']);
         self::assertSame('202.00', (new FinanceLedger(self::TENANT_ID))->categoryBalance('payable', $vendor));
+        $bills = \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind' => 'vendor','subject_id' => $vendor,'date_from' => date('Y-m-d'),'date_to' => date('Y-m-d')]);
+        self::assertSame(1, $bills['total']);
+        self::assertSame('arrival', $bills['rows'][0]['kind']);
+        self::assertTrue($bills['rows'][0]['can_open']);
+        self::assertSame('202.00', $bills['rows'][0]['confirmed']);
+        self::assertSame('unpaid', $bills['rows'][0]['status']);
         self::assertSame([], FinanceBusinessLogic::options(['type' => 'purchase_settlement', 'subject_id' => $vendor])['arrivals']);
         self::assertFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_settlement', 'payload' => $payload]));
         self::assertSame(2, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
@@ -4134,7 +4080,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $record('supplier_payment', ['subject_id' => $vendor, 'actual_date' => $date, 'account_id' => $this->accountId, 'amount' => '120',
             'reason' => '支付结算剩余款', 'allocations' => [['source' => $payable, 'amount' => '120']]]);
         self::assertSame('0.00', $ledger->source($payable)['balance']);
-        self::assertSame('4880.00', $ledger->account($this->accountId)['balance']);
+        self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
+        $bill = \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind' => 'vendor', 'subject_id' => $vendor, 'date_from' => $date, 'date_to' => $date])['rows'][0];
+        self::assertSame(['200.00','120.00','80.00','0.00','settled'], array_map(static fn($key) => $bill[$key], ['confirmed','paid','offset','remaining','status']));
         $statement = \app\api\jxc\logic\FinanceStatements::action('generate', $this->command(0) + ['subject_kind' => 'vendor', 'vendor_id' => $vendor]);
         self::assertSame('0.00', $statement['snapshot']['balances']['payable']['closing']);
         self::assertSame(1, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
@@ -4876,13 +4824,57 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $expense = 'o:' . $expenseId;
         self::assertSame([$expense], array_column($ledger->sourcePage(['expense_payable'], $vendor, 1)['sources'], 'reference'));
         self::assertSame([$purchase], array_column($ledger->sourcePage(['payable'], $vendor, 1)['sources'], 'reference'));
-        $payload = ['subject_id' => $vendor, 'account_id' => $this->accountId, 'actual_date' => date('Y-m-d'), 'amount' => '400', 'reason' => '合并支付两笔真实欠款',
+        $payload = ['subject_id' => $vendor, 'actual_date' => date('Y-m-d'), 'amount' => '400',
             'allocations' => [['source' => $purchase, 'amount' => '300'], ['source' => $expense, 'amount' => '100']]];
         self::assertNotFalse(FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $payload]), FinanceBusinessLogic::getError());
-        self::assertSame('4600.00', $ledger->account($this->accountId)['balance']);
+        self::assertSame('5000.00', $ledger->account($this->accountId)['balance']);
+        $money = Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->where('direction', 'out')->find();
+        self::assertNull($money['account_id']); self::assertSame('400.00', $money['amount']);
+        $report = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => date('Y-m')]);
+        self::assertNotFalse($report, FinanceBusinessLogic::getError());
+        self::assertSame('400.00', $report['data']['summary']['external_out']);
+        self::assertSame('-400.00', $report['data']['summary']['external_net']);
+        self::assertArrayNotHasKey('opening_accounts', $report['data']['summary']);
         self::assertSame('0.00', $ledger->source($purchase)['balance']); self::assertSame('100.00', $ledger->source($expense)['balance']);
         self::assertSame('旧费用未付', $ledger->source($expense)['snapshot']['remark']);
         self::assertSame(0, Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('metric', 'expense')->count());
+    }
+
+    public function test_store_payment_report_counts_only_current_amount_after_local_correction_and_duplicate_reversal(): void
+    {
+        $this->activate();
+        $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '付款更正测试']);
+        $ledger = new FinanceLedger(self::TENANT_ID);
+        $date = date('Y-m-d');
+        $source = $ledger->createSource(1001, 'payable', $vendor, '500', $date, null, []);
+        $payment = static fn(string $amount) => ['subject_id' => $vendor, 'actual_date' => $date, 'amount' => $amount,
+            'allocations' => [['source' => $source, 'amount' => $amount]]];
+        $original = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $payment('100')]);
+        self::assertNotFalse($original, FinanceBusinessLogic::getError());
+        $kept = FinanceBusinessLogic::action('correct', $this->command($original['version']) + ['id' => $original['id'], 'correction_reason' => '实际付款为八十元', 'payload' => $payment('80')]);
+        self::assertNotFalse($kept, FinanceBusinessLogic::getError());
+        $duplicate = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $payment('80') + ['duplicate_risk_reason' => '需要核对第二张收据']]);
+        self::assertNotFalse($duplicate, FinanceBusinessLogic::getError());
+        $undo = FinanceBusinessLogic::action('reverse_duplicate', $this->command($duplicate['version']) + ['id' => $duplicate['id'], 'duplicate_of' => $kept['id'], 'correction_reason' => '两张收据对应同一笔出款']);
+        self::assertNotFalse($undo, FinanceBusinessLogic::getError());
+        $report = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => date('Y-m')]);
+        self::assertNotFalse($report, FinanceBusinessLogic::getError());
+        $data = $report['data'];
+        self::assertSame('80.00', $data['summary']['external_out']);
+        self::assertSame('-80.00', $data['summary']['external_net']);
+        self::assertSame('0.00', $data['summary']['external_in']);
+        self::assertSame('0.00', $data['summary']['cash_adjustment']);
+        self::assertSame([(int)$kept['id']], array_map('intval', array_column($data['external_money'], 'document_id')));
+        self::assertSame('420.00', $ledger->source($source)['balance']);
+
+        $bank = $payment('40') + ['transaction_no' => '0123', 'transaction_scope' => '银行甲'];
+        $first = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $bank]);
+        $bank['transaction_scope'] = '银行乙';
+        $second = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'supplier_payment', 'payload' => $bank]);
+        self::assertNotFalse($first); self::assertNotFalse($second);
+        self::assertFalse(FinanceBusinessLogic::action('reverse_duplicate', $this->command($second['version']) + ['id' => $second['id'], 'duplicate_of' => $first['id'], 'correction_reason' => '不同渠道同一局部编号']));
+        self::assertStringContainsString('所属渠道不同', FinanceBusinessLogic::getError());
+        self::assertSame('340.00', $ledger->source($source)['balance']);
     }
 
     public function test_expense_categories_and_evidence_remain_tenant_scoped_and_confirmations_preserve_history(): void
@@ -5240,6 +5232,9 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $ledger = new FinanceLedger(self::TENANT_ID);
         self::assertSame('5100.00', $ledger->account($this->accountId)['balance']); self::assertSame('900.00', $ledger->source($this->receivable)['balance']);
         self::assertSame(2, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count(), '两份原始登记保留但不产生真实退款');
+        $cash = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => date('Y-m')])['data'];
+        self::assertSame('100.00', $cash['summary']['external_in']); self::assertSame('0.00', $cash['summary']['external_out']);
+        self::assertCount(1, $cash['external_money']);
     }
 
     public function test_source_picker_pages_only_current_open_balances_with_stable_identity(): void
@@ -5902,7 +5897,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $expectedPrior = ['earlier_open' => '120.00', 'later_open' => '0.00', 'later_closed' => '100.00', 'back_into_closed' => '0.00', 'earlier_then_close' => '120.00', 'later_estimated' => '100.00'][$mode];
         $past = FinanceBusinessLogic::monthlyReport(['report' => 'customer', 'month' => $prior]); self::assertNotFalse($past, FinanceBusinessLogic::getError());
         self::assertSame($expectedPrior, array_column($past['data']['categories'], 'closing', 'category')['advance'], '未结月份应采用更正归属；已结来源的差额只能进入确认月');
-        $cash = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => $prior]); self::assertSame(bcadd('5000', $expectedPrior, 2), $cash['data']['summary']['closing_accounts']);
+        $cash = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => $prior]); self::assertSame(bcadd((string)array_sum(array_column($cash['data']['entries'], 'amount')), '0', 2), bcadd($cash['data']['summary']['external_net'], $cash['data']['summary']['cash_adjustment'], 2));
         $now = FinanceBusinessLogic::monthlyReport(['report' => 'customer', 'month' => $current]); $advanceRow = array_column($now['data']['categories'], null, 'category')['advance'];
         self::assertSame($expectedPrior, $advanceRow['opening']); self::assertSame('100.00', $advanceRow['closing']);
         if ($frozen) { $closedMonth = in_array($mode, ['later_closed', 'later_estimated'], true) ? $older : $prior; foreach ($frozen as $kind => $snapshot) { self::assertSame($snapshot, FinanceBusinessLogic::monthlyReport(['report' => $kind, 'month' => $closedMonth])); } }
@@ -5928,7 +5923,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
             }
             self::assertSame($movementTotal, array_column($pastAgain['data']['categories'], 'entries_change', 'category')['advance']);
         }
-        $cashAgain = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => $prior]); self::assertSame(bcadd('5000', $expectedAgain, 2), $cashAgain['data']['summary']['closing_accounts']);
+        $cashAgain = FinanceBusinessLogic::monthlyReport(['report' => 'cash', 'month' => $prior]); self::assertSame(bcadd((string)array_sum(array_column($cashAgain['data']['entries'], 'amount')), '0', 2), bcadd($cashAgain['data']['summary']['external_net'], $cashAgain['data']['summary']['cash_adjustment'], 2));
         $nowAgain = FinanceBusinessLogic::monthlyReport(['report' => 'customer', 'month' => $current]); $advanceAgain = array_column($nowAgain['data']['categories'], null, 'category')['advance'];
         self::assertSame($expectedAgain, $advanceAgain['opening']); self::assertSame('100.00', $advanceAgain['closing']);
         if ($frozen) { $closedMonth = in_array($mode, ['later_closed', 'later_estimated'], true) ? $older : $prior; foreach ($frozen as $kind => $snapshot) { self::assertSame($snapshot, FinanceBusinessLogic::monthlyReport(['report' => $kind, 'month' => $closedMonth])); } }
@@ -6543,6 +6538,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $dates = Db::name('finance_entry')->where('tenant_id', self::TENANT_ID)->where('document_id', $confirmed['id'])->where('metric', 'revenue')->order('id')->column('business_date');
         self::assertSame([$day, date('Y-m-d')], $dates);
         self::assertSame('0.00', Db::name('sales_order')->where('id', $first['order_id'])->value('order_money'));
+        $bills = \app\api\jxc\logic\FinanceOrderBills::read(['subject_kind' => 'customer', 'subject_id' => $this->customerId, 'date_from' => $day, 'date_to' => date('Y-m-d')]);
+        self::assertSame('50.00', $bills['totals']['confirmed']);
+        self::assertSame('50.00', $bills['totals']['remaining']);
+        self::assertSame(2, $bills['total']);
+        $statusByOrder = array_column($bills['rows'], 'status', 'id');
+        self::assertSame('partially_settled', $statusByOrder[$first['order_id']]);
+        self::assertSame('unpaid', $statusByOrder[$second['order_id']]);
         $snapshot = \app\api\jxc\logic\FinanceStatementSnapshot::capture($this->customerId, $day, date('Y-m-d'));
         self::assertCount(1, $snapshot['pending_deliveries']); self::assertSame('1.0000', $snapshot['pending_deliveries'][0]['pending_weight']);
         $payload['lines'] = [$payload['lines'][0]]; $payload['overdue_acknowledged'] = 1;
@@ -6769,7 +6771,7 @@ final class FinanceBusinessWorkflowTest extends TestCase
         Db::name('goods')->where('id', $goods)->update(['unit_id' => $unit]);
         Db::name('goods_sku')->where('id', $sku)->update(['base_unit_id' => $unit, 'base_unit_name' => '斤']);
         Db::name('goods_units_binding')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'unit_id' => $unit, 'unit_name' => '斤', 'is_base_unit' => 1, 'sort' => 0, 'status' => 1, 'create_time' => $now, 'update_time' => $now]);
-        $order = (int)Db::name('sales_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'order_sn' => 'FINANCE-SALE-' . uniqid(), 'customer_id' => $this->customerId,
+        $order = (int)Db::name('sales_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'order_sn' => 'FINANCE-SALE-' . uniqid(), 'customer_id' => $this->customerId, 'settlement_customer_id' => $this->customerId,
             'customer_name' => '收款主客户', 'warehouse_id' => $warehouse, 'order_money' => '0', 'order_pay_money' => '0', 'order_arrears_money' => '0',
             'datetimesingle' => $now, 'source_type' => 'customer_report', 'source_id' => random_int(100000, 900000), 'source_version' => 1,
             'settlement_status' => 'pending', 'cost_status' => 'pending', 'profit_status' => 'pending_settlement', 'status' => 1,
@@ -6868,14 +6870,20 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '经营账户', 'account_type' => $accountType]);
         self::assertNotFalse($account); $this->accountId = (int)$account['id'];
         $this->customerId = $this->createCustomer('收款主客户');
-        self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => $activationDate ?? date('Y-m-01'),
+        $activationDate ??= date('Y-m-01');
+        self::assertNotFalse(FinanceSetupLogic::savePreparation($this->command(0) + ['activation_date' => $activationDate,
             'inventory_cost_reviewed' => 1, 'legacy_settlement_reviewed' => 1]));
-        foreach ([['account', $this->accountId, '5000'], ['receipt', $this->customerId, '1000']] as [$category, $subjectId, $amount]) {
-            $this->opening('item', ['category' => $category, 'subject_id' => $subjectId, 'amount' => $amount, 'historical_date' => null, 'due_date' => null,
-                'source_mode' => 'detail', 'source_reference' => '核实旧余额', 'evidence' => '按统一截点核实', 'remark' => '核对纸质账本']);
-        }
+        $this->opening('item', ['category' => 'receipt', 'subject_id' => $this->customerId, 'amount' => '1000', 'historical_date' => null, 'due_date' => null,
+            'source_mode' => 'detail', 'source_reference' => '核实旧余额', 'evidence' => '按统一截点核实', 'remark' => '核对纸质账本']);
         $this->reviewOpening();
         $this->opening('submit'); $this->opening('confirm');
+        // 此经营夹具代表已有已入账资金的店铺。新记账准备只登记客户旧欠款。
+        $oldFunds = ['tenant_id' => self::TENANT_ID, 'category' => 'account', 'subject_id' => $this->accountId,
+            'amount' => '5000.00', 'source_mode' => 'detail', 'source_reference' => '原账户余额底账', 'evidence' => '已核实并入账'];
+        $oldItemId = Db::name('finance_opening_item')->insertGetId($oldFunds);
+        Db::name('finance_opening_source')->insert(['tenant_id' => self::TENANT_ID, 'opening_item_id' => $oldItemId,
+            'category' => 'account', 'subject_id' => $this->accountId, 'amount' => '5000.00', 'activation_date' => $activationDate,
+            'source_snapshot' => json_encode($oldFunds + ['id' => $oldItemId], JSON_THROW_ON_ERROR), 'create_time' => time()]);
         $this->receivable = (new FinanceLedger(self::TENANT_ID))->sources('receivable', $this->customerId)[0]['reference'];
     }
 

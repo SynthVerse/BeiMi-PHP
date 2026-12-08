@@ -23,8 +23,6 @@ final class FinancePayments
         if ($type === 'inventory_count') { return FinanceInventoryCounts::confirm($this->ledger, $document, $data); }
         if ($type === 'inventory_count_cancel') { return FinanceInventoryCounts::cancel($document, $data); }
         if ($type === 'transit_reconcile') { return FinanceTransitReviews::confirm($this->ledger, $document, $data); }
-        if ($type === 'cash_shortage') { return FinanceReconciliations::shortage($this->ledger, $document, $data, $correctingDocument); }
-        if ($type === 'account_reconcile') { return FinanceReconciliations::confirm($this->ledger, $document, $data); }
         if ($type === 'unclaimed_receipt') { return FinanceUnclaimed::receipt($this->ledger, $document, $data, $originalTransaction); }
         if (isset(FinanceUnclaimed::CLAIM_TYPES[$type])) { return FinanceUnclaimed::claim($this->ledger, $document, $data); }
         if ($type === 'account_transfer_out') { return FinanceAccountTransfers::out($this->ledger, $document, $data, $originalTransaction, $correctingDocument); }
@@ -81,16 +79,14 @@ final class FinancePayments
         if ($policy['subject'] === 'customer') { $query->where('parent_id', 0); }
         $subject = $query->field('id,' . $nameColumn . ' AS name')->find();
         if (!$subject) { throw new \DomainException('往来对象不存在、不属于本门店或不是主客户'); }
-        $reason = FinanceValue::text($data['reason'] ?? '', 1000);
+        $reason = FinanceValue::text($data['reason'] ?? '', 1000, !FinanceBusinessValidation::optionalPaymentNote($type));
         $lines = $data['allocations'] ?? [];
         if (!is_array($lines)) { throw new \DomainException('请核对所选来源组成'); }
         $returnContext = $type === 'customer_refund' ? FinanceCustomerReturnRefunds::validate($this->ledger, $data) : [];
-        $resolvedSourceCategories = [];
         if ($type === 'supplier_payment') {
             foreach ($lines as $line) {
                 if (!is_array($line)) { throw new \DomainException('付款组成格式无效'); }
                 $reference = FinanceValue::text($line['source'] ?? '', 40); $source = $this->ledger->source($reference);
-                $resolvedSourceCategories[] = $source['category'];
                 $available = bcsub($source['balance'], FinanceStatements::disputedAmount($reference), 2);
                 if (bccomp(FinanceValue::money($line['amount'] ?? null), $available, 2) > 0) { throw FinanceBusinessException::classified('本次付款超过无争议可付金额，请先核实争议并完成正式调整', 'FINANCE_SOURCE_CONFLICT', [['field' => 'allocations', 'source' => $source['reference'], 'message' => '本次付款超过该来源无争议可付金额']]); }
             }
@@ -103,7 +99,7 @@ final class FinancePayments
             $unallocated = FinanceValue::money($unallocatedInput === '' ? '0' : $unallocatedInput, true);
             if (bccomp(bcadd(bcadd($total,$unallocated,2), $advance, 2), $amount, 2) !== 0) { throw new \DomainException('到账须等于所选欠款核销合计加明确转入的预收金额及已知客户待分配还款'); }
         } elseif (bccomp($total, $amount, 2) !== 0) { throw new \DomainException('本次金额必须等于所选来源的处理合计，不能超付或转为预付款'); }
-        $money = (new FinanceMoney($this->tenantId, $this->ledger))->record((int)$document['id'], $type, $data, $policy['direction'], $date, $amount, $month, $originalTransaction, $resolvedSourceCategories);
+        $money = (new FinanceMoney($this->tenantId, $this->ledger))->record((int)$document['id'], $type, $data, $policy['direction'], $date, $amount, $month, $originalTransaction);
         $created = [];
         $unallocatedSource = null;
         if (bccomp($unallocated, '0', 2) > 0) {

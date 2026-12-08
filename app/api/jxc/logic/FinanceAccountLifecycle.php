@@ -106,8 +106,7 @@ final class FinanceAccountLifecycle
             if (!isset($schema[$table])) { continue; }
             $opening = $table === 'finance_opening_source';
             $snapshotField = $opening ? 'source_snapshot' : 'snapshot';
-            $categories = $opening ? ['account'] : self::ACCOUNT_CATEGORIES;
-            foreach (Db::name($table)->where('tenant_id', $this->tenantId)->whereIn('category', $categories)->field('subject_id,' . $snapshotField)->cursor() as $row) {
+            foreach (Db::name($table)->where('tenant_id', $this->tenantId)->whereIn('category', self::ACCOUNT_CATEGORIES)->field('subject_id,' . $snapshotField)->cursor() as $row) {
                 $this->block((int)$row['subject_id'], '已有确认的期初或资金来源记录');
                 $this->blockJson(FinanceValue::decode($row[$snapshotField]), '已有确认的期初或资金来源记录');
             }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace tests\unit;
 
+use app\api\jxc\lists\GoodsLists;
 use app\api\jxc\logic\CustomerReportCandidateLogic;
 use app\api\jxc\logic\GoodsDimensionLogic;
 use app\api\jxc\logic\GoodsLogic;
@@ -40,6 +41,40 @@ final class GoodsCreationConstraintTest extends TestCase
         request()->adminInfo = [];
         request()->jxcFromUserToken = false;
         parent::tearDown();
+    }
+
+    public function test_purchase_search_matches_supplier_names_and_respects_the_selected_supplier(): void
+    {
+        $goods = $this->createCustomerReportGoods('鲈鱼', 'PURCHASE-SEARCH', '斤');
+        $sku = $this->customerReportSkuId($goods);
+        $suppliers = [];
+        try {
+            foreach (["老陈 O'Fish", '另一家水产'] as $name) {
+                $supplier = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => $name]);
+                $suppliers[] = $supplier;
+                Db::name('goods_supplier')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'sku_id' => $sku, 'supplier_id' => $supplier]);
+            }
+            $list = static fn(array $params) => new class($params) extends GoodsLists {
+                public function __construct(array $params)
+                {
+                    $this->params = $params;
+                    $this->limitOffset = 0;
+                    $this->limitLength = 20;
+                }
+            };
+            $params = ['purchase_search' => 1, 'keyword' => "O'Fish"];
+            $results = $list($params)->lists();
+            self::assertSame(1, $list($params)->count());
+            self::assertSame($goods, (int)$results[0]['id']);
+            self::assertSame([$sku], $results[0]['matched_suppliers'][0]['sku_ids']);
+            self::assertSame([], $list($params + ['supplier_id' => $suppliers[1]])->lists());
+            self::assertSame($goods, (int)$list(['purchase_search' => 1, 'keyword' => '鲈鱼', 'supplier_id' => $suppliers[1]])->lists()[0]['id']);
+        } finally {
+            if ($suppliers) {
+                Db::name('goods_supplier')->where('tenant_id', self::TENANT_ID)->whereIn('supplier_id', $suppliers)->delete();
+                Db::name('vendor')->where('tenant_id', self::TENANT_ID)->whereIn('id', $suppliers)->delete();
+            }
+        }
     }
 
     public function test_only_root_or_an_admin_with_goods_maintenance_permission_can_maintain_goods(): void

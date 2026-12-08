@@ -14,9 +14,10 @@ final class FinanceBusinessValidationTest extends TestCase
         $types = ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'advance_allocate', 'customer_credit_allocate', 'receivable_due', 'payable_due', 'supplier_payment', 'supplier_refund', 'supplier_credit_allocate', 'supplier_advance', 'supplier_advance_allocate', 'supplier_advance_refund', 'capital_in', 'capital_out', 'loan_receipt', 'loan_repayment', 'bad_debt', 'recovery_termination', 'expense_refund', 'equipment_payment', 'equipment_refund', 'recovery_receipt'];
         foreach ($types as $type) {
             $rules = FinanceBusinessValidation::rules($type, false);
-            self::assertSame(['record', 'confirm', 'correct'], $rules['reason']['required_actions'], $type);
+            $optional = in_array($type, ['receipt', 'customer_refund', 'advance_refund', 'receipt_return', 'supplier_payment', 'supplier_advance', 'capital_out', 'loan_repayment', 'equipment_payment'], true);
+            self::assertSame($optional ? [] : ['record', 'confirm', 'correct'], $rules['reason']['required_actions'], $type);
             self::assertSame(1000, $rules['reason']['max_length']);
-            self::assertSame(['reason'], array_column(FinanceBusinessValidation::errors($type, 'record', [], null, false), 'field'));
+            self::assertSame($optional ? [] : ['reason'], array_column(FinanceBusinessValidation::errors($type, 'record', [], null, false), 'field'));
             self::assertSame([], FinanceBusinessValidation::errors($type, 'save', [], 'bank', false));
             self::assertSame([], FinanceBusinessValidation::errors($type, 'prepare', [], 'bank', false));
             self::assertSame([], FinanceBusinessValidation::errors($type, 'reverse', [], 'bank', false));
@@ -26,23 +27,23 @@ final class FinanceBusinessValidationTest extends TestCase
 
     public function test_missing_reason_and_evidence_are_reported_together_without_generic_text(): void
     {
-        $errors = FinanceBusinessValidation::errors('customer_refund', 'record', ['reason' => '  ', 'evidence_ids' => []], 'bank', true);
+        $errors = FinanceBusinessValidation::errors('supplier_refund', 'record', ['reason' => '  ', 'evidence_ids' => []], 'bank', true);
         self::assertSame(['reason', 'evidence_ids'], array_column($errors, 'field'));
         self::assertStringContainsString('用途与核对说明', $errors[0]['message']);
         self::assertStringContainsString('上传', $errors[1]['message']);
-        $errors = FinanceBusinessValidation::errors('customer_refund', 'correct', ['reason' => str_repeat('中', 1001)], 'cash', false);
+        $errors = FinanceBusinessValidation::errors('supplier_refund', 'correct', ['reason' => str_repeat('中', 1001)], 'cash', false);
         self::assertSame('reason', $errors[0]['field']);
         self::assertStringContainsString('1000', $errors[0]['message']);
-        self::assertSame([], FinanceBusinessValidation::errors('customer_refund', 'record', ['reason' => str_repeat('中', 1000)], 'cash', false));
+        self::assertSame([], FinanceBusinessValidation::errors('supplier_refund', 'record', ['reason' => str_repeat('中', 1000)], 'cash', false));
     }
 
     public function test_evidence_alternative_keeps_owner_requirement_and_locates_missing_part(): void
     {
         $data = ['reason' => '实际退款', 'evidence_ids' => [], 'missing_evidence_reason' => '渠道无法取得', 'alternative_evidence' => '银行回单'];
-        self::assertSame([], FinanceBusinessValidation::errors('customer_refund', 'record', $data, 'bank', true));
-        self::assertSame(['evidence_ids'], array_column(FinanceBusinessValidation::errors('customer_refund', 'record', $data, 'bank', false), 'field'));
+        self::assertSame([], FinanceBusinessValidation::errors('supplier_refund', 'record', $data, 'bank', true));
+        self::assertSame(['evidence_ids'], array_column(FinanceBusinessValidation::errors('supplier_refund', 'record', $data, 'bank', false), 'field'));
         $data['alternative_evidence'] = '';
-        self::assertSame(['alternative_evidence'], array_column(FinanceBusinessValidation::errors('customer_refund', 'record', $data, 'bank', true), 'field'));
+        self::assertSame(['alternative_evidence'], array_column(FinanceBusinessValidation::errors('supplier_refund', 'record', $data, 'bank', true), 'field'));
         self::assertSame([], FinanceBusinessValidation::errors('advance_allocate', 'record', ['reason' => '已核对'], 'bank', false));
         self::assertSame(['evidence_ids'], array_column(FinanceBusinessValidation::errors('receipt', 'record', ['reason' => '已核对', 'evidence_ids' => range(1, 13)], 'bank', true), 'field'));
     }

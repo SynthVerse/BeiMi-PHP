@@ -173,31 +173,44 @@ final class FinanceReports
         return self::money($cost);
     }
 
+    /** 同期替代与重复冲销只保留有效收支；跨期更正仍作为本期账面调整。 */
+    private static function cashVersions(array $period, array $documents, string $month): array
+    {
+        $effective = []; $superseded = []; $localCorrections = [];
+        foreach ($period as $entry) {
+            if ($entry['metric'] !== 'cash') { continue; }
+            if (in_array($entry['details']['type'] ?? '', ['account_transfer_out', 'account_transfer_arrival', 'account_transfer_return'], true)) { continue; }
+            $id = (int)$entry['id'];
+            $documentId = (int)$entry['document_id'];
+            if ($entry['purpose'] === 'actual_money' || ($entry['purpose'] === 'correction_replacement' && isset($localCorrections[$documentId]))) {
+                $effective[$id] = true;
+                continue;
+            }
+            if ($entry['purpose'] !== 'correction_reversal') { continue; }
+            $original = (int)($entry['details']['original_entry_id'] ?? 0);
+            if (!isset($effective[$original])) { continue; }
+            $fact = FinanceValue::decode($documents[$documentId] ?? '{}');
+            if (empty($fact['duplicate_of']) && ($fact['money']['posting_month'] ?? '') !== $month) { continue; }
+            unset($effective[$original]);
+            $superseded[$original] = $superseded[$id] = true;
+            $localCorrections[$documentId] = true;
+        }
+        return [$effective, $superseded];
+    }
+
     private static function cash(string $month): array
     {
-        $tenant = FinanceAccess::tenant(); $accounts = [];
-        foreach (Db::name('finance_account')->where('tenant_id', $tenant)->order('id')->select()->toArray() as $account) {
-            $accounts[(int)$account['id']] = ['account_id' => (int)$account['id'], 'name' => $account['name'], 'account_type' => $account['account_type'], 'opening' => '0.00', 'change' => '0.00', 'closing' => '0.00'];
-        }
-        $opening = Db::name('finance_opening_source')->where('tenant_id', $tenant)->where('category', 'account')->where('activation_date', '<=', date('Y-m-t', strtotime($month . '-01')))->order('id')->select()->toArray();
-        $transit = ['opening' => '0.00', 'change' => '0.00', 'closing' => '0.00'];
-        foreach ($opening as $source) {
-            $accounts[(int)$source['subject_id']]['opening'] = bcadd($accounts[(int)$source['subject_id']]['opening'], $source['amount'], 2);
-        }
-        $entries = Db::name('finance_entry')->where('tenant_id', $tenant)->whereIn('metric', ['cash', 'transit'])->where('posting_month', '<=', $month)->order('id')->select()->toArray();
-        $period = [];
-        foreach ($entries as $entry) {
-            $bucket = $entry['posting_month'] < $month ? 'opening' : 'change';
-            if ($entry['metric'] === 'cash') { $accounts[(int)$entry['subject_id']][$bucket] = bcadd($accounts[(int)$entry['subject_id']][$bucket], $entry['amount'], 2); }
-            else { $transit[$bucket] = bcadd($transit[$bucket], $entry['amount'], 2); }
-            if ($entry['posting_month'] === $month) { $entry['details'] = FinanceValue::decode($entry['details']); $period[] = $entry; }
-        }
-        $summary = ['external_in' => '0.00', 'external_out' => '0.00', 'opening_accounts' => '0.00', 'closing_accounts' => '0.00', 'opening_transit' => $transit['opening'], 'closing_transit' => bcadd($transit['opening'], $transit['change'], 2), 'cash_adjustment' => '0.00'];
-        foreach ($accounts as &$account) { $account['closing'] = bcadd($account['opening'], $account['change'], 2); $summary['opening_accounts'] = bcadd($summary['opening_accounts'], $account['opening'], 2); $summary['closing_accounts'] = bcadd($summary['closing_accounts'], $account['closing'], 2); } unset($account);
+        $tenant = FinanceAccess::tenant();
+        $period = Db::name('finance_entry')->where('tenant_id', $tenant)->whereIn('metric', ['cash', 'transit'])
+            ->where('posting_month', $month)->order('id')->select()->toArray();
+        foreach ($period as &$entry) { $entry['details'] = FinanceValue::decode($entry['details']); } unset($entry);
+        $summary = ['external_in' => '0.00', 'external_out' => '0.00', 'cash_adjustment' => '0.00'];
         $ids = array_unique(array_column($period, 'document_id'));
         $documents = $ids ? Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('id', $ids)->column('confirmed_result', 'id') : [];
+        [$effectiveCash, $superseded] = self::cashVersions($period, $documents, $month);
         $external = []; $internal = []; $adjustments = []; $transferDocuments = [];
         foreach ($period as $entry) {
+            if (isset($superseded[$entry['id']])) { continue; }
             $fact = FinanceValue::decode($documents[$entry['document_id']] ?? '{}'); $type = $entry['details']['type'] ?? $fact['type'] ?? '';
             $reverses = 0;
             if ($entry['purpose'] === 'correction_reversal' && !empty($entry['details']['original_document_id'])) {
@@ -206,6 +219,7 @@ final class FinanceReports
                 if (in_array($originalFact['type'] ?? '', ['account_transfer_out', 'account_transfer_arrival', 'account_transfer_return'], true)) { $fact = $originalFact; $type = $fact['type']; $reverses = $originalId; }
             }
             $entry['document_type'] = $type;
+            $entry['subject_name'] = $fact['subject_name'] ?? $fact['counterparty'] ?? '';
             // 关联冲销和替代记录只重述原真实资金事实，不能在更正入账月再成为一笔对外收支或内部互转。
             $transferCorrection = $reverses > 0 || (!empty($fact['corrects_document_id']) && in_array($type, ['account_transfer_out', 'account_transfer_arrival', 'account_transfer_return'], true));
             if ($transferCorrection) {
@@ -225,7 +239,7 @@ final class FinanceReports
                 if (bccomp($fee, '0', 2) !== 0) { $external[] = ['document_id' => (int)$entry['document_id'], 'actual_date' => $entry['business_date'], 'amount' => bcsub('0', $fee, 2), 'type' => 'transfer_fee', 'from_transit' => $type === 'account_transfer_arrival', 'reverses_document_id' => $reverses]; }
             } else {
                 if ($entry['metric'] !== 'cash') { continue; }
-                if ($entry['purpose'] !== 'actual_money') { $summary['cash_adjustment'] = bcadd($summary['cash_adjustment'], $entry['amount'], 2); $adjustments[] = $entry; continue; }
+                if (!isset($effectiveCash[$entry['id']])) { $summary['cash_adjustment'] = bcadd($summary['cash_adjustment'], $entry['amount'], 2); $adjustments[] = $entry; continue; }
                 $incoming = bccomp($entry['amount'], '0', 2) >= 0; $field = $incoming ? 'external_in' : 'external_out';
                 $summary[$field] = bcadd($summary[$field], $incoming ? $entry['amount'] : bcsub('0', $entry['amount'], 2), 2); $external[] = $entry;
             }
@@ -236,17 +250,7 @@ final class FinanceReports
             if (isset($funding[$type])) { $funding[$type] = bcadd($funding[$type], ltrim($entry['amount'], '-'), 2); }
         }
         $summary['external_net'] = bcsub($summary['external_in'], $summary['external_out'], 2);
-        $transit['closing'] = $summary['closing_transit'];
-        if (FinanceIntegration::openingPending($tenant,'account')) {
-            $summary['opening_pending'] = true;
-            $summary['opening_accounts'] = $summary['closing_accounts'] = null;
-            $known = array_column(array_filter($opening, static fn($source) => $source['category'] === 'account'), 'subject_id');
-            foreach ($accounts as &$account) {
-                if (!in_array($account['account_id'],$known)) { $account['opening_pending'] = true; $account['opening'] = $account['closing'] = null; }
-            }
-            unset($account);
-        }
-        return ['summary' => $summary, 'accounts' => array_values($accounts), 'transit' => $transit, 'opening_sources' => $opening,
+        return ['summary' => $summary,
             'entries' => $period, 'external_money' => $external, 'internal_transfers' => $internal, 'adjustments' => $adjustments,
             'funding' => $funding, 'funding_balances' => self::balances($month, ['capital', 'loan', 'supplier_advance'])];
     }
@@ -400,6 +404,10 @@ final class FinanceReports
     public static function visible(array $report): array
     {
         unset($report['salary_details_visible'], $report['funds_details_visible']);
+        if (($report['report'] ?? '') === 'cash') {
+            unset($report['data']['accounts'], $report['data']['transit'], $report['data']['opening_sources']);
+            foreach (['opening_accounts', 'closing_accounts', 'opening_transit', 'closing_transit'] as $field) { unset($report['data']['summary'][$field]); }
+        }
         $tenant = FinanceAccess::tenant();
         $documents = array_fill_keys(Db::name('finance_document')->where('tenant_id', $tenant)->whereIn('type', self::RETIRED_EMPLOYEE_TYPES)->column('id'), true);
         $sources = [];

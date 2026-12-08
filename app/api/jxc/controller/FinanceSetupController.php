@@ -9,7 +9,6 @@ class FinanceSetupController extends BaseJxcController
     public function workbench() { return $this->respond(FinanceSetupLogic::workbench($this->request->get())); }
     public function preparation() { return $this->respond(FinanceSetupLogic::preparation()); }
     public function openingGuide() { return $this->respond(FinanceSetupLogic::openingGuide()); }
-    public function includeOpeningAccount() { return $this->respond(FinanceSetupLogic::includeOpeningAccount($this->request->post())); }
     public function startOpening() { return $this->respond(FinanceSetupLogic::startOpening($this->request->post())); }
     public function startOperating() { return $this->respond(FinanceSetupLogic::startOperating($this->request->post())); }
     public function customerOpeningPreview() { return $this->respond(FinanceSetupLogic::customerOpeningPreview($this->request->get())); }

@@ -94,10 +94,7 @@ final class FinanceReportPeriods
         }
         $summary = self::sumSummary(array_column($months, 'summary'));
         if ($kind === 'cash') {
-            foreach (['opening_accounts', 'opening_transit'] as $field) { $summary[$field] = $first['summary'][$field]; }
-            foreach (['closing_accounts', 'closing_transit'] as $field) { $summary[$field] = $last['summary'][$field]; }
-            $result = ['summary' => $summary, 'accounts' => self::balanceRows($months, 'accounts', ['account_id'], ['change']),
-                'transit' => ['opening' => $first['transit']['opening'], 'change' => self::sumSummary(array_column($months, 'transit'))['change'], 'closing' => $last['transit']['closing']], 'opening_sources' => $first['opening_sources']];
+            $result = ['summary' => $summary];
             foreach (['entries', 'external_money', 'internal_transfers', 'adjustments'] as $key) { $result[$key] = self::concatenate($months, $key); }
             $fundingMonths = array_values(array_filter(array_column($months, 'funding'), 'is_array'));
             $balanceMonths = array_values(array_filter(array_column($months, 'funding_balances'), 'is_array'));

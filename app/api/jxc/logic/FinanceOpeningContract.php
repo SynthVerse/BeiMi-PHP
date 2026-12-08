@@ -4,21 +4,23 @@ declare(strict_types=1);
 
 namespace app\api\jxc\logic;
 
-/** 五组、六项期初契约。已发出的凭据仍按原用途读取和结清。 */
+/** 四组、五项期初契约。已发出的凭据仍按原用途读取和结清。 */
 final class FinanceOpeningContract
 {
-    public const TITLES = ['account'=>'手头的钱','inventory'=>'现有存货','payment'=>'付款','receipt'=>'收款','recovery'=>'旧坏账追讨'];
+    public const TITLES = ['inventory'=>'现有存货','payment'=>'付款','receipt'=>'收款','recovery'=>'旧坏账追讨'];
     public const ENTRIES = [
-        'account'=>['account','',''], 'inventory'=>['inventory','',''],
+        'inventory'=>['inventory','',''],
         'payable'=>['payment','supplier_payable',''], 'expense_payable'=>['payment','expense_payable',''],
         'receivable'=>['receipt','',''], 'recovery'=>['recovery','',''],
     ];
     public const RETIRED_TITLES = [
+        'account'=>'期初资金余额',
         'equipment'=>'设备未付款', 'loan'=>'尚未还清的借款',
         'customer_refund'=>'应退客户款', 'supplier_refund'=>'供应商待退款',
         'expense_refund'=>'费用待退款', 'equipment_refund'=>'设备待退款',
     ];
     public const STORAGE_ENTRIES = self::ENTRIES + [
+        'account'=>['account','',''],
         'equipment'=>['payment','equipment',''], 'loan'=>['payment','loan',''],
         'customer_refund'=>['refund','sales','out'], 'supplier_refund'=>['refund','purchase','in'],
         'expense_refund'=>['refund','expense','in'], 'equipment_refund'=>['refund','equipment','in'],
@@ -32,7 +34,6 @@ final class FinanceOpeningContract
 
     private static function semantic(string $category, array $details, string $entryType, bool $stored = false): string
     {
-        if (!isset(self::TITLES[$category]) && !($stored && $category === 'refund')) { throw new \DomainException('请选择当前支持的准备分类'); }
         foreach ($stored ? self::STORAGE_ENTRIES : self::ENTRIES as $semantic => [$key,$purpose,$direction]) {
             if ($key !== $category) { continue; }
             if ($entryType !== '' ? self::entryType($semantic) === $entryType : ($purpose === ($details['purpose'] ?? '') && $direction === ($details['refund_direction'] ?? ''))) {
@@ -155,7 +156,7 @@ final class FinanceOpeningContract
             $groups[$key][]=$variant;
         }
         $result=[];
-        foreach ($stored ? self::TITLES + ['refund'=>'退款'] : self::TITLES as $key=>$title) {
+        foreach ($stored ? self::TITLES + ['account'=>'期初资金余额', 'refund'=>'退款'] : self::TITLES as $key=>$title) {
             if (!isset($groups[$key])) { continue; }
             $variants=$groups[$key]; $base=$variants[0];
             $base['category']=$base['key']=$key; $base['title']=$title; $base['variants']=$variants;

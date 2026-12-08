@@ -3,11 +3,10 @@
 namespace app\api\jxc\lists;
 
 use app\api\jxc\logic\SupplyOrderLogic;
-use app\common\lists\BaseDataLists;
 use app\common\model\jxc\OrderGoods;
 use app\common\model\jxc\SupplyOrder;
 
-class SupplyOrderLists extends BaseDataLists
+class SupplyOrderLists extends TradeOrderLists
 {
     protected function baseQuery()
     {
@@ -34,13 +33,7 @@ class SupplyOrderLists extends BaseDataLists
             'update_time',
         ])->where('tenant_id', $tenantId);
 
-        $keyword = trim((string)($this->params['keyword'] ?? $this->params['order_sn'] ?? $this->params['supplier_name'] ?? ''));
-        if ($keyword !== '') {
-            $query->where(function ($builder) use ($keyword) {
-                $builder->whereLike('order_sn', '%' . $keyword . '%')
-                    ->whereOr('supplier_name', 'like', '%' . $keyword . '%');
-            });
-        }
+        $this->keywordSearch($tenantId, 'supply', 'supplier_name')->apply($query, 'supplier_name');
 
         $goodsId = (int)($this->params['goods_id'] ?? 0);
         if ($goodsId > 0) {
@@ -67,15 +60,7 @@ class SupplyOrderLists extends BaseDataLists
             $query->where('warehouse_id', $warehouseId);
         }
 
-        $startTime = (int)($this->params['start_time'] ?? 0);
-        $endTime = (int)($this->params['end_time'] ?? 0);
-        if ($startTime > 0 && $endTime > 0) {
-            $query->whereBetween('datetimesingle', [$startTime, $endTime]);
-        } elseif ($startTime > 0) {
-            $query->where('datetimesingle', '>=', $startTime);
-        } elseif ($endTime > 0) {
-            $query->where('datetimesingle', '<=', $endTime);
-        }
+        $this->applyDateBounds($query);
 
         return $query->order(['datetimesingle' => 'desc', 'id' => 'desc']);
     }
@@ -87,7 +72,8 @@ class SupplyOrderLists extends BaseDataLists
             ->select()
             ->toArray();
 
-        return SupplyOrderLogic::formatList($lists);
+        return $this->keywordSearch((int)(request()->tenantId ?? 0), 'supply', 'supplier_name')
+            ->appendMatches(SupplyOrderLogic::formatList($lists));
     }
 
     public function count(): int

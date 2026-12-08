@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS `{{prefix}}finance_money_transaction` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `tenant_id` int unsigned NOT NULL,
   `document_id` bigint unsigned NOT NULL,
-  `account_id` bigint unsigned NOT NULL,
+  `account_id` bigint unsigned DEFAULT NULL,
   `direction` varchar(8) NOT NULL,
   `amount` decimal(16,2) NOT NULL,
   `actual_date` date NOT NULL,

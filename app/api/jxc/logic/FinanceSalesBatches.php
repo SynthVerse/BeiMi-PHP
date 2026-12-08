@@ -98,7 +98,11 @@ final class FinanceSalesBatches
                     throw new \DomainException('该交付子组已确认金额，不能切换单位重复覆盖');
                 }
                 $pricingSource = $source;
-                if (isset($before[$delivery]) && !empty($item['return_adjustments'] ?? $before[$delivery]['return_adjustments'] ?? [])) {
+                $reportCorrection = $source['report_handoff'] && isset($before[$delivery]);
+                if ($reportCorrection && (int)($item['price_unit_id'] ?? 0) !== (int)$before[$delivery]['price_unit_id']) {
+                    throw new \DomainException('报货更正沿用原打包单位');
+                }
+                if (isset($before[$delivery]) && ($reportCorrection || !empty($item['return_adjustments'] ?? $before[$delivery]['return_adjustments'] ?? []))) {
                     $pricingSource['pricing_units'] = $before[$delivery]['pricing_units'];
                     $pricingSource['source_version'] = $before[$delivery]['source_version'];
                     $source['pricing_units'] = $pricingSource['pricing_units']; $source['source_version'] = $pricingSource['source_version'];

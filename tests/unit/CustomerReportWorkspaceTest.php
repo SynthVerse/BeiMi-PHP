@@ -49,7 +49,7 @@ final class CustomerReportWorkspaceTest extends TestCase
 
     private function cleanFinance(): void
     {
-        foreach (['finance_customer_terms', 'finance_correction', 'finance_sales_pricing_fact', 'finance_sales_group_coverage', 'finance_sales_coverage', 'finance_entry', 'finance_source', 'finance_document', 'finance_command', 'finance_opening_source', 'finance_opening_book', 'finance_preparation'] as $table) {
+        foreach (['finance_customer_terms', 'finance_correction', 'finance_sales_pricing_fact', 'finance_sales_group_coverage', 'finance_sales_coverage', 'finance_purchase_arrival_line', 'finance_entry', 'finance_source', 'finance_document', 'finance_command', 'finance_opening_source', 'finance_opening_book', 'finance_preparation'] as $table) {
             Db::name($table)->where('tenant_id', self::TENANT_ID)->delete();
         }
         foreach (['customer_report_sales_note', 'customer_report_workspace_save'] as $table) {
@@ -57,12 +57,12 @@ final class CustomerReportWorkspaceTest extends TestCase
         }
     }
 
-    private function fixture(string $unitName = '斤', bool $withSecondLine = false): array
+    private function fixture(string $unitName = '斤', bool $withSecondLine = false, string $startingStock = '100'): array
     {
         $unit = $this->createCustomerReportUnit($unitName);
         $warehouse = $this->createCustomerReportWarehouse('统一保存仓');
         $customer = $this->createCustomer('统一保存客户');
-        $items = [$this->stockItem($warehouse, $unit, $unitName, '统一保存商品', 'WORKSPACE', '10')];
+        $items = [$this->stockItem($warehouse, $unit, $unitName, '统一保存商品', 'WORKSPACE', '10', $startingStock)];
         if ($withSecondLine) {
             $secondWarehouse = $this->createCustomerReportWarehouse('取消行独立仓');
             $items[] = $this->stockItem($secondWarehouse, $unit, $unitName, '临时取消商品', 'WORKSPACE-UNDELIVERED', '3');
@@ -74,14 +74,14 @@ final class CustomerReportWorkspaceTest extends TestCase
         return compact('report', 'unit', 'warehouse', 'sku', 'customer');
     }
 
-    private function stockItem(int $warehouse, int $unit, string $unitName, string $name, string $code, string $quantity): array
+    private function stockItem(int $warehouse, int $unit, string $unitName, string $name, string $code, string $quantity, string $startingStock = '100'): array
     {
         $goods = $this->createCustomerReportGoods($name, $code, $unitName);
         $sku = $this->customerReportSkuId($goods);
         Db::name('goods')->where('id', $goods)->update(['unit_id' => $unit]);
         Db::name('goods_sku')->where('id', $sku)->update(['base_unit_id' => $unit, 'base_unit_name' => $unitName]);
         Db::name('goods_units_binding')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'unit_id' => $unit, 'unit_name' => $unitName, 'is_base_unit' => 1, 'status' => 1]);
-        WarehouseSkuBalanceService::inbound($warehouse, $sku, '100');
+        if (bccomp($startingStock, '0', 4) > 0) { WarehouseSkuBalanceService::inbound($warehouse, $sku, $startingStock); }
         return ['goods_id' => $goods, 'sku_id' => $sku, 'warehouse_id' => $warehouse, 'unit_id' => $unit, 'unit_name' => $unitName,
             'order_qty' => $quantity, 'price_status' => 'unpriced', 'remark' => '七条杀好，三条打活包'];
     }
@@ -134,6 +134,79 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
+    public function test_single_received_lot_is_selected_automatically_from_physical_weight(): void
+    {
+        $f = $this->fixture('斤', false, '0');
+        $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '单一货源测试']);
+        try {
+            $purchase = FinanceBusinessLogic::action('record', ['type' => 'purchase_arrival', 'expected_tenant_id' => self::TENANT_ID,
+                'expected_version' => 0, 'idempotency_key' => 'source-arrival-only',
+                'payload' => ['subject_id' => $vendor, 'warehouse_id' => $f['warehouse'], 'actual_date' => date('Y-m-d'),
+                    'source_reference' => '单一供应商实到', 'reason' => '实际已到货',
+                    'lines' => [['sku_id' => $f['sku'], 'actual_quantity' => '15', 'agreed_price' => '2']]]]);
+            self::assertNotFalse($purchase, FinanceBusinessLogic::getError());
+            $params = $this->payload($f, 'source-auto');
+            $params['intent'] = 'save_and_deliver';
+            $params['sales']['lines'][0]['quantity_mode'] = 'manual';
+            $params['sales']['lines'][0]['settlement_quantity'] = '9';
+            $saved = CustomerReportLogic::saveWorkspace($params);
+            self::assertNotFalse($saved, CustomerReportLogic::getError());
+            $used = $saved['items'][0]['source_allocations'];
+            self::assertCount(1, $used);
+            self::assertSame('10.0000', $used[0]['quantity']);
+            self::assertSame((int)$purchase['id'], $used[0]['arrival_id']);
+            self::assertSame('5.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        } finally {
+            Db::name('vendor')->where('tenant_id', self::TENANT_ID)->where('id', $vendor)->delete();
+        }
+    }
+
+    public function test_actual_receipt_and_stock_can_be_mixed_and_traced_on_both_documents_after_retry(): void
+    {
+        $f = $this->fixture();
+        $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '货源去向测试']);
+        try {
+            $purchase = FinanceBusinessLogic::action('record', ['type' => 'purchase_arrival', 'expected_tenant_id' => self::TENANT_ID,
+                'expected_version' => 0, 'idempotency_key' => 'source-arrival-mixed',
+                'payload' => ['subject_id' => $vendor, 'warehouse_id' => $f['warehouse'], 'actual_date' => date('Y-m-d'),
+                    'source_reference' => '采购鲈鱼', 'reason' => '实际已到货',
+                    'lines' => [['sku_id' => $f['sku'], 'actual_quantity' => '6', 'agreed_price' => '2']]]]);
+            self::assertNotFalse($purchase, FinanceBusinessLogic::getError());
+            $report = CustomerReportLogic::detail(['id' => $f['report']['id']]);
+            $item = $report['items'][0];
+            $options = $item['source_options'];
+            self::assertCount(2, $options);
+            self::assertSame((int)$purchase['id'], $options[0]['arrival_id']);
+            self::assertSame('6.0000', $options[0]['available_quantity']);
+            self::assertSame('stock', $options[1]['source_key']);
+
+            $params = $this->payload($f, 'source-mix-delivery');
+            $params['intent'] = 'save_and_deliver';
+            self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+            self::assertStringContainsString('多个货源', CustomerReportLogic::getError());
+            $params['delivery']['source_allocations'] = [['report_item_id' => $item['id'], 'sources' => [
+                ['source_key' => $options[0]['source_key'], 'quantity' => '7'], ['source_key' => 'stock', 'quantity' => '3']]]];
+            self::assertFalse(CustomerReportLogic::saveWorkspace($params));
+            self::assertSame('106.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+            self::assertSame(0, Db::name('report_delivery_source')->where('tenant_id', self::TENANT_ID)->count());
+            $params['delivery']['source_allocations'][0]['sources'] = [
+                ['source_key' => $options[0]['source_key'], 'quantity' => '6'], ['source_key' => 'stock', 'quantity' => '4']];
+            $saved = CustomerReportLogic::saveWorkspace($params);
+            self::assertNotFalse($saved, CustomerReportLogic::getError());
+            self::assertSame('96.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+            self::assertSame(['6.0000', '4.0000'], array_column($saved['items'][0]['source_allocations'], 'quantity'));
+            self::assertNotFalse(CustomerReportLogic::saveWorkspace($params), CustomerReportLogic::getError());
+            $purchase = FinanceBusinessLogic::detail(['id' => $purchase['id']]);
+            $receiptLine = $purchase['confirmed_result']['lines'][0];
+            self::assertSame('0.0000', $receiptLine['source_remaining_quantity']);
+            self::assertCount(1, $receiptLine['report_deliveries']);
+            self::assertSame((int)$item['id'], $receiptLine['report_deliveries'][0]['report_item_id']);
+            self::assertSame('6.0000', $receiptLine['report_deliveries'][0]['quantity']);
+        } finally {
+            Db::name('vendor')->where('tenant_id', self::TENANT_ID)->where('id', $vendor)->delete();
+        }
+    }
+
     public function test_pending_stock_report_printable_without_reservation_and_reconciled_once_in_report_order(): void
     {
         $book = Db::name('finance_opening_book')->where('tenant_id', self::TENANT_ID);
@@ -152,8 +225,6 @@ final class CustomerReportWorkspaceTest extends TestCase
             ]]]);
         self::assertNotFalse($second, CustomerReportLogic::getError());
         self::assertSame('0.0000', WarehouseSkuBalanceService::reserved($fixture['warehouse'], $fixture['sku']));
-        $purchases = \app\api\jxc\logic\PurchasePlanLogic::demands(['report_id' => $first['id']]);
-        self::assertSame(0, $purchases['count']);
         $book->update(['status' => 'active']);
         for ($attempt = 0; $attempt < 2; $attempt++) {
             Db::transaction(static fn() => CustomerReportLogic::reconcilePendingStock($fixture['warehouse'], $fixture['sku']));
@@ -403,16 +474,28 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
     }
 
-    public function test_delivery_rejects_a_price_per_piece_even_when_demand_is_in_pieces(): void
+    public function test_pack_and_settle_per_piece_while_inventory_uses_measured_weight(): void
     {
         $fixture = $this->weightDemandFixture();
         $params = $this->payload($fixture);
         $params['intent'] = 'save_and_deliver';
-        $params['sales']['lines'][0]['price_unit_id'] = $fixture['report']['items'][0]['unit_id'];
-        $params['sales']['lines'][0]['settlement_quantity'] = '12';
+        $unit = $fixture['report']['items'][0]['unit_id'];
+        $params['sales']['lines'][0]['price_unit_id'] = $unit;
+        $params['sales']['lines'][0]['settlement_quantity'] = '';
+        $params['sales']['lines'][0]['price'] = '15';
         self::assertFalse(CustomerReportLogic::saveWorkspace($params));
-        self::assertSame('sales.lines.0.price_unit_id', CustomerReportLogic::getReturnData()['field_errors'][0]['field']);
         self::assertSame('100.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+
+        $params['quantities']['groups'][0]['quantity_facts'] = [['unit_id' => $unit, 'quantity' => '8']];
+        $delivered = CustomerReportLogic::saveWorkspace($params);
+        self::assertNotFalse($delivered, CustomerReportLogic::getError());
+        $line = $delivered['sales_document']['lines'][0];
+        self::assertSame('posted', $delivered['sales_document']['accounting_status']);
+        self::assertSame($unit, (int)$line['price_unit_id']);
+        self::assertSame($unit, (int)$line['reference_price_unit_id']);
+        self::assertSame('8.0000', $line['settlement_quantity']);
+        self::assertSame('120.00', $delivered['sales_document']['amount']);
+        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 
     public function test_plain_save_restores_pricing_without_issuing_before_delivery(): void
@@ -663,6 +746,24 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame('-0.5000', $delivered['sales_document']['lines'][0]['quantity_difference']);
         self::assertSame('-7.50', $delivered['sales_document']['lines'][0]['quantity_difference_amount']);
         self::assertSame('292.50', $delivered['sales_document']['amount']);
+        self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
+    }
+
+    public function test_counted_inventory_can_be_packed_and_billed_without_weight(): void
+    {
+        $fixture = $this->fixture('瓶');
+        $params = $this->payload($fixture);
+        $params['intent'] = 'save_and_deliver';
+        $params['quantities']['groups'][0] = [
+            'id' => $params['quantities']['groups'][0]['id'],
+            'quantity_facts' => [['unit_id' => $fixture['unit'], 'quantity' => '10']],
+        ];
+        $params['sales']['lines'][0]['settlement_quantity'] = '';
+        $params['sales']['lines'][0]['price'] = '4';
+        $delivered = CustomerReportLogic::saveWorkspace($params);
+        self::assertNotFalse($delivered, CustomerReportLogic::getError());
+        self::assertSame('posted', $delivered['sales_document']['accounting_status']);
+        self::assertSame('40.00', $delivered['sales_document']['amount']);
         self::assertSame('90.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse'], $fixture['sku']));
     }
 

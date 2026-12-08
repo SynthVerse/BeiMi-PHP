@@ -25,7 +25,7 @@ final class TodoSourceRegistry
             'S15' => self::source('费用暂估最终核实', 'expense_estimates', '仍有未核实暂估分类', '全部分类已有最终依据', '门店最高权限', 'expense-estimate:{bill_id}', '费用业务日期', 'expense_estimate'),
             'S16' => self::source('已到期待摊摊销', 'deferred_amortizations', '最新有效计划月份已到且未确认', '确认、撤回或计划修订后重算', 'finance.expense.prepare 或 confirm', 'deferred:{source}:{month}', '受益月份首日', 'deferred_amortization'),
             'S17' => self::source('待认领到账与资金事实核实', 'unclaimed_funds', '已核实资金仍有未认领余额', '余额归零', '当前可用认领类型的准备权限', 'unclaimed_fund:{source}', '实际到账日', 'unclaimed_fund'),
-            'S18' => self::source('账户余额与在途资金核对', 'fund_reconciliations', '已到核对月份且未核对或存在差异', '最新核对结论正常', '门店最高权限', 'account/transit-reconcile:{identity}:{month}', '核对月份末', 'fund/transit_reconciliation'),
+            'S18' => self::source('在途资金核对', 'fund_reconciliations', '已到核对月份且在途资金尚未核实', '最新核对结论正常', '门店最高权限', 'transit-reconcile:{identity}:{month}', '核对月份末', 'transit_reconciliation'),
             'S19' => self::source('开放的对账异议', 'statement_disputes', '异议开放且账内事实未核实', '异议解决', '客户应收或供应商应付查看权限', 'statement-dispute:{kind}:{id}', '异议发生日期', 'statement_dispute'),
             'S20' => self::source('财务启用整体流程', 'finance_activation', '处于可推进的准备/待确认阶段', '账套正式启用', 'finance.opening.prepare 或最高权限', 'finance-activation:{tenant}', '启用日期', 'finance_activation'),
             'S21' => self::source('月结步骤与历史遗留', 'finance_periods', '首个可处理未结月份或历史遗留未结案', '月结完成或遗留证据结案', '门店最高权限', 'finance-period 或实时来源规范键', '月份末/原月份', 'finance_period'),

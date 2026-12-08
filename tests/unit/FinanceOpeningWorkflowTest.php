@@ -44,7 +44,6 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertNotFalse($account);
         $customer = $this->createCustomer('期初客户');
         $supplier = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '期初供应商']);
-        $this->action('item', $this->item('account', (int)$account['id'], '10000.50'));
         $this->action('item', $this->item('receipt', $customer, '800.20'));
         $this->action('item', $this->item('payable', $supplier, '600.10'));
         $pending = $this->ready();
@@ -60,7 +59,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertSame('active', $active['status']);
         self::assertSame($active, FinanceSetupLogic::openingAction('confirm', $key));
         self::assertSame($active, FinanceSetupLogic::opening());
-        self::assertSame(3, Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->count());
+        self::assertSame(2, Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame($beforeSales, Db::name('sales_order')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame(0, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
         self::assertSame('0.00', Db::name('customer')->where('id', $customer)->value('order_receivable'));
@@ -88,8 +87,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
 
     public function test_unfinished_editor_is_actor_scoped_and_cannot_silently_enable(): void
     {
-        $saved = $this->action('editor', ['category' => 'account', 'form' => ['amount' => '12.34', 'subject_id' => 0, 'entry_contract' => 2]]);
-        self::assertSame('12.34', $saved['editor_drafts']['account']['form']['amount']);
+        $saved = $this->action('editor', ['category' => 'inventory', 'form' => ['amount' => '12.34', 'subject_id' => 0, 'entry_contract' => 2]]);
+        self::assertSame('12.34', $saved['editor_drafts']['inventory']['form']['amount']);
         self::assertSame([], $saved['items']);
         self::assertSame([], (new FinanceOpeningService(self::TENANT_ID, ['type' => 'user', 'id' => 998877]))->snapshot()['editor_drafts']);
         $this->prepare();
@@ -97,15 +96,15 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $version = FinanceSetupLogic::opening()['version'];
         self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command($version)));
         self::assertStringContainsString('未完成', FinanceSetupLogic::getError());
-        $cleared = $this->action('editor', ['category' => 'account', 'clear' => true, 'form' => []]);
+        $cleared = $this->action('editor', ['category' => 'inventory', 'clear' => true, 'form' => []]);
         self::assertSame([], $cleared['editor_drafts']);
         self::assertSame('pending', $this->action('submit')['status']);
     }
 
     public function test_owner_can_save_a_balance_without_inventing_an_old_document_or_evidence(): void
     {
-        $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '老板现金', 'account_type' => 'cash']);
-        $params = $this->command(0) + ['entry_contract' => 2, 'category' => 'account', 'subject_id' => (int)$account['id'], 'amount' => null];
+        $customer = $this->createCustomer('老板核实旧欠款');
+        $params = $this->command(0) + ['entry_contract' => 2, 'category' => 'receipt', 'subject_id' => $customer, 'amount' => null];
         $saved = FinanceSetupLogic::openingAction('item', $params);
         self::assertNotFalse($saved, FinanceSetupLogic::getError());
         $item = $saved['items'][0];
@@ -116,9 +115,9 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertSame('owner_manual', $item['details']['_capture']['origin']);
         self::assertNotSame('', $item['source_reference']);
         self::assertSame($saved, FinanceSetupLogic::openingAction('item', $params));
-        $updated = $this->action('item', ['entry_contract' => 2, 'id' => $item['id'], 'category' => 'account', 'subject_id' => (int)$account['id'], 'amount' => '0']);
+        $updated = $this->action('item', ['entry_contract' => 2, 'id' => $item['id'], 'category' => 'receipt', 'subject_id' => $customer, 'amount' => '60']);
         self::assertSame($item['source_reference'], $updated['items'][0]['source_reference']);
-        self::assertSame('0.00', $updated['items'][0]['amount']);
+        self::assertSame('60.00', $updated['items'][0]['amount']);
         self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->count());
     }
 
@@ -137,7 +136,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         }
     }
 
-    public function test_unknown_amount_review_conflicts_and_new_account_block_activation(): void
+    public function test_unknown_amount_review_conflicts_block_activation_and_accounts_have_no_opening_requirement(): void
     {
         $customer = $this->createCustomer('未知金额客户');
         $result = $this->action('item', $this->item('receipt', $customer, null));
@@ -148,7 +147,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertStringContainsString('标记无余额', implode('；', $result['blockers']));
         self::assertStringContainsString('金额尚未核实', implode('；', $result['blockers']));
         FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '未核实现金', 'account_type' => 'cash']);
-        self::assertStringContainsString('缺少核实余额', implode('；', FinanceSetupLogic::opening()['blockers']));
+        self::assertStringNotContainsString('缺少核实余额', implode('；', FinanceSetupLogic::opening()['blockers']));
         self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command((int)$result['version'])));
     }
 
@@ -183,14 +182,14 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $second = $this->action('item', array_merge($this->item('receipt', $customer, '30'), ['source_reference' => '旧单二']));
         $secondId = $second['items'][1]['id'];
         $this->action('editor', ['category' => 'receipt', 'form' => ['id' => $firstId, 'amount' => '20', 'details' => []]]);
-        $this->action('editor', ['category' => 'account', 'form' => ['id' => 0, 'amount' => '', 'details' => []]]);
+        $this->action('editor', ['category' => 'inventory', 'form' => ['id' => 0, 'amount' => '', 'details' => []]]);
         $version = (int)FinanceSetupLogic::opening()['version'];
         self::assertFalse(FinanceSetupLogic::openingAction('remove', $this->command($version - 1) + ['id' => $firstId]));
         self::assertCount(2, FinanceSetupLogic::opening()['items']);
         $removed = $this->action('remove', ['id' => $firstId]);
         self::assertSame($firstId, $removed['editor_drafts']['receipt']['form']['id']);
         self::assertSame($firstId, $removed['editor_drafts']['receipt']['base_item']['id']);
-        self::assertArrayHasKey('account', $removed['editor_drafts']);
+        self::assertArrayHasKey('inventory', $removed['editor_drafts']);
         $this->action('remove', ['id' => $secondId]);
         $summary = $this->action('item', ['entry_contract' => 2, 'category' => 'receipt', 'subject_id' => $customer, 'amount' => '50', 'source_mode' => 'summary']);
         self::assertCount(1, $summary['items']);
@@ -401,20 +400,15 @@ final class FinanceOpeningWorkflowTest extends TestCase
             'origin_reference' => '原合法来源-' . $category, 'receivable_reference' => '原已核销应收'] + ($category === 'recovery' ? ['business_description' => '历史货款已作坏账，继续追讨'] : [])];
     }
 
-    public function test_account_change_after_submit_requires_recheck_and_zero_balance_is_explicit(): void
+    public function test_account_rename_after_submit_does_not_create_an_opening_balance(): void
     {
         $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '零余额现金', 'account_type' => 'cash']);
-        $this->action('item', $this->item('account', (int)$account['id'], '0.00'));
         $pending = $this->ready();
         Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
         self::assertNotFalse(FinanceSetupLogic::saveAccount($this->command(1) + ['id' => $account['id'], 'name' => '现金新名称', 'account_type' => 'cash']));
-        self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version'])));
-        self::assertStringContainsString('已变化', FinanceSetupLogic::getError());
-        $this->action('reopen');
-        $pending = $this->action('submit');
         $active = $this->action('confirm');
-        self::assertSame('0.00', $active['items'][0]['amount']);
-        self::assertSame('现金新名称', $active['items'][0]['subject_name']);
+        self::assertSame([], $active['items']);
+        self::assertSame('active', $active['status']);
     }
 
     public function test_source_insert_failure_rolls_back_all_new_sources_and_confirmation(): void

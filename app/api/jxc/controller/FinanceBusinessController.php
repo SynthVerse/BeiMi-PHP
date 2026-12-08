@@ -91,6 +91,11 @@ class FinanceBusinessController extends BaseJxcController
     public function statements() { return $this->statementRead('lists'); }
     public function supplierBalances() { return $this->supplierRead('lists'); }
     public function supplierBalanceDetail() { return $this->supplierRead('detail'); }
+    public function orderBills()
+    {
+        try { return $this->data(\app\api\jxc\logic\FinanceOrderBills::read($this->request->get())); }
+        catch (\DomainException $error) { return $this->fail($error->getMessage(), $error instanceof FinanceBusinessException ? $error->details() : []); }
+    }
     private function supplierRead(string $method)
     {
         try { return $this->data(\app\api\jxc\logic\FinanceSupplierBalances::$method($this->request->get())); }

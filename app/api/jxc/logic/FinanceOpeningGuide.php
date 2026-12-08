@@ -10,7 +10,6 @@ use think\facade\Db;
 final class FinanceOpeningGuide
 {
     public const CARDS = [
-        'account' => ['经营资金', '店里还有可用的钱吗？包括现金和经营用账户里的钱，之后收付从这里累加或扣减。'],
         'inventory' => ['现有库存', '仓库里还有哪些货？核对现在剩余数量和历史成本，采购过多少不等于现在还有多少。'],
         'payable' => ['欠供应商货款', '还有货款没付给供应商吗？接着付旧账，不重新记采购或入库。'],
         'expense_payable' => ['费用待付款', '水电、租金、运输等旧费用，还有没付的吗？'],
@@ -20,7 +19,7 @@ final class FinanceOpeningGuide
 
     private const BUSINESS_TABLES = [
         'sales_order', 'sales_order_item', 'sales_return_order', 'sales_return_order_item', 'sales_settlement',
-        'customer_report', 'customer_report_item', 'supply_order', 'supply_order_item', 'purchase_plan', 'purchase_plan_item',
+        'customer_report', 'customer_report_item', 'supply_order', 'supply_order_item',
         'purchase_batch', 'purchase_batch_item', 'purchase_arrival', 'purchase_arrival_line', 'purchase_return_order',
         'purchase_return_order_item', 'stock_flow', 'stock_transfer', 'stock_transfer_item', 'inventory_check',
         'customer_receipt', 'supplier_payment', 'customer_payment', 'fulfillment_task', 'fulfillment_change', 'pending_goods',
@@ -53,8 +52,6 @@ final class FinanceOpeningGuide
         }
         foreach ($this->balanceCandidates() as $category => $candidates) {
             foreach ($candidates as $candidate) {
-                // 仅创建账户档案不会形成余额，也不阻断真正空白店。
-                if ($category === 'account') { continue; }
                 $conflicts[] = $candidate + ['category' => $category, 'count' => 1];
             }
         }
@@ -145,18 +142,6 @@ final class FinanceOpeningGuide
             $category = $categories[$key] ?? ['review' => ['state' => 'unknown'], 'count' => 0];
             $review = $category['review'];
             $rows = $candidates[$key] ?? [];
-            if ($key === 'account' && $rows) {
-                // 操作权限仅用于呈现，不能进入 candidateBasis/businessBasis 使核对依据随阅读者变化。
-                $lifecycle = new FinanceAccountLifecycle($this->tenantId);
-                $canManage = FinanceAccess::owner();
-                $accounts = Db::name('finance_account')->where('tenant_id', $this->tenantId)->column('*', 'id');
-                foreach ($rows as &$candidate) {
-                    if (!isset($accounts[$candidate['subject_id']])) { continue; }
-                    $metadata = $lifecycle->project($accounts[$candidate['subject_id']], $canManage);
-                    $candidate += array_intersect_key($metadata, array_flip(['account_type', 'is_enabled', 'version', 'can_delete', 'can_disable', 'deletion_blocked_reason', 'has_opening_draft', 'opening_version']));
-                }
-                unset($candidate);
-            }
             $choice = $review['choice'] ?? match ($review['state']) { 'none' => 'none', 'complete' => 'complete', 'unresolved' => 'unknown', default => null };
             $state = match ($review['state']) { 'none' => 'none', 'complete' => 'complete', 'unresolved' => 'pending_supplement', default => $choice === 'has' ? 'pending_input' : ($rows ? 'pending_review' : 'pending_choice') };
             $blockerDetails = array_values(array_filter($snapshot['blocker_details'] ?? [], static fn(array $row): bool => ($row['category'] ?? null) === $key));
@@ -178,29 +163,6 @@ final class FinanceOpeningGuide
         return $cards;
     }
 
-    /** 截点账户和明确补登记的账户共同核对余额。经营期间的普通开户不改变截点。 */
-    public function accountCandidates(?array $baseline): array
-    {
-        if (!isset($this->columns()['finance_account'])) { return []; }
-        $query = Db::name('finance_account')->where('tenant_id', $this->tenantId)->field('id,name')->order('id');
-        $candidates = [];
-        if ($baseline !== null) {
-            $candidates = $baseline['legacy_candidates']['account'] ?? [];
-            $removed = array_fill_keys(FinanceAccountLifecycle::removedIds($this->tenantId), true);
-            $candidates = array_values(array_filter($candidates, static fn(array $row): bool => !isset($removed[(int)$row['subject_id']])));
-            $included = Db::name('finance_setup_action')->where(['tenant_id' => $this->tenantId, 'action_type' => 'opening.account.include'])->column('result_data');
-            $ids = array_map(static fn(string $receipt): int => (int)FinanceValue::decode($receipt)['account_id'], $included);
-            $additional = array_diff($ids, array_column($candidates, 'subject_id'), array_keys($removed));
-            if (!$additional) { return $candidates; }
-            $query->whereIn('id', array_values($additional));
-        }
-        foreach ($query->select()->toArray() as $row) {
-            $candidates[] = ['entity_type' => 'opening_subject', 'entity_id' => (int)$row['id'], 'subject_id' => (int)$row['id'],
-                'entity_name' => $row['name'], 'amount' => null, 'source_reference' => '资金账户 #' . $row['id']];
-        }
-        return $candidates;
-    }
-
     private function balanceCandidates(?string $date = null): array
     {
         $cacheKey = $date ?? '';
@@ -208,14 +170,11 @@ final class FinanceOpeningGuide
         $result = [];
         $reviews = FinanceOpeningContract::reviews(FinanceValue::decode(Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->value('reviews') ?: '{}'), false);
         $baseline = $reviews['_operating_baseline'] ?? null;
-        if ($baseline !== null) { $result = $baseline['legacy_candidates']; }
+        if ($baseline !== null) { $result = array_intersect_key($baseline['legacy_candidates'], self::CARDS); }
         if ($baseline !== null && isset($result['receivable'])) {
             $result['receivable'] = array_values(array_filter($result['receivable'], static fn(array $row): bool =>
                 !isset($reviews['_customer_debts'][$row['subject_id']]) || bccomp($reviews['_customer_debts'][$row['subject_id']]['opening_amount'], '0', 2) !== 0));
         }
-        $accounts = $this->accountCandidates($baseline);
-        if ($accounts) { $result['account'] = $accounts; }
-        elseif ($baseline !== null) { unset($result['account']); }
         if (isset($this->columns()['warehouse_sku_balance'])) {
             $stocks = FinanceOpeningAssets::stockAtCutoff($this->tenantId, $date);
             $names = FinanceOpeningAssets::inventoryNames($this->tenantId, array_column($stocks, 'id'));

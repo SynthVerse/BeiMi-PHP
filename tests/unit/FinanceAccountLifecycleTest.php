@@ -41,7 +41,6 @@ final class FinanceAccountLifecycleTest extends TestCase
         self::assertSame([(int)$account['id']], $removed['removed_account_ids']);
         self::assertSame($removed, FinanceSetupLogic::removeAccount($command));
         self::assertSame([], FinanceSetupLogic::accounts()['lists']);
-        self::assertContains((int)$account['id'], FinanceSetupLogic::openingGuide()['removed_account_ids']);
     }
 
     public function test_unused_disabled_account_can_still_be_deleted(): void
@@ -61,115 +60,6 @@ final class FinanceAccountLifecycleTest extends TestCase
         self::assertNotFalse($removed, FinanceSetupLogic::getError());
         self::assertSame([(int)$account['id']], $removed['removed_account_ids']);
         self::assertSame([], FinanceSetupLogic::accounts()['lists']);
-        self::assertContains((int)$account['id'], FinanceSetupLogic::openingGuide()['removed_account_ids']);
-    }
-
-    public function test_operating_store_can_confirm_no_opening_funds_only_after_its_last_account_is_deleted(): void
-    {
-        $account = $this->createAccount();
-        $id = (int)$account['id'];
-        $guide = FinanceSetupLogic::startOpening($this->command(0) + ['mode' => 'carryover', 'activation_date' => date('Y-m-d')]);
-        self::assertNotFalse($guide, FinanceSetupLogic::getError());
-        $started = FinanceSetupLogic::startOperating($this->command((int)$guide['opening']['version']));
-        self::assertNotFalse($started, FinanceSetupLogic::getError());
-        self::assertTrue($started['operating_started']);
-
-        $disabled = FinanceSetupLogic::saveAccount($this->command((int)$account['version']) + [
-            'id' => $id, 'name' => $account['name'], 'account_type' => 'cash', 'is_enabled' => 0,
-        ]);
-        self::assertNotFalse($disabled, FinanceSetupLogic::getError());
-        $guide = FinanceSetupLogic::openingGuide();
-        self::assertNotFalse($guide, FinanceSetupLogic::getError());
-        $card = array_column($guide['cards'], null, 'category')['account'];
-        self::assertSame([$id], array_map('intval', array_column($card['candidates'], 'subject_id')));
-        self::assertContains('opening_account_subject_missing', array_column($card['blocker_details'], 'code'));
-        $none = ['category' => 'account', 'choice' => 'none'];
-        self::assertFalse(FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version']) + $none));
-        self::assertStringContainsString('不能标记没有', FinanceSetupLogic::getError());
-
-        $removed = FinanceSetupLogic::removeAccount($this->command((int)$disabled['version']) + ['id' => $id]);
-        self::assertNotFalse($removed, FinanceSetupLogic::getError());
-        $guide = FinanceSetupLogic::openingGuide();
-        self::assertNotFalse($guide, FinanceSetupLogic::getError());
-        self::assertContains($id, $guide['removed_account_ids']);
-        $card = array_column($guide['cards'], null, 'category')['account'];
-        self::assertSame([], $card['candidates']);
-        self::assertSame(0, $card['candidate_count']);
-        self::assertNotContains('opening_account_subject_missing', array_column($card['blocker_details'], 'code'));
-        $confirmed = FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version']) + $none);
-        self::assertNotFalse($confirmed, FinanceSetupLogic::getError());
-        self::assertSame('none', array_column($confirmed['cards'], null, 'category')['account']['state']);
-    }
-
-    public function test_account_opening_draft_requires_explicit_atomic_removal_and_current_version(): void
-    {
-        $account = $this->createAccount();
-        $opening = FinanceSetupLogic::openingAction('item', $this->command(0) + ['category' => 'account', 'subject_id' => $account['id'], 'amount' => '0', 'historical_date' => null, 'due_date' => null, 'source_mode' => 'summary', 'source_reference' => '旧现金核实', 'evidence' => '已查现金']);
-        self::assertNotFalse($opening, FinanceSetupLogic::getError());
-        $editor = FinanceSetupLogic::openingAction('editor', $this->command((int)$opening['version']) + ['category' => 'account', 'form' => ['id' => $opening['items'][0]['id'], 'subject_id' => $account['id'], 'amount' => '20']]);
-        self::assertNotFalse($editor, FinanceSetupLogic::getError());
-        $row = FinanceSetupLogic::accounts()['lists'][0];
-        self::assertTrue($row['can_delete']); self::assertTrue($row['has_opening_draft']);
-        self::assertFalse(FinanceSetupLogic::removeAccount($this->command(1) + ['id' => $account['id']]));
-        self::assertStringContainsString('明确确认', FinanceSetupLogic::getError());
-        self::assertFalse(FinanceSetupLogic::removeAccount($this->command(1) + ['id' => $account['id'], 'remove_opening_draft' => true, 'expected_opening_version' => 0]));
-        self::assertCount(1, FinanceSetupLogic::opening()['items']);
-        self::assertCount(1, FinanceSetupLogic::accounts()['lists']);
-        $removed = FinanceSetupLogic::removeAccount($this->command(1) + ['id' => $account['id'], 'remove_opening_draft' => true, 'expected_opening_version' => $editor['version']]);
-        self::assertNotFalse($removed, FinanceSetupLogic::getError());
-        self::assertTrue($removed['opening_draft_removed']);
-        self::assertSame((int)$editor['version'] + 1, $removed['opening_version']);
-        self::assertSame([], FinanceSetupLogic::opening()['items']);
-        self::assertSame([], FinanceSetupLogic::opening()['editor_drafts']);
-        self::assertSame([], FinanceSetupLogic::accounts()['lists']);
-    }
-
-    public function test_account_registered_after_operating_can_take_its_cutoff_balance(): void
-    {
-        $guide = FinanceSetupLogic::startOpening($this->command(0) + ['mode' => 'carryover', 'activation_date' => date('Y-m-d')]);
-        self::assertNotFalse($guide, FinanceSetupLogic::getError());
-        $started = FinanceSetupLogic::startOperating($this->command((int)$guide['opening']['version']));
-        self::assertNotFalse($started, FinanceSetupLogic::getError());
-        self::assertTrue($started['operating_started']);
-        $accountCommand = $this->command(0) + ['name' => '门店现金', 'account_type' => 'cash'];
-        $account = FinanceSetupLogic::saveAccount($accountCommand);
-        self::assertNotFalse($account, FinanceSetupLogic::getError());
-        $id = (int)$account['id'];
-        self::assertSame([$id], array_map('intval', array_column(FinanceSetupLogic::accounts()['lists'], 'id')));
-        $regularCommand = $this->command(0) + ['name' => '营业后新开银行卡', 'account_type' => 'bank'];
-        $regular = FinanceSetupLogic::saveAccount($regularCommand);
-        self::assertNotFalse($regular, FinanceSetupLogic::getError());
-        $include = ['expected_tenant_id' => self::ACCOUNT_TENANT, 'account_id' => $id, 'creation_key' => $accountCommand['idempotency_key']];
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount(array_replace($include, ['expected_tenant_id' => self::ACCOUNT_TENANT + 1])));
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount(array_replace($include, ['account_id' => (int)$regular['id']])));
-        $this->prepareCustomerReportRequestContext(self::ACCOUNT_TENANT + 1);
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount(array_replace($include, ['expected_tenant_id' => self::ACCOUNT_TENANT + 1])));
-        $this->prepareCustomerReportRequestContext(self::ACCOUNT_TENANT);
-        request()->adminId = request()->userId = self::ADMIN_ID + 1;
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount($include));
-        $this->prepareCustomerReportRequestContext(self::ACCOUNT_TENANT);
-        self::assertSame([], array_column(FinanceSetupLogic::openingGuide()['cards'], null, 'category')['account']['candidates']);
-        $linked = FinanceSetupLogic::includeOpeningAccount($include);
-        self::assertSame(['tenant_id' => self::ACCOUNT_TENANT, 'account_id' => $id], $linked, FinanceSetupLogic::getError());
-        self::assertSame($linked, FinanceSetupLogic::includeOpeningAccount($include));
-
-        $guide = FinanceSetupLogic::openingGuide();
-        $card = array_column($guide['cards'], null, 'category')['account'];
-        self::assertSame([$id], array_column($card['candidates'], 'subject_id'), '已经建档的资金账户应可填写截止日余额');
-        self::assertSame($card['candidates'], $card['variants'][0]['candidates']);
-        self::assertNull($card['candidates'][0]['amount']);
-        $saved = FinanceSetupLogic::openingAction('item', $this->command((int)$guide['opening']['version']) + [
-            'category' => 'account', 'subject_id' => $id, 'amount' => '86.50', 'historical_date' => null, 'due_date' => null,
-            'source_mode' => 'summary', 'source_reference' => '截止日现金盘点', 'evidence' => '已核实',
-        ]);
-        self::assertNotFalse($saved, FinanceSetupLogic::getError());
-        self::assertSame('86.50', $saved['items'][0]['amount']);
-        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::ACCOUNT_TENANT)->count());
-        $confirmed = FinanceSetupLogic::saveGuideCard($this->command((int)$saved['version']) + ['category' => 'account', 'choice' => 'complete', 'evidence' => '截止日现金核实']);
-        self::assertNotFalse($confirmed, FinanceSetupLogic::getError());
-        self::assertTrue($confirmed['opening']['guide']['published_categories']['account']);
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount(array_replace($include, ['account_id' => $regular['id'], 'creation_key' => $regularCommand['idempotency_key']])));
-        self::assertFalse(FinanceSetupLogic::includeOpeningAccount($include));
     }
 
     public function test_business_draft_blocks_deletion_but_disable_and_restore_preserve_history(): void
@@ -230,7 +120,7 @@ final class FinanceAccountLifecycleTest extends TestCase
         self::assertFalse($draft);
         self::assertStringContainsString('账户', \app\api\jxc\logic\FinanceBusinessLogic::getError());
         self::assertFalse(FinanceSetupLogic::openingAction('editor', $this->command(0) + ['category' => 'account', 'form' => ['subject_id' => $account['id'], 'amount' => '30']]));
-        self::assertStringContainsString('账户', FinanceSetupLogic::getError());
+        self::assertStringContainsString('准备', FinanceSetupLogic::getError());
     }
 
     private function createAccount(string $name = '可纠正误建账户'): array

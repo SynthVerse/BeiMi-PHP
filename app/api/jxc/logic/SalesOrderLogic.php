@@ -97,6 +97,7 @@ class SalesOrderLogic extends BaseLogic
             'tenant_id' => $tenantId,
             'order_sn' => $orderSn,
             'customer_id' => (int)$report['main_customer_id'],
+            'settlement_customer_id' => (int)$report['main_customer_id'],
             'customer_name' => (string)$report['main_customer_name'],
             'warehouse_id' => $warehouseId,
             'order_money' => '0.00',
@@ -199,7 +200,7 @@ class SalesOrderLogic extends BaseLogic
             Db::startTrans();
         }
         try {
-            FinanceIntegration::lock();
+            $financeActive = FinanceIntegration::lock();
             $lockedTenantId = (int)Db::name('tenant')
                 ->where('id', $tenantId)
                 ->where('disable', 0)
@@ -263,9 +264,10 @@ class SalesOrderLogic extends BaseLogic
                 if (!$issued) { throw new BusinessException('库存处理失败'); }
             }
 
-            // === 应收增加 ===
             $arrearsMoney = (string)$built['order']['order_arrears_money'];
-            if (bccomp($arrearsMoney, '0', 2) > 0) {
+            if ($financeActive && !self::isCustomerReportSource($built['order'])) {
+                FinanceDirectSaleReceivable::sync($orderId, null, $built['order']);
+            } elseif (!$financeActive && bccomp($arrearsMoney, '0', 2) > 0) {
                 if (!FinanceService::addReceivable(
                     (int)$built['order']['customer_id'],
                     $arrearsMoney,
@@ -306,7 +308,7 @@ class SalesOrderLogic extends BaseLogic
                 'id' => $orderId,
                 'order_sn' => (string)$built['order']['order_sn'],
             ];
-        } catch (BusinessException $e) {
+        } catch (BusinessException|\DomainException $e) {
             if ($ownsTransaction) {
                 Db::rollback();
             }
@@ -349,7 +351,7 @@ class SalesOrderLogic extends BaseLogic
 
         Db::startTrans();
         try {
-            FinanceIntegration::lock();
+            $financeActive = FinanceIntegration::lock();
             $order = SalesOrder::where('id', (int)$params['id'])
                 ->where('tenant_id', $tenantId)
                 ->lock(true)
@@ -365,6 +367,7 @@ class SalesOrderLogic extends BaseLogic
                 Db::rollback();
                 return false;
             }
+            if ($financeActive) { FinanceDirectSaleReceivable::sync((int)$order->id, $order->toArray(), $built['order']); }
             // === 回滚旧库存和旧应收 ===
             if (!StockService::rollback((int)$order->id, 'sales')) { throw new BusinessException('库存回滚失败'); }
             if (!FinanceService::rollbackReceivable((int)$order->id, 'sales')) { throw new BusinessException('应收回滚失败'); }
@@ -390,9 +393,9 @@ class SalesOrderLogic extends BaseLogic
                 )) { throw new BusinessException('库存处理失败'); }
             }
 
-            // === 重新计算应收 ===
+            // 已启用财务时，原单赊销金额由上述正式应收承接。
             $arrearsMoney = (string)$built['order']['order_arrears_money'];
-            if (bccomp($arrearsMoney, '0', 2) > 0) {
+            if (!$financeActive && bccomp($arrearsMoney, '0', 2) > 0) {
                 if (!FinanceService::addReceivable(
                     (int)$built['order']['customer_id'],
                     $arrearsMoney,
@@ -415,7 +418,7 @@ class SalesOrderLogic extends BaseLogic
             );
 
             return $result;
-        } catch (BusinessException $e) {
+        } catch (BusinessException|\DomainException $e) {
             Db::rollback();
             self::setError($e->getMessage());
             return false;
@@ -449,7 +452,7 @@ class SalesOrderLogic extends BaseLogic
 
         Db::startTrans();
         try {
-            FinanceIntegration::lock();
+            $financeActive = FinanceIntegration::lock();
             $order = SalesOrder::where('id', (int)$params['id'])
                 ->where('tenant_id', $tenantId)
                 ->lock(true)
@@ -460,6 +463,7 @@ class SalesOrderLogic extends BaseLogic
             if (self::isCustomerReportSource($order->toArray())) {
                 throw new BusinessException('客户报货生成的销售单不可直接删除，请通过销售退货处理');
             }
+            if ($financeActive) { FinanceDirectSaleReceivable::sync((int)$order->id, $order->toArray(), null); }
             // === 回滚库存和应收 ===
             if (!StockService::rollback((int)$order->id, 'sales')) { throw new BusinessException('库存回滚失败'); }
             if (!FinanceService::rollbackReceivable((int)$order->id, 'sales')) { throw new BusinessException('应收回滚失败'); }
@@ -484,7 +488,7 @@ class SalesOrderLogic extends BaseLogic
             return [
                 'id' => (int)$params['id'],
             ];
-        } catch (BusinessException $e) {
+        } catch (BusinessException|\DomainException $e) {
             Db::rollback();
             self::setError($e->getMessage());
             return false;
@@ -682,6 +686,9 @@ class SalesOrderLogic extends BaseLogic
                 'tenant_id' => $tenantId,
                 'order_sn' => $orderSn,
                 'customer_id' => (int)$customer->id,
+                'settlement_customer_id' => (int)($current['customer_id'] ?? 0) === (int)$customer->id
+                    ? (int)$current['settlement_customer_id']
+                    : (int)($customer->parent_id ?: $customer->id),
                 'customer_name' => (string)$customer->customer_name,
                 'warehouse_id' => (int)$warehouse->id,
                 'order_money' => self::money($orderMoney),
