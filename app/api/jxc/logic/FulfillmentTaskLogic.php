@@ -71,7 +71,7 @@ final class FulfillmentTaskLogic extends BaseLogic
             return false;
         }
         $deliveryDate = self::date((string)($params['delivery_date'] ?? ''));
-        $overview = CustomerReportOverviewLogic::overview(['delivery_date' => $deliveryDate, 'status' => 'all']);
+        $overview = CustomerReportOverviewLogic::overview(['delivery_date' => $deliveryDate, 'status' => 'all'], includeGoods: false);
         if ($overview === false) {
             self::setError(CustomerReportOverviewLogic::getError());
             return false;

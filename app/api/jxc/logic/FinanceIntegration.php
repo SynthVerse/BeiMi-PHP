@@ -33,15 +33,37 @@ final class FinanceIntegration
 
     public static function inventoryReady(int $warehouseId, int $skuId): bool
     {
-        if (!self::installed()) { return true; }
         $tenant = FinanceAccess::tenant();
-        $book = Db::name('finance_opening_book')->where('tenant_id', $tenant)->lock(true)->find();
-        $reviews = json_decode($book['reviews'] ?? '{}', true);
-        if (($book['status'] ?? '') === 'active' || empty($reviews['_guide']['operating_started_at'])) { return true; }
-        if (!empty($reviews['_guide']['published_categories']['inventory'])) { return true; }
-        if (!empty($reviews['_guide']['stock_checked'][$warehouseId . ':' . $skuId])) { return true; }
+        $guide = self::pendingInventoryGuide($tenant, true);
+        if ($guide === null || !empty($guide['stock_checked'][$warehouseId . ':' . $skuId])) { return true; }
         $subject = Db::name('warehouse_sku_balance')->where(['tenant_id'=>$tenant,'warehouse_id'=>$warehouseId,'sku_id'=>$skuId])->lock(true)->find();
         return $subject && (bool)Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'inventory','subject_id'=>$subject['id']])->lock(true)->find();
+    }
+
+    /** @param array<string, int> $balances 以仓库:SKU 为键的余额 ID，尚无余额时为 0 */
+    public static function unverifiedInventoryBalances(int $tenantId, array $balances): array
+    {
+        if ($balances === []) { return []; }
+        $guide = self::pendingInventoryGuide($tenantId, false);
+        if ($guide === null) { return []; }
+        $ids = array_filter(array_values($balances));
+        $reviewed = $ids === [] ? [] : Db::name('finance_opening_source')->where('tenant_id', $tenantId)
+            ->where('category', 'inventory')->whereIn('subject_id', $ids)->column('subject_id');
+        $reviewed = array_fill_keys($reviewed, true);
+        return array_filter($balances, static fn(int $id, string $key): bool =>
+            empty($guide['stock_checked'][$key]) && !isset($reviewed[$id]), ARRAY_FILTER_USE_BOTH);
+    }
+
+    private static function pendingInventoryGuide(int $tenantId, bool $forUpdate): ?array
+    {
+        if (!self::installed()) { return null; }
+        $book = Db::name('finance_opening_book')->where('tenant_id', $tenantId)->lock($forUpdate)->find();
+        $guide = json_decode($book['reviews'] ?? '{}', true)['_guide'] ?? [];
+        if (($book['status'] ?? '') === 'active' || empty($guide['operating_started_at'])
+            || !empty($guide['published_categories']['inventory'])) {
+            return null;
+        }
+        return $guide;
     }
 
     public static function lock(): bool

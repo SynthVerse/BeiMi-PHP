@@ -95,7 +95,7 @@ final class CustomerReportWordDocument
             $rows = [];
             foreach ($report['items'] as $line) {
                 $number = self::goodsOrdinal(++$itemPositions[$customerId]);
-                $product = self::goodsName($line);
+                $product = CustomerReportGoodsSummary::displayName($line);
                 $opening = [
                     ...self::field('商品', $product, 24, $number, check: true),
                     ...self::field('报货数量', self::amount($line['quantity'], $line['unit_name']), 24, indent: self::CHECK_INDENT),
@@ -118,43 +118,53 @@ final class CustomerReportWordDocument
 
     private static function goodsBlocks(array $data): array
     {
-        $products = [];
+        $allocations = [];
         foreach (self::numberedReports($data['reports']) as [$report, $position, $order]) {
             $reportDetails = self::reportDetails($report, $data['query']['status']);
             $arrangement = $report['delivery_arrangement'];
             $time = self::deliveryValue($arrangement, 'earliest_delivery_time');
             foreach ($report['items'] as $line) {
-                $key = self::goodsKey($line);
-                $good = &$products[$line['goods_id']][$key];
-                $good ??= ['name' => self::goodsName($line), 'unit' => $line['unit_name'], 'quantity' => '0', 'receivers' => []];
-                $good['quantity'] = bcadd($good['quantity'], $line['quantity'], 4);
-                $receiver = &$good['receivers'][$position];
+                $product = CustomerReportGoodsSummary::productKey($line);
+                $unit = CustomerReportGoodsSummary::orderUnitKey($line);
+                $receiver = &$allocations[$product][$unit][$position];
                 $receiver ??= ['name' => self::receiverName($report, $position), 'quantity' => '0', 'reports' => []];
                 $receiver['quantity'] = bcadd($receiver['quantity'], $line['quantity'], 4);
                 $allocation = &$receiver['reports'][$report['id']];
                 $allocation ??= ['order' => $order, 'time' => $time, 'quantity' => '0', 'details' => $reportDetails, 'items' => []];
                 $allocation['quantity'] = bcadd($allocation['quantity'], $line['quantity'], 4);
                 $allocation['items'][] = ['quantity' => $line['quantity'], 'details' => self::lineDetails($line)];
-                unset($allocation, $receiver, $good);
+                unset($allocation, $receiver);
             }
         }
 
         $blocks = [];
-        foreach ($products as $variants) {
-            foreach ($variants as $good) {
-                $blocks[] = self::goodsBlock($good, count($blocks) + 1);
+        foreach ($data['goods_summary'] as $good) {
+            $number = self::goodsOrdinal(count($blocks) + 1);
+            $heading = self::field('商品', $good['display_name'], 28, $number);
+            $rows = [];
+            foreach ($good['order_units'] as $unit) {
+                $heading = [...$heading, ...self::field('总报货量', self::amount($unit['quantity'], $unit['unit_name']), 24)];
+                $rows = [...$rows, ...self::goodsRows($allocations[$good['key']][$unit['key']], $unit['unit_name'])];
             }
+            $showWarehouse = count($good['stocks']) > 1;
+            foreach ($good['stocks'] as $stock) {
+                $amount = $stock['quantity'] === null ? '待核库存' : self::amount($stock['quantity'], $stock['unit_name']);
+                $heading = [...$heading, ...self::field('当前库存', $showWarehouse ? $stock['warehouse_name'] . ' ' . $amount : $amount)];
+            }
+            $blocks[] = [
+                'heading' => $heading,
+                'continued' => self::field('商品', $good['display_name'], 28, $number, continuation: true),
+                'rows' => $rows,
+            ];
         }
         return $blocks;
     }
 
-    private static function goodsBlock(array $good, int $position): array
+    private static function goodsRows(array $receivers, string $unit): array
     {
-        $number = self::goodsOrdinal($position);
-        $unit = $good['unit'];
         $rows = [];
-        ksort($good['receivers']);
-        foreach ($good['receivers'] as $receiver) {
+        ksort($receivers);
+        foreach ($receivers as $receiver) {
             $customer = self::field('客户', $receiver['name'], self::CUSTOMER_NAME_SIZE);
             $continued = self::field('客户', $receiver['name'], self::CUSTOMER_NAME_SIZE, continuation: true);
             $multiple = count($receiver['reports']) > 1;
@@ -181,14 +191,7 @@ final class CustomerReportWordDocument
                 $customer = [];
             }
         }
-        return [
-            'heading' => [
-                ...self::field('商品', $good['name'], 28, $number),
-                ...self::field('总报货量', self::amount($good['quantity'], $unit), 24),
-            ],
-            'continued' => self::field('商品', $good['name'], 28, $number, continuation: true),
-            'rows' => $rows,
-        ];
+        return $rows;
     }
 
     private static function numberedReports(array $reports): array
@@ -213,33 +216,12 @@ final class CustomerReportWordDocument
         return $position <= 50 ? mb_substr($circles, $position - 1, 1, 'UTF-8') : (string)$position;
     }
 
-    private static function goodsKey(array $line): string
-    {
-        return json_encode(
-            [$line['goods_id'], $line['sku_id'], $line['spec_id'], $line['unit_id'], $line['unit_name']],
-            JSON_THROW_ON_ERROR
-        );
-    }
-
     private static function receiverName(array $customer, int $position): string
     {
         $main = $customer['main_customer_name'];
         $receiver = $customer['delivery_customer_name'];
         $name = $receiver === '' || $receiver === $main ? $main : $main . ' / ' . $receiver;
         return $position . '. ' . $name;
-    }
-
-    private static function goodsName(array $line): string
-    {
-        $name = trim($line['goods_name']);
-        $sku = trim($line['sku_name']);
-        if (in_array($sku, [$name, '默认规格', '不分规格'], true)) {
-            $sku = '';
-        }
-        $specification = $line['specification'];
-        $skuParts = preg_split('/[\s\/、·（）()]+/u', $sku, -1, PREG_SPLIT_NO_EMPTY);
-        $parts = [$name, $sku, in_array($specification, [$name, $sku, ...$skuParts], true) ? '' : $specification];
-        return implode(' ', array_filter($parts, static fn(string $part) => $part !== ''));
     }
 
     private static function reportDetails(array $report, string $scope): array
@@ -287,12 +269,7 @@ final class CustomerReportWordDocument
     private static function lineDetails(array $line): array
     {
         $details = [];
-        if (!empty($line['pending_stock'])) {
-            $details[] = ['库存状态', '待核库存'];
-        }
-        if ($line['pending_measurement']) {
-            $details[] = ['称重状态', '待称重'];
-        } elseif (bccomp($line['shortage_quantity'] ?? '0', '0', 4) > 0) {
+        if (!$line['pending_measurement'] && bccomp($line['shortage_quantity'] ?? '0', '0', 4) > 0) {
             $details[] = ['缺货数量', self::amount($line['shortage_quantity'], $line['base_unit_name'])];
         }
         if ($line['fulfillment_status'] === 'undelivered') {

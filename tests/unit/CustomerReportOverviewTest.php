@@ -70,8 +70,122 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertSame(3, $result['summary']['report_count']);
         self::assertCount(3, $result['reports']);
         self::assertSame($first, $result['reports'][1]['supplement_for_report_id']);
-        self::assertSame(['5.5000', '7.0000'], array_column($result['goods_summary'], 'quantity'));
-        self::assertSame(['斤', '条'], array_column($result['goods_summary'], 'unit_name'));
+        self::assertCount(1, $result['goods_summary']);
+        self::assertSame(['5.5000', '7.0000'], array_column($result['goods_summary'][0]['order_units'], 'quantity'));
+        self::assertSame(['斤', '条'], array_column($result['goods_summary'][0]['order_units'], 'unit_name'));
+    }
+
+    public function test_procurement_snapshot_shows_scoped_on_hand_stock_and_refreshes_after_movement(): void
+    {
+        $east = $this->createCustomerReportWarehouse('东仓');
+        $west = $this->createCustomerReportWarehouse('西仓');
+        $empty = $this->createCustomerReportWarehouse('空仓');
+        $lobster = $this->createCustomerReportWarehouse('整件仓');
+        $bassGoods = $this->createCustomerReportGoods('鲈鱼', 'procurement-bass', '斤');
+        $bassSku = $this->customerReportSkuId($bassGoods);
+        $lobsterGoods = $this->createCustomerReportGoods('鳌虾', 'procurement-lobster', '件');
+        $lobsterSku = $this->customerReportSkuId($lobsterGoods);
+        $sources = [];
+        foreach ([[$east, $bassGoods, $bassSku, '斤', '30', '10'], [$west, $bassGoods, $bassSku, '斤', '0', '0'],
+            [$lobster, $lobsterGoods, $lobsterSku, '件', '6', '0']] as [$warehouse, $goods, $sku, $unit, $quantity, $reserved]) {
+            $baseUnit = (int)Db::name('goods_sku')->where('id', $sku)->value('base_unit_id');
+            $source = Db::name('warehouse_sku_balance')->insertGetId([
+                'tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku,
+                'base_unit_id' => $baseUnit, 'base_unit_name' => $unit,
+                'on_hand_qty' => $quantity, 'reserved_qty' => $reserved, 'available_qty' => bcsub($quantity, $reserved, 4),
+            ]);
+            $sources[] = $source;
+        }
+        Db::name('warehouse_sku_balance')->insert([
+            'tenant_id' => self::OTHER_TENANT_ID, 'warehouse_id' => $empty, 'goods_id' => $bassGoods, 'sku_id' => $bassSku,
+            'base_unit_id' => (int)Db::name('goods_sku')->where('id', $bassSku)->value('base_unit_id'),
+            'base_unit_name' => '斤',
+            'on_hand_qty' => '99', 'available_qty' => '99',
+        ]);
+        foreach ([[$east, '14', '条'], [$west, '99.5', '斤'], [$east, '0.5', '斤'], [$empty, '1', '条']] as $index => [$warehouse, $quantity, $unit]) {
+            $report = $this->report('海鲜店' . $index, '海鲜店' . $index, $quantity, $unit);
+            Db::name('customer_report_item')->where('report_id', $report)->update([
+                'warehouse_id' => $warehouse, 'goods_id' => $bassGoods, 'goods_name' => '鲈鱼',
+                'sku_id' => $bassSku, 'sku_name' => '鲈鱼-鲜活', 'estimate_status' => 'unknown', 'line_remark' => '杀',
+            ]);
+        }
+        $report = $this->report('鳌虾客户', '鳌虾客户', '4', '盒');
+        Db::name('customer_report_item')->where('report_id', $report)->update([
+            'warehouse_id' => $lobster, 'goods_id' => $lobsterGoods, 'goods_name' => '鳌虾', 'sku_id' => $lobsterSku, 'sku_name' => '鳌虾',
+        ]);
+
+        $query = ['delivery_date' => '2026-10-10', 'expected_tenant_id' => self::TENANT_ID];
+        $snapshot = CustomerReportOverviewLogic::overview($query);
+        [$bass, $lobsterStock] = $snapshot['goods_summary'];
+        self::assertSame('鲈鱼-鲜活', $bass['display_name']);
+        self::assertSame(['15.0000', '100.0000'], array_column($bass['order_units'], 'quantity'));
+        self::assertSame(['30.0000', '0.0000', '0.0000'], array_column($bass['stocks'], 'quantity'));
+        self::assertSame('6.0000', $lobsterStock['stocks'][0]['quantity']);
+        $goodsCommand = $query + ['document_type' => 'goods', 'snapshot_hash' => $snapshot['goods_snapshot_hash']];
+        $file = CustomerReportOverviewLogic::exportWord($goodsCommand);
+        self::assertNotFalse($file, CustomerReportOverviewLogic::getError());
+        $paper = $this->paperText($this->wordPart($file, 'document'));
+        foreach (['总报货量：15 条', '总报货量：100 斤', '东仓 30 斤', '西仓 0 斤', '空仓 0 斤',
+            '当前库存：6 件', '商品备注：杀'] as $expected) {
+            self::assertStringContainsString($expected, $paper);
+        }
+        self::assertSame(1, substr_count($paper, '东仓 30 斤'));
+        self::assertStringNotContainsString('称重状态', $paper);
+        self::assertStringNotContainsString('鲈鱼 鲈鱼-鲜活', $paper);
+
+        Db::name('warehouse_sku_balance')->where('id', $sources[0])->update(['on_hand_qty' => '20', 'available_qty' => '10']);
+        self::assertFalse(CustomerReportOverviewLogic::exportWord($goodsCommand));
+        self::assertStringContainsString('刷新采购汇总', CustomerReportOverviewLogic::getError());
+        self::assertNotFalse(CustomerReportOverviewLogic::exportWord($query + [
+            'document_type' => 'customers', 'snapshot_hash' => $snapshot['snapshot_hash'],
+        ]));
+        $refreshed = CustomerReportOverviewLogic::overview($query);
+        self::assertSame('20.0000', $refreshed['goods_summary'][0]['stocks'][0]['quantity']);
+        self::assertNotSame($snapshot['goods_snapshot_hash'], $refreshed['goods_snapshot_hash']);
+        $freshFile = CustomerReportOverviewLogic::exportWord(array_replace($goodsCommand, [
+            'snapshot_hash' => $refreshed['goods_snapshot_hash'],
+        ]));
+        self::assertNotFalse($freshFile, CustomerReportOverviewLogic::getError());
+        self::assertStringContainsString('东仓 20 斤', $this->paperText($this->wordPart($freshFile, 'document')));
+    }
+
+    public function test_procurement_waits_for_opening_verification_then_shows_zero_without_a_balance_row(): void
+    {
+        $migration = dirname(__DIR__, 2) . '/database/migrations/20260907_000002_finance_opening.sql';
+        $this->runStatements($this->prepareMigration((string)file_get_contents($migration)));
+        $warehouse = $this->createCustomerReportWarehouse('待核实仓库');
+        $goods = $this->createCustomerReportGoods('鲈鱼', 'unverified-stock', '斤');
+        $sku = $this->customerReportSkuId($goods);
+        $report = $this->report('采购汇总客户', '采购汇总客户', '15', '条');
+        Db::name('customer_report_item')->where('report_id', $report)->update([
+            'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku,
+        ]);
+
+        $guide = ['operating_started_at' => time()];
+        $book = Db::name('finance_opening_book')->where('tenant_id', self::TENANT_ID);
+        Db::name('finance_opening_book')->insert([
+            'tenant_id' => self::TENANT_ID, 'status' => 'draft', 'reviews' => json_encode(['_guide' => $guide]),
+            'confirmed_snapshot' => '{}', 'created_by' => '{}', 'last_modified_by' => '{}', 'create_time' => time(), 'update_time' => time(),
+        ]);
+        try {
+            $query = ['delivery_date' => '2026-10-10', 'expected_tenant_id' => self::TENANT_ID];
+            $pending = CustomerReportOverviewLogic::overview($query);
+            self::assertNull($pending['goods_summary'][0]['stocks'][0]['quantity']);
+            $file = CustomerReportOverviewLogic::exportWord($query + [
+                'document_type' => 'goods', 'snapshot_hash' => $pending['goods_snapshot_hash'],
+            ]);
+            self::assertNotFalse($file, CustomerReportOverviewLogic::getError());
+            self::assertStringContainsString('当前库存：待核库存', $this->paperText($this->wordPart($file, 'document')));
+
+            $guide['published_categories']['inventory'] = true;
+            $book->update(['reviews' => json_encode(['_guide' => $guide])]);
+            $confirmed = CustomerReportOverviewLogic::overview($query);
+            self::assertSame('0.0000', $confirmed['goods_summary'][0]['stocks'][0]['quantity']);
+            self::assertSame('斤', $confirmed['goods_summary'][0]['stocks'][0]['unit_name']);
+            self::assertNotSame($pending['goods_snapshot_hash'], $confirmed['goods_snapshot_hash']);
+        } finally {
+            Db::name('finance_opening_book')->where('tenant_id', self::TENANT_ID)->delete();
+        }
     }
 
     public function test_cancelled_report_history_preserves_reason_and_does_not_change_effective_overview(): void
@@ -385,7 +499,7 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertContains('□ 商品：② 桂鱼 中号', $customerLines);
         self::assertContains('报货数量：1 件', $customerLines);
 
-        $goods = CustomerReportOverviewLogic::exportWord($command + ['document_type' => 'goods']);
+        $goods = CustomerReportOverviewLogic::exportWord($query + ['document_type' => 'goods', 'snapshot_hash' => $snapshot['goods_snapshot_hash']]);
         self::assertNotFalse($goods, CustomerReportOverviewLogic::getError());
         $goodsDocument = $this->wordPart($goods, 'document');
         $goodsLines = $this->wordLines($goodsDocument);
@@ -500,10 +614,13 @@ final class CustomerReportOverviewTest extends TestCase
             'delivery_method' => 'customer_vehicle', 'earliest_delivery_time' => '06:00',
         ]);
         Db::name('customer_report_item')->whereIn('report_id', [$first, $supplement, $vehicle, $weight])->update([
-            'goods_name' => '鲈鱼', 'sku_name' => '鲈鱼', 'processing_requirement' => '', 'line_remark' => '',
+            'goods_name' => '鲈鱼', 'sku_name' => '鲈鱼-鲜活', 'processing_requirement' => '', 'line_remark' => '',
         ]);
+        Db::name('customer_report_item')->where('report_id', $supplement)->update(['status' => 'submitted_pending_stock']);
+        Db::name('customer_report_item')->where('report_id', $weight)->update(['line_remark' => '杀']);
         Db::name('customer_report_item')->where('report_id', $missing)->update([
-            'goods_id' => 777, 'sku_id' => 778, 'estimate_status' => 'unknown', 'unit_name' => "箱\x0B装",
+            'goods_id' => 777, 'sku_id' => 778, 'sku_name' => '默认规格', 'estimate_status' => 'unknown',
+            'shortage_base_qty' => '9', 'unit_name' => "箱\x0B装",
         ]);
         foreach ([['7头', 701, '6'], ['8头', 801, '9']] as [$specification, $specId, $quantity]) {
             $id = $this->report('海味饭店', '海味饭店', $quantity, '斤');
@@ -516,6 +633,7 @@ final class CustomerReportOverviewTest extends TestCase
         $itemId = (int)Db::name('customer_report_item')->where('report_id', $vehicle)->value('id');
         Db::name('customer_report_item')->where('id', $itemId)->update([
             'piece_weight_confirmed' => 1, 'piece_weight_min' => '1.5', 'piece_weight_max' => '1.7',
+            'shortage_base_qty' => '1',
             'processing_requirement' => '鱼背留皮；鱼腹留鳞',
             'quality_snapshot' => '活鲜；当天',
             'line_remark' => '分两袋；避重压',
@@ -541,33 +659,36 @@ final class CustomerReportOverviewTest extends TestCase
         $customerDocument = $this->wordPart($customers, 'document');
         $customerText = $this->paperText($customerDocument);
         foreach (['整单备注：交给后厨', '补报', '整单备注：补报单独装',
-            '车牌：辽A12345　排序时间：05:10', '排序时间：06:00', '待称重',
-            '客户：3. 海味饭店', '客户：1. 渔家坊 / 老街分店', '商品：① 鲈鱼', '商品：② 鲈鱼',
-            '商品：③ 鲍鱼 7头', '商品：④ 鲍鱼 8头', '报货数量：8 条', '报货数量：4.5 斤'] as $expected) {
+            '车牌：辽A12345　排序时间：05:10', '排序时间：06:00',
+            '客户：3. 海味饭店', '客户：1. 渔家坊 / 老街分店', '商品：① 鲈鱼-鲜活', '商品：② 鲈鱼-鲜活',
+            '商品：③ 鲍鱼 7头', '商品：④ 鲍鱼 8头', '商品：① 桂鱼', '报货数量：8 条', '报货数量：4.5 斤',
+            '商品备注：杀', '缺货数量：1 斤'] as $expected) {
             self::assertStringContainsString($expected, $customerText);
         }
         self::assertSame(1, substr_count($customerText, '交给后厨'));
         self::assertSame(1, substr_count($customerText, '补报单独装'));
         self::assertStringContainsString("2 箱\u{FFFD}装", $customerText);
-        foreach (['第三方配送', '交接地点', '司机电话', '车牌：待补'] as $removedLabel) {
+        foreach (['第三方配送', '交接地点', '司机电话', '车牌：待补', '鲈鱼 鲈鱼-鲜活', '默认规格',
+            '库存状态：', '称重状态：', '缺货数量：9 斤'] as $removedLabel) {
             self::assertStringNotContainsString($removedLabel, $customerText);
         }
 
-        $goods = CustomerReportOverviewLogic::exportWord($command + ['document_type' => 'goods']);
+        $goods = CustomerReportOverviewLogic::exportWord($query + ['document_type' => 'goods', 'snapshot_hash' => $snapshot['goods_snapshot_hash']]);
         self::assertNotFalse($goods, CustomerReportOverviewLogic::getError());
         self::assertSame('goods', $goods['document_type']);
         self::assertSame('商品采购单_2026-10-10.docx', $goods['filename']);
         self::assertContains('商品采购单', $this->wordLines($this->wordPart($goods, 'header1')));
-        self::assertSame($customers['snapshot_hash'], $goods['snapshot_hash']);
+        self::assertSame($snapshot['goods_snapshot_hash'], $goods['snapshot_hash']);
         $goodsDocument = $this->wordPart($goods, 'document');
         $goodsText = $this->paperText($goodsDocument);
-        foreach (['商品：① 鲈鱼', '总报货量：13 条', '客户：3. 海味饭店', '客户合计：5 条',
+        foreach (['商品：① 鲈鱼-鲜活', '总报货量：13 条', '客户：3. 海味饭店', '客户合计：5 条',
             '客户：1. 渔家坊 / 老街分店', '本单分货量：8 条', '补报', '本单分货量：2 条',
-            '商品：② 鲈鱼', '总报货量：4.5 斤', '本单分货量：4.5 斤', '鲍鱼 7头', '总报货量：6 斤', '鲍鱼 8头', '总报货量：9 斤',
-            '待称重'] as $expected) {
+            '总报货量：4.5 斤', '本单分货量：4.5 斤', '鲍鱼 7头', '总报货量：6 斤', '鲍鱼 8头', '总报货量：9 斤',
+            '当前库存：待核库存'] as $expected) {
             self::assertStringContainsString($expected, $goodsText);
         }
         self::assertStringNotContainsString('15 条', $goodsText);
+        self::assertStringNotContainsString('称重状态：', $goodsText);
         self::assertStringNotContainsString('19900000000', $goodsText);
         self::assertStringNotContainsString('交给后厨', $goodsText);
         self::assertStringContainsString("2 箱\u{FFFD}装", $goodsText);
@@ -621,7 +742,7 @@ final class CustomerReportOverviewTest extends TestCase
         self::assertStringNotContainsString('送货：第三方配送', $path->document->textContent);
         self::assertSame(12, substr_count($path->document->textContent, '□'));
 
-        $goods = CustomerReportOverviewLogic::exportWord($command + ['document_type' => 'goods']);
+        $goods = CustomerReportOverviewLogic::exportWord($query + ['document_type' => 'goods', 'snapshot_hash' => $snapshot['goods_snapshot_hash']]);
         self::assertNotFalse($goods, CustomerReportOverviewLogic::getError());
         $path = new \DOMXPath($this->wordPart($goods, 'document'));
         $path->registerNamespace('w', 'http://schemas.openxmlformats.org/wordprocessingml/2006/main');
@@ -652,7 +773,8 @@ final class CustomerReportOverviewTest extends TestCase
         $query = ['delivery_date' => '2026-10-10', 'status' => 'pending', 'expected_tenant_id' => self::TENANT_ID];
         $snapshot = CustomerReportOverviewLogic::overview($query);
         foreach (['customers', 'goods'] as $type) {
-            $file = CustomerReportOverviewLogic::exportWord($query + ['document_type' => $type, 'snapshot_hash' => $snapshot['snapshot_hash']]);
+            $hash = $snapshot[$type === 'goods' ? 'goods_snapshot_hash' : 'snapshot_hash'];
+            $file = CustomerReportOverviewLogic::exportWord($query + ['document_type' => $type, 'snapshot_hash' => $hash]);
             self::assertNotFalse($file, CustomerReportOverviewLogic::getError());
             $document = $this->wordPart($file, 'document');
             $text = $this->paperText($document);
@@ -744,7 +866,7 @@ final class CustomerReportOverviewTest extends TestCase
         }
         $result = CustomerReportOverviewLogic::overview(['delivery_date' => '2026-10-10']);
         self::assertSame(10, $result['summary']['customer_count']);
-        self::assertSame('50.0000', $result['goods_summary'][0]['quantity']);
+        self::assertSame('50.0000', $result['goods_summary'][0]['order_units'][0]['quantity']);
         self::assertSame(10, $result['goods_summary'][0]['customer_count']);
         $line = $result['reports'][0]['items'][0];
         self::assertSame('第1单去鳞', $line['remark']);

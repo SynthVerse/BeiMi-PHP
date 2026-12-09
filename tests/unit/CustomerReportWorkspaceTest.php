@@ -612,6 +612,9 @@ final class CustomerReportWorkspaceTest extends TestCase
         $params['intent'] = 'save_and_deliver';
         self::assertFalse(CustomerReportLogic::saveWorkspace($params));
         self::assertStringContainsString('先核实本单商品库存', CustomerReportLogic::getError());
+        $rejection = CustomerReportLogic::getReturnData();
+        self::assertSame('rejected', $rejection['command_outcome']);
+        self::assertSame('REPORT_OPENING_INVENTORY_REQUIRED', $rejection['error_code'] ?? null);
         self::assertSame(0, Db::name('customer_report_workspace_save')->where('report_id', $f['report']['id'])->count());
         self::assertSame(0, Db::name('fulfillment_delivery_event')->where('report_id', $f['report']['id'])->count());
         self::assertSame(0, Db::name('customer_report_sales_document')->where('report_id', $f['report']['id'])->count());

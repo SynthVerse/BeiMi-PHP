@@ -269,7 +269,10 @@ final class DeliveryVariantLogic extends BaseLogic
                         }
                         foreach ($deliverableItems as $item) {
                             if ($item['status'] === 'submitted_pending_stock') {
-                                throw new \DomainException('请先核实本单商品库存再交付');
+                                throw FinanceBusinessException::classified(
+                                    '请先核实本单商品库存再交付',
+                                    'REPORT_OPENING_INVENTORY_REQUIRED'
+                                );
                             }
                             $requested = array_values(array_filter($items, static fn($row) => (int)$row['report_item_id'] === (int)$item['id']));
                             $groupCount = Db::name('customer_report_processing_group')->where('tenant_id', self::tenantId())->where('report_item_id', $item['id'])->count();

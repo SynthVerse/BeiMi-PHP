@@ -20,9 +20,9 @@ final class CustomerReportOverviewLogic extends BaseLogic
         'cancelled' => '已取消',
     ];
 
-    public static function overview(array $params): array|false
+    public static function overview(array $params, bool $includeGoods = true): array|false
     {
-        return self::readSnapshot($params, false);
+        return self::readSnapshot($params, false, $includeGoods);
     }
 
     public static function purchaseCandidates(array $params): array|false
@@ -97,7 +97,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
             'quantity' => $row['order_qty'], 'unit_name' => $row['unit_name']];
     }
 
-    private static function readSnapshot(array $params, bool $forWord): array|false
+    private static function readSnapshot(array $params, bool $forWord, bool $includeGoods): array|false
     {
         self::clearError();
         if (!FinanceAccess::requireOperator()) {
@@ -110,7 +110,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
                 throw new \DomainException('门店已变化，请重新加载报货汇总');
             }
             $query = self::filters($params);
-            return Db::transaction(static fn() => self::snapshot($tenantId, $query, $forWord));
+            return Db::transaction(static fn() => self::snapshot($tenantId, $query, $forWord, $includeGoods));
         } catch (\DomainException $error) {
             self::setError($error->getMessage());
             return false;
@@ -130,21 +130,23 @@ final class CustomerReportOverviewLogic extends BaseLogic
             self::setError('请选择有效的 Word 单据类型');
             return false;
         }
-        $snapshot = self::readSnapshot($params, true);
+        $goodsDocument = $documentType === 'goods';
+        $snapshot = self::readSnapshot($params, true, $goodsDocument);
         if ($snapshot === false) { return false; }
         if ($snapshot['query']['status'] === 'cancelled') {
             self::setError('取消记录仅供查询，不支持报货汇总导出');
             return false;
         }
-        if (!hash_equals($snapshot['snapshot_hash'], $params['snapshot_hash'])) {
-            self::setError('报货内容已变化，请刷新报货汇总后重新导出');
+        $hash = $snapshot[$goodsDocument ? 'goods_snapshot_hash' : 'snapshot_hash'];
+        if (!hash_equals($hash, $params['snapshot_hash'])) {
+            self::setError($goodsDocument ? '报货或库存已变化，请刷新采购汇总后重新导出' : '报货内容已变化，请刷新报货汇总后重新导出');
             return false;
         }
         if ($snapshot['summary']['report_count'] === 0) {
             self::setError('当前范围没有报货记录，请调整筛选条件');
             return false;
         }
-        return ['tenant_id' => $snapshot['tenant_id'], 'query' => $snapshot['query'], 'snapshot_hash' => $snapshot['snapshot_hash'],
+        return ['tenant_id' => $snapshot['tenant_id'], 'query' => $snapshot['query'], 'snapshot_hash' => $hash,
             'document_type' => $documentType,
             'filename' => CustomerReportWordDocument::TITLES[$documentType] . '_' . $snapshot['query']['delivery_date'] . '.docx',
             'mime' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -166,7 +168,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
         return ['delivery_date' => $date, 'status' => $status, 'keyword' => $keyword];
     }
 
-    private static function snapshot(int $tenantId, array $filters, bool $forWord): array
+    private static function snapshot(int $tenantId, array $filters, bool $forWord, bool $includeGoods): array
     {
         $statuses = match ($filters['status']) {
             'pending' => self::PENDING, 'completed' => self::DELIVERED,
@@ -189,7 +191,7 @@ final class CustomerReportOverviewLogic extends BaseLogic
         if (count($items) > 5000) { throw new \DomainException('本次超过 5000 条报货明细，请按客户缩小范围后重试'); }
         $itemMap = [];
         foreach ($items as $item) { $itemMap[$item['report_id']][] = $item; }
-        $details = []; $deliveryOrder = []; $customers = []; $goods = []; $units = []; $mainIds = []; $lineCount = 0;
+        $details = []; $deliveryOrder = []; $customers = []; $units = []; $mainIds = []; $lineCount = 0;
         foreach ($reports as $report) {
             $reportId = (int)$report['id'];
             $reportItems = $itemMap[$reportId] ?? [];
@@ -205,12 +207,6 @@ final class CustomerReportOverviewLogic extends BaseLogic
             foreach ($reportItems as $item) {
                 $line = self::line($item);
                 $lines[] = $line;
-                $goodsKey = json_encode([$item['goods_id'], $item['sku_id'], $item['unit_id'], $item['unit_name']]);
-                $goods[$goodsKey] ??= ['goods_id' => (int)$item['goods_id'], 'goods_name' => (string)$item['goods_name'],
-                    'sku_id' => (int)$item['sku_id'], 'sku_name' => (string)$item['sku_name'], 'unit_name' => (string)$item['unit_name'],
-                    'quantity' => '0.0000', 'customer_keys' => []];
-                $goods[$goodsKey]['quantity'] = bcadd($goods[$goodsKey]['quantity'], $line['quantity'], 4);
-                $goods[$goodsKey]['customer_keys'][$receiverId] = true;
                 $unitKey = $item['unit_name'];
                 $units[$unitKey] = bcadd($units[$unitKey] ?? '0', $line['quantity'], 4);
                 $lineCount++;
@@ -230,15 +226,17 @@ final class CustomerReportOverviewLogic extends BaseLogic
         if ($filters['status'] !== 'cancelled') {
             usort($details, static fn(array $a, array $b): int => $deliveryOrder[$a['id']] <=> $deliveryOrder[$b['id']]);
         }
-        foreach ($goods as &$good) {
-            $good['customer_count'] = count($good['customer_keys']);
-            unset($good['customer_keys']);
-        } unset($good);
         $data = ['tenant_id' => $tenantId, 'store_name' => (string)(Db::name('tenant')->where('id', $tenantId)->value('name') ?: '当前门店'), 'query' => $filters,
             'summary' => ['customer_count' => count($customers), 'main_customer_count' => count($mainIds),
                 'report_count' => count($details), 'line_count' => $lineCount, 'unit_totals' => $units],
-            'reports' => $details, 'goods_summary' => array_values($goods)];
+            'reports' => $details];
         $data['snapshot_hash'] = hash('sha256', json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        if ($includeGoods) {
+            $data['goods_summary'] = CustomerReportGoodsSummary::build($tenantId, $details, $items);
+            $data['goods_snapshot_hash'] = hash('sha256', json_encode(
+                [$data['snapshot_hash'], $data['goods_summary']], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+            ));
+        }
         if (!$forWord) {
             foreach ($data['reports'] as &$report) {
                 foreach ($report['items'] as &$line) {
