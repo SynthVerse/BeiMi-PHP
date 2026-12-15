@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 多租户隔离集成测试
+ * ChengXing JXC 多租户隔离集成测试
  * 验证两个租户账号交叉操作数据不泄漏
  * 使用方法：php tests/isolation_test.php [BASE_URL]
  */
@@ -378,7 +378,7 @@ function cleanupSecondTenant(): void
 // 主测试流程
 // ─────────────────────────────────────────────
 
-echo "=== BeiMi JXC 多租户隔离测试 ===\n";
+echo "=== ChengXing JXC 多租户隔离测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n";
 echo "开始时间: " . date('Y-m-d H:i:s') . "\n\n";
 

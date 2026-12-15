@@ -44,7 +44,7 @@
 ## 冻结来源、清理与未完成项
 
 - 冻结handoff SHA256：`ca2b07a3e0dcfd1271cbc67b05152512a2098e34dc5350549b4008f28b91d760`；客户端SHA256：`c2f1974d24c3813f4888d955fb2dc0faabd811d0bfd526998b2e4bcf29d633cd`。81个前端和18个PHP来源执行前后指纹一致。
-- 测试仅用原guard的127.0.0.1:3307／beimi_test_inventory、882641／882642合成范围。没有初始化、重建、改guard、触及3306或清未知归属数据。
+- 测试仅用原guard的127.0.0.1:3307／chengxing_test_inventory、882641／882642合成范围。没有初始化、重建、改guard、触及3306或清未知归属数据。
 - 首轮之后的新清理观察时间2026-10-25 20:26:55—20:27:00：scope／session为0、锁释放、临时PHP／Node结束，既有64行逐表指纹不变，原3307 PID48108保留。证据 `attempt-01-cleanup.json`，不借用旧事项或夹具测试的清理作为本轮结果。
 - PHP Codegraph已增量同步，1360文件、pending新增／修改／删除均0，未重新初始化。所有本任务PHP／driver／测试源码已停写，HTTP进程已结束。
 - 首轮机器交接：`.local/salary-joint-http-20261025/salary-joint-stage-result.json`，同内容另保留 `salary-joint-stage-result-attempt-01.json`。首轮暂停与失败信息均是历史记录，第二次结果单独保存；本任务不向其他聊天发送消息或自行推进下一事项。

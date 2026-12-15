@@ -41,7 +41,7 @@ runId为`preparation-development-20261024-01`，后端派发`takeover-20261026-f
 
 ## 不可变证据
 
-目录为`BeiMi-PHP/.local/final-runtime-backend-20261026`。
+目录为`ChengXing-PHP/.local/final-runtime-backend-20261026`。
 
 - 条件等待：`native-claim-arm-01-watch.jsonl`。
 - 服务结果：`service-attempt-01-final.json`、`broker-stop.json`的不可变副本`service-attempt-01-broker-stop.json`。

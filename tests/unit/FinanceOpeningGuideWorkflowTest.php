@@ -11,7 +11,7 @@ use think\facade\Db;
 
 require_once __DIR__ . '/CustomerReportTestSupport.php';
 
-/** 所有写入限定在 bootstrap 验证过的 beimi_test_* 库及专用测试租户。 */
+/** 所有写入限定在 bootstrap 验证过的 chengxing_test_* 库及专用测试租户。 */
 final class FinanceOpeningGuideWorkflowTest extends TestCase
 {
     use CustomerReportTestSupport;

@@ -132,7 +132,7 @@
 
 ### 触发场景与根因
 
-前端 `scripts/pricing-preference-contract.test.mjs` 会启动真实 PHPUnit；它与后端报货测试使用同一个 `beimi_test_*` 数据库及固定测试租户。并行执行会互相清理夹具。端口与数据库名守卫只能证明目标是隔离库，不能证明当前执行者独占该库。
+前端 `scripts/pricing-preference-contract.test.mjs` 会启动真实 PHPUnit；它与后端报货测试使用同一个 `chengxing_test_*` 数据库及固定测试租户。并行执行会互相清理夹具。端口与数据库名守卫只能证明目标是隔离库，不能证明当前执行者独占该库。
 
 ### 正确做法与防线
 
@@ -379,7 +379,7 @@
 - 旧表单兼容：以实际 `application/x-www-form-urlencoded` Request 补充 9 项，空／非空数组列表和缺省通过，错误标量及关联数组拒绝；完整入口合同为 23 项、50 个断言通过，见 `goods-create-request-form-green.log`。原 JSON 红绿证据保留。
 - 持久化及邻近回归：真实数据库的两个既有基准 SKU 用例，与商品创建约束、维护授权、控制器合同及新增请求合同组合执行，36 项、210 个断言通过，见 `goods-single-sku-targeted-green.log`。
 - 补齐旧表单合同后的同一组合最终为 45 项、228 个断言全部通过，见 `goods-single-sku-targeted-with-form-green.log`；未重跑完整仓库 PHPUnit。
-- 前端行为防线：`BeiMi-uniapp/scripts/finance-inline-master.test.mjs` 确认单规格发送既有空维度协议，并只选用服务端返回的真实基准 SKU；与独立创建流程合跑 29 项通过。此次未修改前端运行时代码。
+- 前端行为防线：`ChengXing-uniapp/scripts/finance-inline-master.test.mjs` 确认单规格发送既有空维度协议，并只选用服务端返回的真实基准 SKU；与独立创建流程合跑 29 项通过。此次未修改前端运行时代码。
 - `GoodsValidate.php` 及新增合同测试语法检查通过；精确修改前快照保留于同目录 `GoodsValidate.php.before`。
 - 独立双轴复审：Standards 与 Spec 均为 0 项发现。Standards 独立复跑完整入口合同 23 项、50 个断言；Spec 独立复跑 JSON 合同 14 项、32 个断言及前端单规格 1 项，并核对旧表单协议和领域实际基准 SKU 路径。新增场景范围、严格类型、原权限、普通字段过滤及测试替身隔离均已核对。
 
@@ -2630,7 +2630,7 @@ printData 先持久化 pending 日志；客户端仅在收到响应后保存 pri
 - 首次发生：2026-07-28
 - 最近发生：2026-07-28
 - 复发次数：0
-- 适用范围：`BeiMi-PHP` 的 PHPUnit 启动、`.env.testing` 配置
+- 适用范围：`ChengXing-PHP` 的 PHPUnit 启动、`.env.testing` 配置
 - 相关问题：无
 
 ### 触发场景
@@ -2647,7 +2647,7 @@ printData 先持久化 pending 日志；客户端仅在收到响应后保存 pri
 
 ### 正确做法
 
-启动保护优先读取 `DATABASE.HOSTPORT`，并仅为兼容旧配置回退读取 `DATABASE.PORT`；测试环境仍必须显式启用隔离标记、使用 `beimi_test_*` 数据库和本机 3307 端口。
+启动保护优先读取 `DATABASE.HOSTPORT`，并仅为兼容旧配置回退读取 `DATABASE.PORT`；测试环境仍必须显式启用隔离标记、使用 `chengxing_test_*` 数据库和本机 3307 端口。
 
 ### 防线
 
@@ -2684,7 +2684,7 @@ printData 先持久化 pending 日志；客户端仅在收到响应后保存 pri
 
 ### 正确做法
 
-涉及建表迁移的 PHPUnit 用例先在已由启动保护锁定的 `beimi_test_*` / `3307` 隔离库中删除目标测试表，再通过实际迁移重建；随后才验证重复执行的幂等性。
+涉及建表迁移的 PHPUnit 用例先在已由启动保护锁定的 `chengxing_test_*` / `3307` 隔离库中删除目标测试表，再通过实际迁移重建；随后才验证重复执行的幂等性。
 
 ### 防线
 
@@ -2699,7 +2699,7 @@ printData 先持久化 pending 日志；客户端仅在收到响应后保存 pri
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
 | 2026-07-29 | Project #1 / 仓库级库存余额与统一库存原语 | 首次执行余额服务测试 | 测试库保留了开发初期临时表，但测试未重建目标 schema。 |
-| 2026-08-18 | BeiMi-PHP#6 | SKU 报货回归调用商品维度保存 | 共享测试 schema 只截取水产迁移前 5 条语句，遗漏其后才使用的 `goods_supplier.sku_id` 最终结构。 |
+| 2026-08-18 | ChengXing-PHP#6 | SKU 报货回归调用商品维度保存 | 共享测试 schema 只截取水产迁移前 5 条语句，遗漏其后才使用的 `goods_supplier.sku_id` 最终结构。 |
 | 2026-10-01 | 客户送货功能接手修复 | 完整 PHPUnit 基线在默认分类初始化处报 `fields not exists:[sort]` | 旧防线只覆盖库存/SKU 表，商品分类仍手写简化 DDL；其余分类测试假设表已正确迁移。 |
 
 ## PIT-0003：临时 ThinkPHP App 污染 ORM 静态数据库状态
@@ -2708,7 +2708,7 @@ printData 先持久化 pending 日志；客户端仅在收到响应后保存 pri
 - 首次发生：2026-07-29
 - 最近发生：2026-07-29
 - 复发次数：0
-- 适用范围：`BeiMi-PHP` PHPUnit 中创建临时 `think\App` 并执行路由 dispatch 的契约测试
+- 适用范围：`ChengXing-PHP` PHPUnit 中创建临时 `think\App` 并执行路由 dispatch 的契约测试
 - 相关问题：PIT-0001
 
 ### 触发场景
@@ -2792,7 +2792,7 @@ ThinkPHP 在嵌套事务中依赖保存点。仓库余额服务的独立事务�
 - 2026-08-19 Ticket #10 扩展：变体交付与改派返回门店在取得稳定业务锁后仍只普通查询幂等事实，唯一键竞争异常统一在事务结束后按指纹重放；多商品变体交付按 `(sku_id, goods_id, warehouse_id, id)` 获取库存锁。新建趟次改为先锁报货单再普通查询活动分配，不再锁不存在的活动行间隙。`CustomerReportRouteContractTest::test_delivery_variant_and_return_actions_do_not_lock_absent_idempotency_keys()` 固定这些结构边界，双进程交付与改派竞态行为测试固定真实结果。
 - 2026-08-19 Ticket #11 扩展：销售结算事务改用 `FinanceService::addReceivableWithinTransaction()` / `reduceReceivableWithinTransaction()`，两个原语只以 Query Builder 锁定并更新客户、追加应收流水，不开启内层事务或调用 ORM 模型。`CustomerReportRouteContractTest::test_sales_settlement_uses_query_builder_receivable_primitives_inside_its_transaction()` 固定结算入口不得退回普通财务方法，并检查同事务原语不含 `Customer::` 或 `Db::transaction()`。
 - 2026-08-19 Ticket #11 锁序扩展：实际交付重量减少时仍先持有余额锁，再按 `(occurred_time,id)` 全局 FIFO 对全部负库存来源执行 `FOR UPDATE`；本单／本行优先级只能在来源全部锁定后于内存排序。`CustomerReportRouteContractTest::test_directed_sales_correction_locks_negative_sources_in_global_fifo_order_before_prioritizing_allocation()` 固定这一顺序，避免定向冲销把优先级下推到 SQL 后与普通入库形成反向锁序。
-- 2026-08-19 BeiMi-PHP #11 接线扩展：`FulfillmentTaskLogic::bill()` 保持 report→bookkeeping task 锁序，并只对 MySQL `1213`/`1205` 最多重试三次。`FulfillmentWorkflowTest::test_bill_retries_one_recoverable_task_lock_timeout_without_duplicate_side_effects()` 用第二连接持有记账任务锁 1.8 秒，断言主连接以 1 秒锁等待上限、在剩余持锁时间大于 1 秒时进入并跨过首次超时后成功；worker 设有有界终止和临时文件清理。
+- 2026-08-19 ChengXing-PHP #11 接线扩展：`FulfillmentTaskLogic::bill()` 保持 report→bookkeeping task 锁序，并只对 MySQL `1213`/`1205` 最多重试三次。`FulfillmentWorkflowTest::test_bill_retries_one_recoverable_task_lock_timeout_without_duplicate_side_effects()` 用第二连接持有记账任务锁 1.8 秒，断言主连接以 1 秒锁等待上限、在剩余持锁时间大于 1 秒时进入并跨过首次超时后成功；worker 设有有界终止和临时文件清理。
 - 架构防线：`WarehouseGoodsBalanceService` 明确提供 `reserveWithinTransaction()`、`reserveUpToWithinTransaction()`、`releaseWithinTransaction()` 与 `consumeReservedWithinTransaction()`；`CustomerReportLogic` 在外层事务内只调用这些入口，并以 Query Builder 写入主表、明细和预留记录。`CustomerReportPreferenceService::remember()` 用唯一键原子 upsert 保存建议数据，不加间隙锁。`transactionWithRetry()` 统一包裹提交外的编辑、补预留、取消与转换销售事务；明细按 `(goods_id, warehouse_id)` 排序后才触发库存原语。
 - 决策与知识：本记录及 `docs/adr/0001-客户报货库存边界.md`。
 
@@ -2802,11 +2802,11 @@ ThinkPHP 在嵌套事务中依赖保存点。仓库余额服务的独立事务�
 |---|---|---|---|
 | 2026-07-29 | Project #1 / 客户报货新链路 | 第 7 张并发提交验收 | 既有实现未区分外层事务与 ORM 隐式事务，也对不存在的幂等键和客户商品偏好键加悲观锁。 |
 | 2026-07-30 | 客户报货旧链路删除与标准销售单桥接 | 外层报货转换调用标准销售发布时重新使用 ORM `create()`，并按仓循环触发库存锁 | 原防线只覆盖报货主从表和直接库存原语，没有覆盖新接入的销售、库存流水、财务副作用，也没有对跨仓转换建立“先预锁全部商品”的结构契约。 |
-| 2026-08-18 | BeiMi-PHP #7 履约工票闭环 | 履约减量与未交货事务再次对尚不存在的幂等键执行 `FOR UPDATE`，并缺少 `1213`/`1205` 有界重试 | 原防线只约束 `CustomerReportLogic` 的提交、编辑、补预留、取消和转销售路径，未把新增的追加式履约变更入口纳入静态结构契约。 |
-| 2026-08-19 | BeiMi-PHP #8 自配送交付与真负库存 | 同交付键/同处理键竞争会读到旧快照；无余额交付重新使用 ORM `create()`；人工核销与普通入库形成来源→余额/余额→来源反向锁序 | 原防线已覆盖报货与履约减量，但没有把新增交付、负库存处理、余额缺行和普通入库交叉流程纳入统一结构与双进程防线，也没有要求成功返回必须来自事务后可见的追加事实。 |
-| 2026-08-19 | BeiMi-PHP #10 第三方与部分交付 | 变体交付和返回门店在稳定业务锁后重新对缺失幂等键执行 `FOR UPDATE`，返回门店唯一键竞争异常也没有事务后重放 | #8 防线只覆盖旧 `DeliveryInventoryLogic` 和负库存入口，新增写入口没有自动继承“缺失键普通查询 + 唯一键兜底 + 事务后重放”的结构契约。 |
-| 2026-08-19 | BeiMi-PHP #11 销售结算与版本快照 | 结算外层事务直接调用使用 ORM 锁定/更新客户的普通应收方法 | 原结构契约只枚举报货、履约、交付和负库存事务入口，没有要求新增结算模块必须使用显式 `*WithinTransaction` 财务原语。 |
-| 2026-08-19 | BeiMi-PHP #11 → BeiMi-ERP #11 接口接线 | 记账完成新增 report→task 写事务，但首次实现遇到 `1213`/`1205` 直接失败 | 原防线覆盖了交付、结算与财务写入口，却没有把新迁移职责后的 `FulfillmentTaskLogic::bill()` 纳入有界重试结构与可恢复锁等待行为测试。 |
+| 2026-08-18 | ChengXing-PHP #7 履约工票闭环 | 履约减量与未交货事务再次对尚不存在的幂等键执行 `FOR UPDATE`，并缺少 `1213`/`1205` 有界重试 | 原防线只约束 `CustomerReportLogic` 的提交、编辑、补预留、取消和转销售路径，未把新增的追加式履约变更入口纳入静态结构契约。 |
+| 2026-08-19 | ChengXing-PHP #8 自配送交付与真负库存 | 同交付键/同处理键竞争会读到旧快照；无余额交付重新使用 ORM `create()`；人工核销与普通入库形成来源→余额/余额→来源反向锁序 | 原防线已覆盖报货与履约减量，但没有把新增交付、负库存处理、余额缺行和普通入库交叉流程纳入统一结构与双进程防线，也没有要求成功返回必须来自事务后可见的追加事实。 |
+| 2026-08-19 | ChengXing-PHP #10 第三方与部分交付 | 变体交付和返回门店在稳定业务锁后重新对缺失幂等键执行 `FOR UPDATE`，返回门店唯一键竞争异常也没有事务后重放 | #8 防线只覆盖旧 `DeliveryInventoryLogic` 和负库存入口，新增写入口没有自动继承“缺失键普通查询 + 唯一键兜底 + 事务后重放”的结构契约。 |
+| 2026-08-19 | ChengXing-PHP #11 销售结算与版本快照 | 结算外层事务直接调用使用 ORM 锁定/更新客户的普通应收方法 | 原结构契约只枚举报货、履约、交付和负库存事务入口，没有要求新增结算模块必须使用显式 `*WithinTransaction` 财务原语。 |
+| 2026-08-19 | ChengXing-PHP #11 → ChengXing-ERP #11 接口接线 | 记账完成新增 report→task 写事务，但首次实现遇到 `1213`/`1205` 直接失败 | 原防线覆盖了交付、结算与财务写入口，却没有把新迁移职责后的 `FulfillmentTaskLogic::bill()` 纳入有界重试结构与可恢复锁等待行为测试。 |
 | 2026-09-07 | 财务第十批 | 逾期待办观察服务被外层确认事务调用 | 旧结构防线未包含新接入的财务观察服务，独立读取入口与确认原语未拆分。 |
 | 2026-09-08 | 财务第26批库内损耗 | 新增同事务库存流水入口却调用独立出库包装 | 原结构防线未覆盖新损耗写入口；新增同事务普通出库原语并用结构测试与真实业务回归共同保护。 |
 | 2026-09-08 | 财务第29批调拨成本承接 | 调拨外层事务仍调用独立仓库调拨事务 | 既有结构防线没有覆盖调拨；新增 `transferWithinTransaction`，对基线 `904c8b9` 的独立事务调用探针失败，现结构测试 1 test、6 assertions 通过。调入无效仓库时真实两仓实物与成本保持不变；调拨、仓库和成本专项 29 tests、219 assertions 通过。两侧流水共用一次发生时间，避免午夜被拆到不同截点；来源为 Matt Pocock / implement、tdd、diagnosing-bugs、prevent-repeat-pitfalls、code-review，防护后继续财务一期。 |
@@ -3036,7 +3036,7 @@ SNI 请求根路径和 `/index.php`，两者必须不再返回 404，才将发�
 - 首次发生：2026-07-31
 - 最近发生：2026-07-31
 - 复发次数：0
-- 适用范围：`BeiMi-PHP` 的平台菜单迁移、`public/platform` 静态前端发布及其部署验收
+- 适用范围：`ChengXing-PHP` 的平台菜单迁移、`public/platform` 静态前端发布及其部署验收
 - 相关问题：无
 
 ### 触发场景
@@ -3162,7 +3162,7 @@ JXC 路由与既有小程序个人信息路由使用了相同的 HTTP 方法和�
 - 首次发生：2026-08-02
 - 最近发生：2026-08-02
 - 复发次数：0
-- 适用范围：`BeiMi-PHP` 工作区的运行快照、压缩归档与 Git 暂存／推送入口
+- 适用范围：`ChengXing-PHP` 工作区的运行快照、压缩归档与 Git 暂存／推送入口
 - 相关问题：PIT-0008
 
 ### 触发场景
@@ -3466,7 +3466,7 @@ PHP `trim($value, $characterMask)` 的第二参数按字节集合处理，不理
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-18 | BeiMi-PHP#2 / BeiMi-ERP#3 | 测试账号预览 4 个 SKU 后保存失败 | 原权限测试只覆盖后台根管理员和菜单授权，没有覆盖小程序用户令牌与店铺 owner/admin 身份。 |
+| 2026-08-18 | ChengXing-PHP#2 / ChengXing-ERP#3 | 测试账号预览 4 个 SKU 后保存失败 | 原权限测试只覆盖后台根管理员和菜单授权，没有覆盖小程序用户令牌与店铺 owner/admin 身份。 |
 
 ## PIT-0021：并发测试子进程遗漏权威身份上下文
 
@@ -3509,7 +3509,7 @@ PHP `trim($value, $characterMask)` 的第二参数按字节集合处理，不理
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-18 | BeiMi-PHP#6 | 并发 SKU 预留验收 | 既有并发测试丢弃子进程 stderr，且 worker 没有完整身份上下文。 |
+| 2026-08-18 | ChengXing-PHP#6 | 并发 SKU 预留验收 | 既有并发测试丢弃子进程 stderr，且 worker 没有完整身份上下文。 |
 
 ## PIT-0022：默认工序惰性初始化使用先查后插
 
@@ -3552,7 +3552,7 @@ PHP `trim($value, $characterMask)` 的第二参数按字节集合处理，不理
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-18 | BeiMi-PHP#6 | 新租户首次并发报货 | PIT-0004 已保护库存事务和幂等键，但未覆盖履约任务依赖的默认工序惰性初始化。 |
+| 2026-08-18 | ChengXing-PHP#6 | 新租户首次并发报货 | PIT-0004 已保护库存事务和幂等键，但未覆盖履约任务依赖的默认工序惰性初始化。 |
 
 ## PIT-0023：服务端生成时间进入请求幂等指纹
 
@@ -3598,7 +3598,7 @@ PHP `trim($value, $characterMask)` 的第二参数按字节集合处理，不理
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-19 | BeiMi-PHP#10 | 同一自配送交付键由两个进程并发确认 | PIT-0004 已约束锁序、事务后重放和请求指纹比对，但没有约束指纹只能包含可稳定重放的客户端事实。 |
+| 2026-08-19 | ChengXing-PHP#10 | 同一自配送交付键由两个进程并发确认 | PIT-0004 已约束锁序、事务后重放和请求指纹比对，但没有约束指纹只能包含可稳定重放的客户端事实。 |
 
 ## PIT-0024：待审批版本草案覆盖当前权威销售单
 
@@ -3641,14 +3641,14 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 - 自动化防线：`tests/unit/SalesSettlementWorkflowTest.php::test_pending_v2_weight_proposal_never_overwrites_authoritative_v1_and_reject_restores_it()` 先形成 V1，再提交需审批的 V2，断言待审批详情仍展示 V1、草案仅从 `pending_proposal` 读取、拒绝后 V1 明细与金额不变。
 - 架构防线：`SalesSettlementLogic` 对已有正式版本的待审批分支只写追加式 action/todo；正式投影统一在批准或无需审批的正式化路径中应用，V2 拒绝路径不更新 `sales_order.update_time`。
-- 决策与知识：`E:\object\BeiMi\CONTEXT.md` 中“待确认销售结算”“销售单编辑”“销售结算幂等”和“销售单版本冲突”的冻结定义。
+- 决策与知识：`E:\object\ChengXing\CONTEXT.md` 中“待确认销售结算”“销售单编辑”“销售结算幂等”和“销售单版本冲突”的冻结定义。
 - 当前验证证据：回归测试在修复前稳定暴露 V1 明细被 V2 覆盖和拒绝动作改写 V1 `update_time`；修复后 `SalesSettlementWorkflowTest` 20 个测试、204 条断言通过，Standards/Spec 双轴最终复审均无 P0-P2。
 
 ### 发生记录
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-19 | BeiMi-PHP#11 | 正式 V1 提交带计费重量差的 V2 草案 | 首版结算测试覆盖待审批 V1 和正式版本幂等，但未覆盖已有正式版本上的待审批更正是否保持权威投影不变。 |
+| 2026-08-19 | ChengXing-PHP#11 | 正式 V1 提交带计费重量差的 V2 草案 | 首版结算测试覆盖待审批 V1 和正式版本幂等，但未覆盖已有正式版本上的待审批更正是否保持权威投影不变。 |
 
 ## PIT-0025：派生幂等键遗漏独立业务动作身份
 
@@ -3691,7 +3691,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-19 | BeiMi-PHP#11 | 同一来源两次合法减少实重产生相同余额差量 | 既有 PIT-0023 只禁止不稳定的服务端时间进入请求指纹，没有要求内部派生键必须包含独立业务动作身份。 |
+| 2026-08-19 | ChengXing-PHP#11 | 同一来源两次合法减少实重产生相同余额差量 | 既有 PIT-0023 只禁止不稳定的服务端时间进入请求指纹，没有要求内部派生键必须包含独立业务动作身份。 |
 
 ## PIT-0026：交付完成入口继续调用旧转销售链路
 
@@ -3738,7 +3738,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-19 | BeiMi-PHP#11 → BeiMi-ERP#11 接口接线 | 任务看板确认开单无法取得待结算销售单 ID | PHP #8 测试只验证交付创建 pending 身份和防止二次出库，却把后续 bill 拒绝固化为预期，没有断言主链路能继续进入销售结算。 |
+| 2026-08-19 | ChengXing-PHP#11 → ChengXing-ERP#11 接口接线 | 任务看板确认开单无法取得待结算销售单 ID | PHP #8 测试只验证交付创建 pending 身份和防止二次出库，却把后续 bill 拒绝固化为预期，没有断言主链路能继续进入销售结算。 |
 
 ## PIT-0027：跨版本业务计数降级为前端本机缓存
 
@@ -3795,7 +3795,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-19 | BeiMi-ERP#11 | V1 打印后编辑成 V2 或换设备时重打次数归零 | 既有输出测试只检查某一次纸票标签，没有覆盖同一销售单跨版本、跨设备的权威累计；前端契约使用人工 tenant fixture 掩盖了真实详情响应。 |
+| 2026-08-19 | ChengXing-ERP#11 | V1 打印后编辑成 V2 或换设备时重打次数归零 | 既有输出测试只检查某一次纸票标签，没有覆盖同一销售单跨版本、跨设备的权威累计；前端契约使用人工 tenant fixture 掩盖了真实详情响应。 |
 | 2026-10-25 | takeover-20261025-customer-refund-frontend-01 | 客户已建成功，但真实详情缺 tenant_id，原生资格检查拒绝回填 | 隔离前端夹具自行提供 tenant_id；既有HTTP只验证建档幂等，未把真实详情交给原生资格检查 |
 | 2026-11-02 | P15其他未处理事项逐页验收 | 声明有未处理事项后，真实review已有declared_has，但卡片漏字段，确认没有按钮仍可打开 | 既有防线未在真实HTTP回读上同时断言review与页面实际消费的card字段；服务端拒绝写入不能证明前端按钮已正确阻止 |
 | 2026-11-06 | 商品单位与历史成交价优化 | 正式成交快照已有单价，偏好查询未返回，前端测试却自行提供price并自动填价 | 模拟响应没有经过真实成交确认与偏好读取；前后端各自通过不能证明字段实际可取得 |
@@ -3812,7 +3812,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 - 原任务锚点：P15真实HTTP验收在`excluded_declared_unresolved_cannot_none`失败；完成本次投影修复与防护后，继续P16至P18，不重做已完成页面。
 - 已验证根因：`FinanceOpeningGuide::cards()`重建卡片时漏掉实际`review.declared_has`。真实HTTP回读中`categoryInfo.review.declared_has`为`true`，页面消费的`currentCard.declared_has`却为`undefined`；`index.vue`依赖后者禁用确认没有按钮。修复仅投影已有布尔事实，并按查看权限屏蔽受限卡片，不改声明写入、接口或数据库结构。
-- 自动防线：`BeiMi-uniapp/docs/ui-previews/remaining-preparation-20261102/implementation/remaining-http-client.mjs`的固定P15检查，经真实Page→API→HTTP声明有未处理事项，再重新GET，同时断言`categoryInfo.review.declared_has === true`和`currentCard.declared_has === true`；直接尝试确认没有仍由真实服务端拒绝，回读保留原声明，未解决事项继续阻止完成。不在适配器补卡片字段，不用合成投影替代该公开接线。
+- 自动防线：`ChengXing-uniapp/docs/ui-previews/remaining-preparation-20261102/implementation/remaining-http-client.mjs`的固定P15检查，经真实Page→API→HTTP声明有未处理事项，再重新GET，同时断言`categoryInfo.review.declared_has === true`和`currentCard.declared_has === true`；直接尝试确认没有仍由真实服务端拒绝，回读保留原声明，未解决事项继续阻止完成。不在适配器补卡片字段，不用合成投影替代该公开接线。
 - 已验证事实：首轮真实HTTP保留6项通过、声明投影及随后未执行项失败的红证据；最小修复后固定8项核心及2项权限／租户补充通过，Standards与Spec两轴确定发现均为0。最终同源重验同时确认91张现有业务表及旧档案金额比较未变；新建档案业务金额为零，授权范围、schema、范围外对照和权限均恢复，自有HTTP已停止。
 - 证据：`../../../.scratch/p10-p18-acceptance-20261102/excluded/http-first-red.json`与`../../../.scratch/p10-p18-acceptance-20261102/excluded/http-result.json`。三张本机未安装的旧收付款表单独列于`missingLegacyTables`，不计作已执行；当前正式资金表已经实际比较。
 - 未验证边界：本次只确认P15投影分支；原打印累计分支仍保持本条“防护中”状态，不据此宣称打印机、跨设备或原生平台验收通过。
@@ -3822,7 +3822,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 - 原任务锚点：商品单位交互、历史单价缺失诊断及新增商品审计；完成防护后继续三项修复的运行时验收，其他审计建议不扩入实施。
 - 已验证根因：偏好事实只记录单位和来源，`latest()`也只投影这些字段；单价实际保存在`finance_document.confirmed_result.lines`。前端用手写`pricing_preference.price`模拟响应，测试固化自动填价，遗漏了真实生产者根本不返回该字段。
 - 正确做法：偏好查询按租户、主客户、商品和SKU取得有效事实，再严格匹配确认快照中的交付明细与计价单位；只返回两位小数价格或`null`，保留真实零价。报货和结算展示日期及成交单来源，只有同单位、空白且可编辑时由用户明确采用。
-- 自动防线：`tests/unit/FinanceBusinessWorkflowTest.php`覆盖真实保存、提交、确认、同单多明细、缺失或错配快照、客户与租户隔离、失效绑定、更正及零价原因；`../BeiMi-uniapp/scripts/pricing-preference-contract.test.mjs`调用该隔离库测试，直接把`GoodsLogic::detail()`返回的偏好交给真实报货与结算页面方法，不在适配器补造价格。PHPUnit正常运行不输出夹具；契约测试只在显式测试环境变量下接收合成测试业务的查询结果。
+- 自动防线：`tests/unit/FinanceBusinessWorkflowTest.php`覆盖真实保存、提交、确认、同单多明细、缺失或错配快照、客户与租户隔离、失效绑定、更正及零价原因；`../ChengXing-uniapp/scripts/pricing-preference-contract.test.mjs`调用该隔离库测试，直接把`GoodsLogic::detail()`返回的偏好交给真实报货与结算页面方法，不在适配器补造价格。PHPUnit正常运行不输出夹具；契约测试只在显式测试环境变量下接收合成测试业务的查询结果。
 - 红绿证据：新增确认后偏好断言在修复前执行30条断言后因`null`不等于`35.00`失败；修复后原路径通过。两处前端自动填价和采用行为分别保留失败、通过记录；异常快照测试另捕获并修复宽松整数转换导致错配身份被接受。
 - 已验证事实：本轮历史价格分支已防护。相关后端回归55项、592断言通过；实际后端响应经两处前端消费者的跨仓库契约测试1项通过；前端相关回归111项、320和375像素宽度布局测试1项通过。需求复核发现采用零价后的报货载荷仍丢弃零价，补充“采用零价→构建提交载荷”红绿回归后关闭；最终规范与需求两轴未关闭发现均为0。最终小程序生产构建与全部产物检查通过。
 - 运行时验证：复用现有HBuilderX开发目录项目，经MCP点击基础单位并断言弹窗状态、默认单位、绑定和未修改标志；MCP截图只返回2×2像素，视觉步骤降级使用`computer-use / computer-use` Skill，已看到解释弹窗、新文案及示例，并实际关闭弹窗后确认状态不变。
@@ -3860,7 +3860,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 
 | 日期 | 任务或 Issue | 场景 | 原防线为何未阻止 |
 |---|---|---|---|
-| 2026-08-26 | BeiMi-ERP#11 终审 | 多子客户销售单在不同入口显示不同身份 | 原有打印回执测试保护版本累计，不覆盖来源排序与软删除回退。 |
+| 2026-08-26 | ChengXing-ERP#11 终审 | 多子客户销售单在不同入口显示不同身份 | 原有打印回执测试保护版本累计，不覆盖来源排序与软删除回退。 |
 
 ## PIT-0029：沙箱内命令不可见被误判为 Codegraph 安装缺失
 
@@ -3880,7 +3880,7 @@ pending，权威明细和金额却已经发生了副作用。代码缺少“草�
 - 首次发生：2026-08-27
 - 最近发生：2026-10-03
 - 复发次数：2
-- 适用范围：Codex 受限终端中对 `BeiMi-PHP`、`BeiMi-uniapp` 的 Codegraph 增量同步与新符号验证
+- 适用范围：Codex 受限终端中对 `ChengXing-PHP`、`ChengXing-uniapp` 的 Codegraph 增量同步与新符号验证
 - 相关问题：无
 
 ### 触发场景
@@ -3918,12 +3918,12 @@ Vue2 使用新文件、组件或顶层常量验证，不以 Options API 对象�
 
 - 可重复探针：只读查询 `.codegraph/codegraph.db` 的 `files`／`nodes` 表，要求 PHP 新类进入节点；前端目标文件的索引 `modified_at` 与磁盘时间一致、`errors` 为空，并能检索新增顶层常量或组件。
 - 运行防线：沙箱内解析不到用户级 CLI 时，先验证宿主机 `%APPDATA%\npm` 命令垫片，再在授权下进入每个已初始化子项目运行 `codegraph sync .`；全局 MCP 未固定该子项目 `--path` 时，不把无 pending 的查询结果等同于文件监听已覆盖该索引。禁止把权限隔离误报成安装丢失或擅自重建索引。
-- 2026-09-14：新增 `scripts/sync-codegraph.ps1`，显式解析项目路径、拒绝未初始化仓库，并在 PATH 查询失败后检查宿主用户 npm 垫片；实际执行增量同步和状态校验。前端使用 `-ProjectPath ../BeiMi-uniapp`。脚本不可见时须在宿主用户权限下运行，不得把沙箱视图当作安装检测结论。
+- 2026-09-14：新增 `scripts/sync-codegraph.ps1`，显式解析项目路径、拒绝未初始化仓库，并在 PATH 查询失败后检查宿主用户 npm 垫片；实际执行增量同步和状态校验。前端使用 `-ProjectPath ../ChengXing-uniapp`。脚本不可见时须在宿主用户权限下运行，不得把沙箱视图当作安装检测结论。
 - 自动化限制：仓库测试不能自行取得 Codex 沙箱外权限，当前无法把宿主机 CLI 可见性变成无人值守测试，因此本 PIT 保持“防护中”。
 - 决策与知识：本记录及用户级 `C:\Users\ASUS\.codex\AGENTS.md` 的 Codegraph 增量同步规则。
 - 验证结果：两个索引库 `quick_check=ok`；同步后 PHP 可检索 `PurchaseBatchLogic`，前端可检索 `purchaseBatchAPI` 及三个采购批次组件，目标 Vue 文件索引时间晚于修改时间且无解析错误。
 - 2026-09-14 复发：财务修复任务只查询无 pending 状态后把同步留为限制；宿主机确认 Codegraph 0.9.7，PHP 增量同步补入 19 个变化文件后可检索 `FinanceManagedScopeGuard`。原防线停留在操作约定，未提供能直接执行的宿主 CLI 解析与子项目同步入口。
-- 2026-10-03 复发：会话根目录为没有索引的 `E:\object\BeiMi`；默认 `codegraph_status` 明确返回未加载项目。指定 PHP `projectPath` 仅打开旧索引，工具实现 `mcp/tools.js::getCodeGraph()` 使用 `openSync()`，没有启动该子项目的监视器。PHP 索引及 WAL 停在 10 月 1 日，新增的 `TenantClosureService` 文件与符号查询均无结果。执行 `codegraph sync E:/object/BeiMi/BeiMi-PHP` 补入 20 个变化文件后，同一 MCP 查询立即能找到该类。此前未调用已有同步脚本，单靠无 pending 误判同步状态，原操作防线没有被执行。
+- 2026-10-03 复发：会话根目录为没有索引的 `E:\object\ChengXing`；默认 `codegraph_status` 明确返回未加载项目。指定 PHP `projectPath` 仅打开旧索引，工具实现 `mcp/tools.js::getCodeGraph()` 使用 `openSync()`，没有启动该子项目的监视器。PHP 索引及 WAL 停在 10 月 1 日，新增的 `TenantClosureService` 文件与符号查询均无结果。执行 `codegraph sync E:/object/ChengXing/ChengXing-PHP` 补入 20 个变化文件后，同一 MCP 查询立即能找到该类。此前未调用已有同步脚本，单靠无 pending 误判同步状态，原操作防线没有被执行。
 - 当前可执行防线：项目族根目录会话通过 `projectPath` 查询子索引时，先运行已有 `scripts/sync-codegraph.ps1 -ProjectPath <已初始化子项目>`；同步后以本次新增类或文件确认可检索。该脚本不负责启动持续监视器，因此后续编辑完成仍须同步；本次没有修改全局 MCP 配置，不能宣称永久解决自动监视问题。
 
 ### 发生记录
@@ -3949,7 +3949,7 @@ Vue2 使用新文件、组件或顶层常量验证，不以 Options API 对象�
 - 首次发生：2026-08-29
 - 最近发生：2026-10-09
 - 复发次数：2
-- 适用范围：`BeiMi-PHP` 中同时承担新建与编辑的 Workforce 保存场景，当前包括员工档案与执行工序
+- 适用范围：`ChengXing-PHP` 中同时承担新建与编辑的 Workforce 保存场景，当前包括员工档案与执行工序
 - 相关问题：无
 
 ### 触发场景
@@ -3999,7 +3999,7 @@ Vue2 使用新文件、组件或顶层常量验证，不以 Options API 对象�
 
 ### 防线
 
-- `scripts/test-finance.ps1` 固定恢复既有、仅监听本机 3307 的 `data-test` 实例，给予崩溃恢复 180 秒；拒绝不符合隔离配置的数据目录，自动解析实际 PHP，并保留 PHPUnit 失败退出码。`tests/bootstrap.php` 继续强制 `.env.testing`、`beimi_test_*` 库名和隔离标记。
+- `scripts/test-finance.ps1` 固定恢复既有、仅监听本机 3307 的 `data-test` 实例，给予崩溃恢复 180 秒；拒绝不符合隔离配置的数据目录，自动解析实际 PHP，并保留 PHPUnit 失败退出码。`tests/bootstrap.php` 继续强制 `.env.testing`、`chengxing_test_*` 库名和隔离标记。
 - `FinanceBusinessWorkflowTest::setUp` 从正式门店关系迁移抽取建表语句；跨店用例建立分店真实账户并复用同一导出命令验证撤权重取，另验证缩小范围的新命令可成功。
 - `test_purchase_todo_finds_exact_arrival_beyond_first_page_and_rechecks_scope_and_remaining_quantity` 经公开业务逻辑创建 21 笔到货，验证精确来源、异店与异供应商隔离、分次结算余量以及结清后不可选。
 
@@ -4117,12 +4117,12 @@ Vue2 使用新文件、组件或顶层常量验证，不以 Options API 对象�
 - 首次发生：2026-09-28
 - 最近发生：2026-09-28
 - 复发次数：0
-- 适用范围：`BeiMi-PHP` PHPUnit 启动保护、数据库行为测试与多进程测试子进程
+- 适用范围：`ChengXing-PHP` PHPUnit 启动保护、数据库行为测试与多进程测试子进程
 - 相关问题：PIT-0031（业务回归未执行到断言）
 
 ### 触发场景与根因
 
-PHPUnit 启动保护只允许本机 3307 的 `beimi_test_*` 数据库，但退货并发测试和租户隔离行为测试各自复制了一份守卫，只接受 `beimi_full_suite_*`。两个规则没有交集，导致这些测试在所有合法环境中都以 skipped、0 assertions 结束。并发子进程还自行初始化默认环境，绕过父进程的 `.env.testing` 保护；夹具同时缺少采购退货表、SKU 库存和供应商绑定，恢复执行后无法到达业务断言。
+PHPUnit 启动保护只允许本机 3307 的 `chengxing_test_*` 数据库，但退货并发测试和租户隔离行为测试各自复制了一份守卫，只接受 `chengxing_full_suite_*`。两个规则没有交集，导致这些测试在所有合法环境中都以 skipped、0 assertions 结束。并发子进程还自行初始化默认环境，绕过父进程的 `.env.testing` 保护；夹具同时缺少采购退货表、SKU 库存和供应商绑定，恢复执行后无法到达业务断言。
 
 ### 错误做法
 
@@ -4130,7 +4130,7 @@ PHPUnit 启动保护只允许本机 3307 的 `beimi_test_*` 数据库，但退�
 
 ### 正确做法与防线
 
-- `tests/support/IsolatedDatabaseGuard.php` 是启动阶段与运行阶段唯一的隔离库判定边界，同时只接受显式 TCP 地址 `127.0.0.1:3307`、`beimi_test_*`、`la_` 前缀、非空测试密码和显式隔离标记；拒绝可能绕过 TCP 端口限制的 `localhost` Unix socket 语义。
+- `tests/support/IsolatedDatabaseGuard.php` 是启动阶段与运行阶段唯一的隔离库判定边界，同时只接受显式 TCP 地址 `127.0.0.1:3307`、`chengxing_test_*`、`la_` 前缀、非空测试密码和显式隔离标记；拒绝可能绕过 TCP 端口限制的 `localhost` Unix socket 语义。
 - `tests/bootstrap.php` 与行为测试共用该守卫；启动保护已经放行而运行配置不一致时明确失败，不再静默跳过。并发子进程直接加载同一 bootstrap。
 - `IsolatedDatabaseGuardTest` 固定安全配置两种表示的一致性，并覆盖标记、库名、主机、端口、前缀和密码的拒绝路径。双 worker 测试使用文件 barrier，父进程确认两个子进程都就绪后同时放行，并在 `finally` 中回收进程和临时文件。
 - 退货行为夹具从正式迁移提取缺失表定义，并建立真实 SKU、仓库 SKU 余额和供应商绑定；财务写入失败改用测试租户专属 CHECK 约束注入，不再依赖开启 binary log 时需要 SUPER 权限的触发器。
@@ -4258,7 +4258,7 @@ PHPUnit 启动保护只允许本机 3307 的 `beimi_test_*` 数据库，但退�
 
 - 已验证根因：报货详情的 `issue_sales_document` 使用 `WorkforceLogic::hasPermission`，真实签发和 `sales_options` 使用 `FinanceAccess`。当有效权限快照只保留查看权时，详情投影仍按后台 root 放行开单，随后用 `can_revise` 拦截，返回“已入账的销售单请走正式更正”，与未入账且无开单权限的事实不符。
 - 防线：`CustomerReportLogic::actionStates()` 的开单能力统一使用 `FinanceAccess::has('settlement.bill')`；`CustomerReportSalesDocumentTest::test_shortage_detail_keeps_current_sales_contract_and_allows_pricing_before_delivery()` 从公开详情和签发方法验证缺货可提前开单、权限撤销后明确只读。重量差异能力通过 `sales_options.can_adjust_weight_quantity` 投影最高权限，真实提交继续执行既有重量、计件和差异原因校验。
-- 已验证事实：全销售单回归先出现 10 tests / 120 assertions / 1 failure（权限原因与实际身份不符）；统一权限来源后同一命令通过 10 tests / 120 assertions。公开路由回归通过 12 tests / 157 assertions。全部数据库行为只运行于守卫确认的 `127.0.0.1:3307`、`beimi_test_inventory`。
+- 已验证事实：全销售单回归先出现 10 tests / 120 assertions / 1 failure（权限原因与实际身份不符）；统一权限来源后同一命令通过 10 tests / 120 assertions。公开路由回归通过 12 tests / 157 assertions。全部数据库行为只运行于守卫确认的 `127.0.0.1:3307`、`chengxing_test_inventory`。
 - 独立复核：主执行者组织的 Standards 与 Spec 双轴复核均确认 PHP 权限和契约实现没有剩余问题。
 - 尚未验证：远端发布后的真实接口仍待用户更新服务后验证。
 - 后续建议：新增可操作投影继续调用对应写接口的权限来源，不能仅凭同名权限键认定两个授权器等价。
@@ -4416,7 +4416,7 @@ PHPUnit 启动保护只允许本机 3307 的 `beimi_test_*` 数据库，但退�
 
 自动化防线：6 项用例显式调用 `prepareLegacyOperatingStore()`，通过独立历史客户欠款建立既有经营场景；共享清理器只按两个测试租户及专用客户标识回收该夹具。仓库测试在前后按其他测试租户及 `WH-TENANT-B-%` 商品标识、专用仓库名清理商品、SKU、余额和仓库，并在原租户隔离用例中断言商品、SKU、仓库全部清除。未放宽生产准入、租户隔离或包装精度规则。
 
-已验证的事实：原 6 项稳定失败；补齐门店状态后 6 项通过，同时新清理断言在修复前失败（商品仍有 1 条）。补齐清理后，包含数量、仓库、旧业务准入和原跨租户断言的定向回归为 42 项、337 个断言通过。Standards 与 Spec 两轴只读审查均无发现。验证仅使用 bootstrap 守卫限定的 `127.0.0.1:3307`、`beimi_test_*` 隔离数据库。
+已验证的事实：原 6 项稳定失败；补齐门店状态后 6 项通过，同时新清理断言在修复前失败（商品仍有 1 条）。补齐清理后，包含数量、仓库、旧业务准入和原跨租户断言的定向回归为 42 项、337 个断言通过。Standards 与 Spec 两轴只读审查均无发现。验证仅使用 bootstrap 守卫限定的 `127.0.0.1:3307`、`chengxing_test_*` 隔离数据库。
 
 最终验证：后端全量 915 项、18,933 个断言全部通过；随后同一隔离库倒序执行上述 42 项，仍为 337 个断言全部通过。红测、清理红测、定向、全量和倒序日志分别保存在 `.scratch/existing-failures-20261016/` 的 `backend-red.log`、`backend-fixture-green-cleanup-red.log`、`backend-targeted-green.log`、`backend-all.log`、`backend-reverse.log`。已有索引增量同步 5 个修改文件后，新夹具方法可检索。
 
@@ -4767,7 +4767,7 @@ PHPUnit 启动保护只允许本机 3307 的 `beimi_test_*` 数据库，但退�
 
 ### 触发场景
 
-watcher在项目族根目录使用前端相对路径；结束记录在PHP目录重新计算`Path('../BeiMi-uniapp/...').resolve()`。本机对这个不存在的文件返回了包含`BeiMi-PHP/BeiMi`的错误路径，使结果字段与原派发不一致。
+watcher在项目族根目录使用前端相对路径；结束记录在PHP目录重新计算`Path('../ChengXing-uniapp/...').resolve()`。本机对这个不存在的文件返回了包含`ChengXing-PHP/ChengXing`的错误路径，使结果字段与原派发不一致。
 
 ### 根因
 
@@ -4868,7 +4868,7 @@ watcher在项目族根目录使用前端相对路径；结束记录在PHP目录�
 
 ### 根因
 
-来源准入分属两层：前端客户端消费 `BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST/SHA256`，PHP 的固定目标分支没有读取这对选择，继续把历史来源当作唯一当前来源。此前 advance 不属于该旧固定目标分支，其通过不能外推为供应商退款已支持当前清单。
+来源准入分属两层：前端客户端消费 `CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST/SHA256`，PHP 的固定目标分支没有读取这对选择，继续把历史来源当作唯一当前来源。此前 advance 不属于该旧固定目标分支，其通过不能外推为供应商退款已支持当前清单。
 
 ### 错误做法
 
@@ -4942,7 +4942,7 @@ watcher在项目族根目录使用前端相对路径；结束记录在PHP目录�
 
 - 详情先区分契约是否完整，再依据服务端当前权限与业务状态决定输入和提交；契约缺失必须给出可见原因和刷新入口，不以另一个导航按钮替代异常。
 - PHP 自动化防线：`CustomerReportSalesDocumentTest::test_shortage_detail_keeps_current_sales_contract_and_allows_pricing_before_delivery()` 通过真实详情和开单边界验证缺货状态仍返回完整新契约、允许有权人员提前开单、无权人员的字段为明确只读状态；路由继续由 `CustomerReportRouteContractTest` 验证。
-- 前端自动化防线：同轮 `BeiMi-uniapp` 的 `reportSalesContractError` 与 `scripts/customer-report-detail-page.test.mjs` 中“契约不完整时禁止新编辑与开单，不把允许动作当作完整接口”用例；数量辅助函数测试也覆盖缺失新版开单字段。实际运行服务仍须在用户更新后重新读取验证，不能用本地防线代替服务对齐。
+- 前端自动化防线：同轮 `ChengXing-uniapp` 的 `reportSalesContractError` 与 `scripts/customer-report-detail-page.test.mjs` 中“契约不完整时禁止新编辑与开单，不把允许动作当作完整接口”用例；数量辅助函数测试也覆盖缺失新版开单字段。实际运行服务仍须在用户更新后重新读取验证，不能用本地防线代替服务对齐。
 - 发布核对必须覆盖 `3a23724` 的完整提前开单调用链及 `20261114_000001_customer_report_sales_document.sql`，不能只上传详情控制器。本轮未发现可用 SSH 连接或具体发布脚本，未执行远端操作。
 
 ### 已验证事实、限制与后续建议

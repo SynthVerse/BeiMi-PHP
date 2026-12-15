@@ -13,7 +13,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/lib/MigrationSqlPreprocessor.php';
 
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 
 /**
  * Executes exactly one migration statement and releases every result set it produces.

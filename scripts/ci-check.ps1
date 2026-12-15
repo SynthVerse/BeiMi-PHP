@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    BeiMi JXC CI 代码质量检查脚本
+    ChengXing JXC CI 代码质量检查脚本
 .DESCRIPTION
     1. PHP 语法检查（扫描 app/ 下所有 .php 文件）
     2. 路由完整性检查（验证 jxc.php 路由引用的 Controller 存在）
@@ -369,7 +369,7 @@ function Invoke-ComposerAuditCheck {
 #  主流程
 # ════════════════════════════════════════════════════════════
 Write-Host ""
-Write-Host "=== BeiMi JXC CI Check ===" -ForegroundColor Cyan
+Write-Host "=== ChengXing JXC CI Check ===" -ForegroundColor Cyan
 
 if ($Quick) {
     # ── Quick 模式：仅语法检查 ──

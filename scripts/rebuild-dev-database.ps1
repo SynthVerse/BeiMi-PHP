@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    备份并重建本机 BeiMi 开发数据库。
+    备份并重建本机 ChengXing 开发数据库。
 .DESCRIPTION
     仅允许连接 127.0.0.1/localhost，并要求显式传入 -ConfirmRebuild、
     与 .env 完全一致的 -ExpectedDatabase，以及 APP_ENV=development。
@@ -18,7 +18,7 @@ param(
     [Parameter(Mandatory = $true)][string]$ExpectedDatabase,
     [switch]$SkipSeed,
     [string]$ConfigPath = '',
-    [string]$MySqlBin = 'E:\object\BeiMi\.local\mysql\mysql-8.4.10-winx64\bin',
+    [string]$MySqlBin = 'E:\object\ChengXing\.local\mysql\mysql-8.4.10-winx64\bin',
     [string]$PhpPath = 'C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe'
 )
 
@@ -75,7 +75,7 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($configJson)) {
 $config = $configJson | ConvertFrom-Json
 
 . $safetyScript
-Assert-BeimiDevelopmentDatabaseTarget `
+Assert-ChengXingDevelopmentDatabaseTarget `
     -ConfiguredDatabase ([string]$config.database) `
     -ExpectedDatabase $ExpectedDatabase `
     -RuntimeEnvironment ([string][Environment]::GetEnvironmentVariable('APP_ENV'))

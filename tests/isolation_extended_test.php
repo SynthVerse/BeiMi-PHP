@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 多租户扩展隔离测试
+ * ChengXing JXC 多租户扩展隔离测试
  * 覆盖店铺、订货单、销售退货单、审计日志、聚合汇总与统计接口
  * 使用方法：php tests/isolation_extended_test.php [BASE_URL]
  */
@@ -250,7 +250,7 @@ $runtime = new TestRuntime();
 $eventBaseTs = time() + 600;
 $windowStart = $eventBaseTs - 1;
 
-echo "=== BeiMi JXC 多租户扩展隔离测试 ===\n";
+echo "=== ChengXing JXC 多租户扩展隔离测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n";
 echo "开始时间: " . date('Y-m-d H:i:s') . "\n\n";
 

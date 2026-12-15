@@ -6232,8 +6232,8 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $detail = \app\api\jxc\logic\GoodsLogic::detail(['id' => $first['goods_id'], 'sku_id' => $first['sku_id'], 'main_customer_id' => $this->customerId]);
         self::assertNotFalse($detail, \app\api\jxc\logic\GoodsLogic::getError());
         self::assertSame($preference, $detail['pricing_preference']);
-        if (getenv('BEIMI_PRICING_CONTRACT_OUTPUT') === '1') {
-            echo "\nBEIMI_PRICING_PREFERENCE=" . json_encode($detail['pricing_preference'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE) . "\n";
+        if (getenv('CHENGXING_PRICING_CONTRACT_OUTPUT') === '1') {
+            echo "\nCHENGXING_PRICING_PREFERENCE=" . json_encode($detail['pricing_preference'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE) . "\n";
         }
         self::assertNull(\app\api\jxc\logic\FinanceSalesPricingPreference::latest($this->customerId + 1, $first['goods_id'], $first['sku_id']));
         self::assertNull(\app\api\jxc\logic\FinanceSalesPricingPreference::latest($this->customerId, $first['goods_id'] + 1, $first['sku_id']));

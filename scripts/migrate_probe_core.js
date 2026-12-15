@@ -13,7 +13,7 @@ function nodeDeps() {
   }
   return nodeDependencies;
 }
-const TARGET = 'beimi_r4_probe_20260726_plan020';
+const TARGET = 'chengxing_r4_probe_20260726_plan020';
 const LIKE = 'public/install/db/like.sql';
 const JXC = 'database/sql/jxc_phase1_schema.sql';
 const DEFAULT_GOODS_CATEGORY_MIGRATION = '20260809_000001_add_default_goods_category.sql';

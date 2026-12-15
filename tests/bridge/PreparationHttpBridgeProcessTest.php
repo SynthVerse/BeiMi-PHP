@@ -90,7 +90,7 @@ final class PreparationHttpBridgeProcessTest extends TestCase
             'reimbursement' => 'reimbursement-preparation-20261023/implementation/reimbursement-http-client-20261026.mjs',
             'expense_payable' => 'expense-payable-preparation-20261023/implementation/expense-payable-http-client-20261026.mjs',
             'deferred' => 'deferred-preparation-20261023/implementation/deferred-http-client-20261026.mjs'];
-        $client = dirname($root) . '/BeiMi-uniapp/docs/ui-previews/' . $clients[$target];
+        $client = dirname($root) . '/ChengXing-uniapp/docs/ui-previews/' . $clients[$target];
         self::assertSame(is_file($client) ? hash_file('sha256', $client) : null, $result['sourceFingerprints']['frontend-client']);
         self::assertSame($target, $result['target'] ?? 'payable');
         if ($target === 'advance') {
@@ -109,10 +109,10 @@ final class PreparationHttpBridgeProcessTest extends TestCase
             ];
             $decoded = [];
             foreach ($documents as $key => $document) {
-                $path = dirname($root) . '/BeiMi-uniapp/' . $document['path'];
+                $path = dirname($root) . '/ChengXing-uniapp/' . $document['path'];
                 self::assertSame($document['sha256'], hash_file('sha256', $path));
                 self::assertSame($document, $result[$key]);
-                self::assertSame($document['sha256'], $result['sourceFingerprints']['BeiMi-uniapp/' . $document['path']]);
+                self::assertSame($document['sha256'], $result['sourceFingerprints']['ChengXing-uniapp/' . $document['path']]);
                 $decoded[$key] = json_decode((string)file_get_contents($path), true, 64, JSON_THROW_ON_ERROR);
             }
             $historicalClientSha = '9d76cd8c19fa1a68060ce39233023d24360491e4c90e5ff9764d5b57a029f0dc';
@@ -158,7 +158,7 @@ final class PreparationHttpBridgeProcessTest extends TestCase
                     'sha256' => '7f45bb56b3e73fb9a7ce93edd4cdaad901aa13bbee10cdd9f1a4dacbac46811a', 'checks' => 30, 'sources' => 81, 'prefix' => 'expense-payable'],
             ][$target];
             $handoff = 'docs/ui-previews/' . $configuration['handoff'];
-            $handoffPath = dirname($root) . '/BeiMi-uniapp/' . $handoff;
+            $handoffPath = dirname($root) . '/ChengXing-uniapp/' . $handoff;
             $handoffHash = $configuration['sha256'];
             self::assertSame($handoffHash, hash_file('sha256', $handoffPath));
             $manifest = json_decode((string)file_get_contents($handoffPath), true, 64, JSON_THROW_ON_ERROR);
@@ -172,11 +172,11 @@ final class PreparationHttpBridgeProcessTest extends TestCase
             }
             self::assertCount($configuration['sources'], $expectedSources);
             self::assertSame($expectedSources, $result['frontendSourceWhitelist']);
-            self::assertSame($handoffHash, $result['sourceFingerprints']['BeiMi-uniapp/' . $handoff]);
+            self::assertSame($handoffHash, $result['sourceFingerprints']['ChengXing-uniapp/' . $handoff]);
             $allFrozen = true;
             foreach ($expectedSources as $path => $hash) {
-                $actual = hash_file('sha256', dirname($root) . '/BeiMi-uniapp/' . $path);
-                self::assertSame($actual, $result['sourceFingerprints']['BeiMi-uniapp/' . $path]);
+                $actual = hash_file('sha256', dirname($root) . '/ChengXing-uniapp/' . $path);
+                self::assertSame($actual, $result['sourceFingerprints']['ChengXing-uniapp/' . $path]);
                 $allFrozen = $allFrozen && $actual === $hash;
             }
             self::assertSame($allFrozen, array_column($result['checks'], 'passed', 'id')[$configuration['prefix'] . '-frozen-sources']);
@@ -241,7 +241,7 @@ final class PreparationHttpBridgeProcessTest extends TestCase
     public function test_context_goes_only_through_stdin_and_returns_allowlisted_result(): void
     {
         $result = PreparationHttpBridgeProcess::run($this->child('valid'), $this->context());
-        self::assertSame(['protocol' => 'beimi-preparation-http-bridge/v1', 'runId' => 'self-check',
+        self::assertSame(['protocol' => 'chengxing-preparation-http-bridge/v1', 'runId' => 'self-check',
             'passed' => true, 'checks' => [['id' => 'stdin-context', 'passed' => true]], 'requestCount' => 1], $result);
     }
 
@@ -313,7 +313,7 @@ final class PreparationHttpBridgeProcessTest extends TestCase
 
     private function context(): array
     {
-        return ['protocol' => 'beimi-preparation-http-bridge/v1', 'runId' => 'self-check',
+        return ['protocol' => 'chengxing-preparation-http-bridge/v1', 'runId' => 'self-check',
             'baseUrl' => 'http://127.0.0.1:1/api/', 'cutoffDate' => '2026-10-16',
             'actors' => ['owner' => ['actorType' => 'user', 'actorId' => 1, 'tenantId' => 2,
                 'token' => str_repeat('a1', 16)],

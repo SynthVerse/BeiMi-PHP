@@ -1,4 +1,4 @@
-function Assert-BeimiDevelopmentDatabaseTarget {
+function Assert-ChengXingDevelopmentDatabaseTarget {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$ConfiguredDatabase,
@@ -8,10 +8,10 @@ function Assert-BeimiDevelopmentDatabaseTarget {
 
     $allowedDevelopmentDatabases = @(
         'lantu',
-        'beimi_dev',
-        'beimi_local',
-        'beimi_test',
-        'beimi_test_inventory'
+        'chengxing_dev',
+        'chengxing_local',
+        'chengxing_test',
+        'chengxing_test_inventory'
     )
 
     if ([string]::IsNullOrWhiteSpace($ExpectedDatabase) -or $ConfiguredDatabase -cne $ExpectedDatabase) {
@@ -21,6 +21,6 @@ function Assert-BeimiDevelopmentDatabaseTarget {
         throw '拒绝执行：APP_ENV 必须显式设置为 development。'
     }
     if ($ConfiguredDatabase -cnotin $allowedDevelopmentDatabases) {
-        throw "拒绝执行：数据库 $ConfiguredDatabase 不在 BeiMi 开发库白名单中。"
+        throw "拒绝执行：数据库 $ConfiguredDatabase 不在 ChengXing 开发库白名单中。"
     }
 }

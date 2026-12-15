@@ -77,7 +77,7 @@ class UserLogic extends BaseLogic
         $user['has_auth'] = self::hasWechatAuth($userId);
         $user['version'] = config('project.version');
         $user->hidden(['password']);
-        return $user->toArray();
+        return $user->toArray() + (new \app\api\service\MiniappLoginCredentials())->status($userId);
     }
 
 

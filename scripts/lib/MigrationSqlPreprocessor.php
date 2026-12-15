@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace BeiMi\Migration;
+namespace ChengXing\Migration;
 
 final class MigrationSqlPreprocessor
 {

@@ -100,7 +100,7 @@ final class FinanceReportExports
     private static function workbook(array $report, array $export): string
     {
         $book = new Spreadsheet(); $book->removeSheetByIndex(0);
-        $book->getProperties()->setCreator('BeiMi')->setTitle(FinanceReports::TYPES[$report['report']])->setCreated((int)$export['create_time'])->setModified((int)$export['create_time']);
+        $book->getProperties()->setCreator('ChengXing')->setTitle(FinanceReports::TYPES[$report['report']])->setCreated((int)$export['create_time'])->setModified((int)$export['create_time']);
         $rows = [['报表', FinanceReports::TYPES[$report['report']]], ['门店编号', (string)$report['tenant_id']], ['统计期间', $report['period']], ['实际范围', $report['start_month'] . ' 至 ' . $report['end_month']],
             ['截止日期', $report['cutoff']], ['生成时间', $report['generated_at']], ['结果状态', $report['stage'] ? '阶段结果' : '已结月份原快照'],
             ['结账状态', self::closing($report['closing_status'])], ['原核验状态', $report['verification']['status'] === 'checked' ? '已核验' : '尚未完全核验'], ['导出记录编号', (string)$export['id']], ['依据校验值', $export['snapshot_hash']]];

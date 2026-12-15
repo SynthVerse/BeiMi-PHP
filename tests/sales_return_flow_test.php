@@ -1,8 +1,8 @@
 <?php
-namespace BeiMi\Tests\SalesReturn;
+namespace ChengXing\Tests\SalesReturn;
 
 /**
- * BeiMi JXC 销售退货单专项回归测试
+ * ChengXing JXC 销售退货单专项回归测试
  *
  * 覆盖销售退货对库存和客户应收的联动影响：
  * 进货入库 -> 销售出库 -> 退货入库 -> 编辑退货 -> 删除退货 -> 清理原单。
@@ -200,7 +200,7 @@ function goodsRow(int $goodsId, string $name, int|float $number, int|float $pric
     ];
 }
 
-echo "=== BeiMi JXC 销售退货单专项回归测试 ===\n";
+echo "=== ChengXing JXC 销售退货单专项回归测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n\n";
 
 $loginRes = httpRequest('POST', "{$BASE_URL}/api/user/login", [

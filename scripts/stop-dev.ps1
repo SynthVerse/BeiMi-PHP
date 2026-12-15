@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    停止 BeiMi JXC 本地开发环境（PHP 内置服务器 + MySQL）
+    停止 ChengXing JXC 本地开发环境（PHP 内置服务器 + MySQL）
 .DESCRIPTION
     1. 停止 PHP 内置服务器进程
     2. 停止 MySQL 进程（使用 mysqladmin shutdown）
@@ -13,12 +13,12 @@
 $ErrorActionPreference = 'Stop'
 
 # ── 配置 ──
-$mysqlBase    = 'E:\object\BeiMi\.local\mysql\mysql-8.4.8-winx64'
+$mysqlBase    = 'E:\object\ChengXing\.local\mysql\mysql-8.4.8-winx64'
 $mysqlAdmin   = Join-Path $mysqlBase 'bin\mysqladmin.exe'
 $phpPath      = 'C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe'
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ' BeiMi JXC 开发环境停止' -ForegroundColor Cyan
+Write-Host ' ChengXing JXC 开发环境停止' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 
 # ── 1. 停止 PHP 内置服务器 ──

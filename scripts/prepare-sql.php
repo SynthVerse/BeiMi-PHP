@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/lib/MigrationSqlPreprocessor.php';
 
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 
 $options = getopt('', ['input:', 'output:', 'prefix:']);
 $input = (string)($options['input'] ?? '');

@@ -1,10 +1,10 @@
-> **旧副本提示**：本文件位于 `BeiMi-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\BeiMi\docs\backend-implementation-plan.md`，后续仅按需同步关键提示。
+> **旧副本提示**：本文件位于 `ChengXing-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\ChengXing\docs\backend-implementation-plan.md`，后续仅按需同步关键提示。
 
-# BeiMi 进销存系统 —— 后端实施计划方案
+# ChengXing 进销存系统 —— 后端实施计划方案
 
 > **文档版本**：v1.0  
-> **目标项目**：BeiMi-PHP（ThinkPHP 8 + likeadmin 框架）  
-> **实施依据**：基于前端项目 BeiMi-uniapp 反推后端需求  
+> **目标项目**：ChengXing-PHP（ThinkPHP 8 + likeadmin 框架）  
+> **实施依据**：基于前端项目 ChengXing-uniapp 反推后端需求  
 > **文档定位**：面向后端开发团队，可直接执行的技术实施方案  
 > **校正日期**：2026-04-20  
 > **实施状态**：Phase 1-6 已完成，共 14 张表、81 条路由、16 个 Logic/Service 类  
@@ -19,7 +19,7 @@
 
 **背景**
 
-BeiMi-uniapp 前端项目已完成全部 UI 和业务逻辑开发，包含 11 个业务模块、75 个 API 接口的定义与调用。目前后端 BeiMi-PHP 项目仅有框架骨架和部分旧模块（用户订单、供应商订单），与前端定义的进销存业务接口存在严重不匹配。
+ChengXing-uniapp 前端项目已完成全部 UI 和业务逻辑开发，包含 11 个业务模块、75 个 API 接口的定义与调用。目前后端 ChengXing-PHP 项目仅有框架骨架和部分旧模块（用户订单、供应商订单），与前端定义的进销存业务接口存在严重不匹配。
 
 **目标**
 

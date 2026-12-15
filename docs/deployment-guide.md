@@ -1,10 +1,10 @@
-> **旧副本提示**：本文件位于 `BeiMi-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\BeiMi\docs\deployment-guide.md`，后续仅按需同步关键提示。
+> **旧副本提示**：本文件位于 `ChengXing-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\ChengXing\docs\deployment-guide.md`，后续仅按需同步关键提示。
 
-# BeiMi JXC 进销存 SaaS 系统 — 部署手册
+# ChengXing JXC 进销存 SaaS 系统 — 部署手册
 
 ## 1. 概述
 
-BeiMi JXC 是一套基于 **ThinkPHP 8 + likeadmin** 架构的进销存 SaaS 管理系统，支持多租户，涵盖商品管理、采购、销售、库存、财务等核心业务。
+ChengXing JXC 是一套基于 **ThinkPHP 8 + likeadmin** 架构的进销存 SaaS 管理系统，支持多租户，涵盖商品管理、采购、销售、库存、财务等核心业务。
 
 ### 1.1 系统架构
 
@@ -62,8 +62,8 @@ BeiMi JXC 是一套基于 **ThinkPHP 8 + likeadmin** 架构的进销存 SaaS 管
 ### 1.3 项目目录结构
 
 ```
-e:/object/BeiMi/
-├── BeiMi-PHP/                  # 后端项目（ThinkPHP 8）
+e:/object/ChengXing/
+├── ChengXing-PHP/                  # 后端项目（ThinkPHP 8）
 │   ├── app/                    # 应用目录（多应用模式）
 │   │   ├── api/                # 移动端 API
 │   │   ├── tenantapi/          # 租户端 API
@@ -81,7 +81,7 @@ e:/object/BeiMi/
 │   ├── vendor/                 # Composer 依赖
 │   ├── .env                    # 环境变量（不入版本控制）
 │   └── .example.env            # 环境变量模板
-├── BeiMi-uniapp/               # 前端 UniApp 项目
+├── ChengXing-uniapp/               # 前端 UniApp 项目
 ├── .local/mysql/               # 本地 MySQL（开发用）
 └── docs/                       # 文档
 ```
@@ -131,14 +131,14 @@ zip          # 压缩/解压（导出功能）
 ### 3.1 克隆代码
 
 ```bash
-git clone <仓库地址> e:/object/BeiMi
-cd e:/object/BeiMi
+git clone <仓库地址> e:/object/ChengXing
+cd e:/object/ChengXing
 ```
 
 ### 3.2 安装 PHP 依赖
 
 ```bash
-cd e:/object/BeiMi/BeiMi-PHP
+cd e:/object/ChengXing/ChengXing-PHP
 composer install
 ```
 
@@ -273,7 +273,7 @@ php tests/smoke_test.php
 server {
     listen 80;
     server_name your-domain.com;
-    root /var/www/beimi/BeiMi-PHP/public;
+    root /var/www/chengxing/ChengXing-PHP/public;
     index index.php;
 
     # 主路由规则
@@ -334,8 +334,8 @@ server {
 ### 4.3 PHP-FPM 配置建议
 
 ```ini
-; /etc/php/8.2/fpm/pool.d/beimi.conf
-[beimi]
+; /etc/php/8.2/fpm/pool.d/chengxing.conf
+[chengxing]
 user = www-data
 group = www-data
 listen = /run/php/php8.2-fpm.sock
@@ -586,8 +586,8 @@ deploy:
 
 ```ini
 [mysqld]
-basedir=E:/object/BeiMi/.local/mysql/mysql-8.4.8-winx64
-datadir=E:/object/BeiMi/.local/mysql/data
+basedir=E:/object/ChengXing/.local/mysql/mysql-8.4.8-winx64
+datadir=E:/object/ChengXing/.local/mysql/data
 port=3306
 bind-address=127.0.0.1
 character-set-server=utf8mb4
@@ -601,8 +601,8 @@ sql_mode=STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION
 
 ```powershell
 # 启动
-& "E:\object\BeiMi\.local\mysql\mysql-8.4.8-winx64\bin\mysqld.exe" --defaults-file="E:\object\BeiMi\.local\mysql\my.ini"
+& "E:\object\ChengXing\.local\mysql\mysql-8.4.8-winx64\bin\mysqld.exe" --defaults-file="E:\object\ChengXing\.local\mysql\my.ini"
 
 # 停止
-& "E:\object\BeiMi\.local\mysql\mysql-8.4.8-winx64\bin\mysqladmin.exe" -u root -p shutdown
+& "E:\object\ChengXing\.local\mysql\mysql-8.4.8-winx64\bin\mysqladmin.exe" -u root -p shutdown
 ```

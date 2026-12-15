@@ -21,7 +21,7 @@ final class FulfillmentProcessConsistencyTest extends TestCase
     {
         parent::setUp();
         $connection = config('database.connections.' . config('database.default'));
-        self::assertTrue(IsolatedDatabaseGuard::acceptsConnection($connection), '必须是 127.0.0.1:3307 / beimi_test_* 隔离库');
+        self::assertTrue(IsolatedDatabaseGuard::acceptsConnection($connection), '必须是 127.0.0.1:3307 / chengxing_test_* 隔离库');
         $this->prepareCustomerReportRequestContext();
         $this->ensureCustomerReportTables();
         $this->cleanCustomerReportData();

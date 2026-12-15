@@ -9,8 +9,8 @@ final class PreparationCurrentHttpSource
 {
     public static function requested(): bool
     {
-        return getenv('BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST') !== false
-            || getenv('BEIMI_PREPARATION_HTTP_SOURCE_SHA256') !== false;
+        return getenv('CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST') !== false
+            || getenv('CHENGXING_PREPARATION_HTTP_SOURCE_SHA256') !== false;
     }
 
     public static function forTarget(string $target, string $frontendRoot, string $nodeBinary, array $expectedIds): array
@@ -18,8 +18,8 @@ final class PreparationCurrentHttpSource
         $deny = static function (): never { throw new \RuntimeException('bridge_current_source_invalid'); };
         $remaining = in_array($target, ['equipment', 'equipment_refund', 'transit', 'unclaimed', 'recovery', 'excluded', 'capital', 'loan', 'supplier_advance'], true);
         if (!$remaining && !in_array($target, ['supplier_refund', 'salary', 'reimbursement', 'expense_payable', 'deferred', 'expense_refund'], true)) { $deny(); }
-        $manifestPath = (string)getenv('BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST');
-        $manifestSha = (string)getenv('BEIMI_PREPARATION_HTTP_SOURCE_SHA256');
+        $manifestPath = (string)getenv('CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST');
+        $manifestSha = (string)getenv('CHENGXING_PREPARATION_HTTP_SOURCE_SHA256');
         if (!is_file($nodeBinary) || !is_file($manifestPath) || preg_match('/^[a-f0-9]{64}$/D', $manifestSha) !== 1) { $deny(); }
         $bytes = file_get_contents($manifestPath);
         if ($bytes === false || !hash_equals($manifestSha, hash('sha256', $bytes))) { $deny(); }

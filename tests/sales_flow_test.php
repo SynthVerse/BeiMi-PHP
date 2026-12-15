@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 销售单闭环测试
+ * ChengXing JXC 销售单闭环测试
  * 验证销售单创建-编辑-删除全流程中库存和应收的精确联动
  * 使用方法：php tests/sales_flow_test.php [BASE_URL]
  */
@@ -193,7 +193,7 @@ function bc2($value): string
 // 开始测试
 // ══════════════════════════════════════════════
 
-echo "=== BeiMi JXC 销售单闭环测试 ===\n";
+echo "=== ChengXing JXC 销售单闭环测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n\n";
 
 // ─────────────────────────────────────────────

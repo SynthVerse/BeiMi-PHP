@@ -24,11 +24,11 @@ function run(executable, args, options = {}) {
 const projectRoot = path.resolve(__dirname, '..');
 const rebuildScript = path.join(__dirname, 'rebuild-dev-database.ps1');
 const prefix = 'tenantx_';
-const mysqlBin = process.env.BEIMI_MYSQL_BIN || 'E:\\object\\BeiMi\\.local\\mysql\\mysql-8.4.10-winx64\\bin';
+const mysqlBin = process.env.CHENGXING_MYSQL_BIN || 'E:\\object\\ChengXing\\.local\\mysql\\mysql-8.4.10-winx64\\bin';
 const mysql = path.join(mysqlBin, 'mysql.exe');
 const mysqldump = path.join(mysqlBin, 'mysqldump.exe');
-const php = process.env.BEIMI_PHP_PATH || 'C:\\Users\\ASUS\\AppData\\Local\\Programs\\PHP\\8.2\\php.exe';
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'beimi-nondefault-prefix-'));
+const php = process.env.CHENGXING_PHP_PATH || 'C:\\Users\\ASUS\\AppData\\Local\\Programs\\PHP\\8.2\\php.exe';
+const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'chengxing-nondefault-prefix-'));
 const clientDefaults = path.join(tempDirectory, 'mysql.cnf');
 const configPath = path.join(tempDirectory, 'rebuild.env');
 
@@ -48,7 +48,7 @@ const targetDatabase = String(database.DATABASE || '');
 
 assert(['127.0.0.1', 'localhost'].includes(host), 'integration_test_requires_local_test_host');
 assert(port === '3307', 'integration_test_requires_isolated_test_port');
-assert(/^beimi_test_[A-Za-z0-9_]+$/.test(targetDatabase), 'integration_test_requires_named_test_database');
+assert(/^chengxing_test_[A-Za-z0-9_]+$/.test(targetDatabase), 'integration_test_requires_named_test_database');
 assert(fs.existsSync(mysql), 'mysql_client_missing');
 assert(fs.existsSync(mysqldump), 'mysqldump_binary_missing');
 assert(fs.existsSync(php), 'php_binary_missing');

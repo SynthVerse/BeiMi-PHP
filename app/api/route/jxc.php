@@ -2,16 +2,21 @@
 
 use think\facade\Route;
 
-Route::post('user/login', 'jxc.Auth/login');
+Route::post('user/login', 'MiniappCredential/login');
 Route::post('user/mnpLogin', 'login/mnpLogin');
 // 小程序既有个人信息入口必须使用普通用户控制器及其 token 校验。
 Route::get('user/info', 'User/info')
     ->middleware(\app\api\http\middleware\LoginMiddleware::class);
+Route::group('user/credentials', function () {
+    Route::post('setup', 'MiniappCredential/setup');
+    Route::post('changePassword', 'MiniappCredential/changePassword');
+    Route::post('resetByWechat', 'MiniappCredential/resetByWechat');
+})->middleware(\app\api\http\middleware\LoginMiddleware::class);
 
 // 新用户开店入口允许已登录但尚无本人店铺的用户访问。
 Route::group('', function () {
     Route::get('jxc/auth/info', 'jxc.Auth/info');
-    Route::post('user/logout', 'jxc.Auth/logout');
+    Route::post('user/logout', 'login/logout');
     Route::get('user/store/status', 'jxc.Store/status');
     Route::get('user/store/closure/status', 'jxc.Store/closureStatus');
     Route::post('user/store/closure/retry', 'jxc.Store/retryClosure');

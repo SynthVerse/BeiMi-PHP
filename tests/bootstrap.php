@@ -28,7 +28,7 @@ if (!is_file($testingEnvFile)) {
 
 $testingEnv = parse_ini_file($testingEnvFile, true, INI_SCANNER_RAW) ?: [];
 if (!\tests\support\IsolatedDatabaseGuard::acceptsEnvironment($testingEnv)) {
-    fwrite(STDERR, "Refusing PHPUnit: require TCP MySQL at 127.0.0.1:3307, a beimi_test_* database, the la_ prefix, a non-empty test password, and an explicit isolated marker.\n");
+    fwrite(STDERR, "Refusing PHPUnit: require TCP MySQL at 127.0.0.1:3307, a chengxing_test_* database, the la_ prefix, a non-empty test password, and an explicit isolated marker.\n");
     exit(1);
 }
 
@@ -38,11 +38,11 @@ if (!\tests\support\IsolatedDatabaseGuard::acceptsEnvironment($testingEnv)) {
 try {
     $databaseLease = \tests\support\IsolatedDatabaseGuard::acquireLease(
         (string)$testingEnv['DATABASE']['DATABASE'], $rootPath . '.scratch/phpunit-leases',
-        getenv('BEIMI_PHPUNIT_LEASE_KEY') ?: null, $databaseLeaseToken
+        getenv('CHENGXING_PHPUNIT_LEASE_KEY') ?: null, $databaseLeaseToken
     );
     if (is_resource($databaseLease)) {
-        putenv('BEIMI_PHPUNIT_LEASE_KEY=' . $databaseLeaseToken);
-        $_SERVER['BEIMI_PHPUNIT_LEASE_KEY'] = $databaseLeaseToken;
+        putenv('CHENGXING_PHPUNIT_LEASE_KEY=' . $databaseLeaseToken);
+        $_SERVER['CHENGXING_PHPUNIT_LEASE_KEY'] = $databaseLeaseToken;
     }
 } catch (\RuntimeException $error) {
     if (PHP_SAPI === 'cli-server' && isset($goodsTrace)) {

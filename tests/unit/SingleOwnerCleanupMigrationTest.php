@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace tests\unit;
 
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 use PDO;
 use PHPUnit\Framework\TestCase;
 

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = 'E:\object\BeiMi\.local\mysql\my-dev-lantu.ini',
+    [string]$ConfigPath = 'E:\object\ChengXing\.local\mysql\my-dev-lantu.ini',
     [int]$Port = 3306
 )
 

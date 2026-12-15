@@ -17,19 +17,19 @@
 
 批准目标为：
 
-`E:/object/BeiMi/BeiMi-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json`
+`E:/object/ChengXing/ChengXing-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json`
 
 原`runtime-claim-arm-01-result.json`的`conditionEvidence.path`却是：
 
-`E:/object/BeiMi/BeiMi-PHP/BeiMi/BeiMi-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json`
+`E:/object/ChengXing/ChengXing-PHP/ChengXing/ChengXing-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json`
 
 这是本轮必须更正的结果元数据错误。原结果SHA仍为`ae0be29b1425ae61fadaa81a2b3fa95711de305ecf79d81abcc1e716dca2f3a4`，原结果、watch日志、原闭环文档及被接受ready均未覆盖。
 
 ### 原watcher与结束记录分别做了什么
 
-原始rollout在`2026-10-26T15:48:04.026Z`的调用`call_d98fb77122914117a55079765ec4b9b5`指定workdir为`E:/object/BeiMi`。watcher直接检查`Path('BeiMi-uniapp/docs/.../native-claim-consumer-ready.json').exists()`，没有调用`resolve()`。按这个调用及cwd，其目标是批准路径；本轮按同样表达式和cwd复算也一致。没有证据支持将它直接定性为“watcher检查了结果里的错误目录”。
+原始rollout在`2026-10-26T15:48:04.026Z`的调用`call_d98fb77122914117a55079765ec4b9b5`指定workdir为`E:/object/ChengXing`。watcher直接检查`Path('ChengXing-uniapp/docs/.../native-claim-consumer-ready.json').exists()`，没有调用`resolve()`。按这个调用及cwd，其目标是批准路径；本轮按同样表达式和cwd复算也一致。没有证据支持将它直接定性为“watcher检查了结果里的错误目录”。
 
-结束记录调用`call_1e33826ff43b40e1befff66d84118f77`在`2026-10-26T16:09:39.667Z`指定PHP目录，使用`Path('../BeiMi-uniapp/...').resolve()`填路径字段。本轮在相同目录稳定复现：`abspath`是正确路径，`resolve/realpath`却生成了上述错误串。原表达式的四cwd回归也失败。缺陷是结束记录重新解析路径，缺少同一批准绝对路径的绑定；底层Windows／沙箱原因未验证。
+结束记录调用`call_1e33826ff43b40e1befff66d84118f77`在`2026-10-26T16:09:39.667Z`指定PHP目录，使用`Path('../ChengXing-uniapp/...').resolve()`填路径字段。本轮在相同目录稳定复现：`abspath`是正确路径，`resolve/realpath`却生成了上述错误串。原表达式的四cwd回归也失败。缺陷是结束记录重新解析路径，缺少同一批准绝对路径的绑定；底层Windows／沙箱原因未验证。
 
 23条旧watch行均记录`fileExists=false`，但没有记录cwd及实际绝对路径。这些行与原工具调用共同支持“按指定cwd的监听调用报告23次未观察到”，不能单凭行内容证明每次检查的绝对路径，更不能证明文件持续不存在或从未短暂生成。原结果的错误路径字段不再作为批准目标不存在的证据。
 
@@ -63,4 +63,4 @@ Standards轴无确定违规或必要的smell建议；Spec轴无确定遗漏、�
 
 后续派发使用批准的绝对路径并复用统一入口，逐次保存其公开观察行。PIT-0111记录此防线；不通过创建错误目录或复制前端文件掩盖问题。
 
-证据目录：`BeiMi-PHP/.local/final-runtime-backend-20261026`。机器更正审计为`runtime-claim-arm-01-path-review.json`；原调用摘录、原表达式复现、四cwd当前观察、红绿日志、独立复核和Codegraph状态随该审计列出SHA。原`runtime-claim-arm-01-result.json`与原闭环文档继续保留，仅路径结论按本更正解释。
+证据目录：`ChengXing-PHP/.local/final-runtime-backend-20261026`。机器更正审计为`runtime-claim-arm-01-path-review.json`；原调用摘录、原表达式复现、四cwd当前观察、红绿日志、独立复核和Codegraph状态随该审计列出SHA。原`runtime-claim-arm-01-result.json`与原闭环文档继续保留，仅路径结论按本更正解释。

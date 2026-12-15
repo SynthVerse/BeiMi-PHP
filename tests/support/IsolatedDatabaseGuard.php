@@ -6,7 +6,7 @@ namespace tests\support;
 
 final class IsolatedDatabaseGuard
 {
-    private const DATABASE_PATTERN = '/^beimi_test_[a-z0-9_]+$/i';
+    private const DATABASE_PATTERN = '/^chengxing_test_[a-z0-9_]+$/i';
 
     /** @return resource|false false 表示属于持锁执行者的受控子进程。 */
     public static function acquireLease(string $database, string $directory, ?string $inheritedToken = null, ?string &$leaseToken = null)

@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 性能基准测试脚本
+ * ChengXing JXC 性能基准测试脚本
  * 纯 PHP + cURL，不依赖任何外部库
  *
  * 使用方法：
@@ -592,7 +592,7 @@ function scenario_concurrent_pay(string $baseUrl, string $token, string $prefix,
 // 主流程
 // ─────────────────────────────────────────────
 
-echo "=== BeiMi JXC 性能基准测试 ===\n";
+echo "=== ChengXing JXC 性能基准测试 ===\n";
 echo "日期: " . date('Y-m-d') . "\n";
 echo "环境: PHP " . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . " / MySQL 8.4 / Windows\n";
 echo "后端: {$BASE_URL}\n\n";

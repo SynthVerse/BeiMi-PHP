@@ -1,8 +1,8 @@
 <?php
-namespace BeiMi\Tests\PurchaseReturn;
+namespace ChengXing\Tests\PurchaseReturn;
 
 /**
- * BeiMi JXC 采购退货 P0 回归测试
+ * ChengXing JXC 采购退货 P0 回归测试
  *
  * 覆盖：原进货单必选、采购退货创建、累计超退、库存出库、应付冲减流水类型、
  * 原进货单 return_status、详情 goods 字段、删除回滚。
@@ -96,7 +96,7 @@ function pr_find_goods_row(array $response, int $goodsId): ?array
     return null;
 }
 
-echo "=== BeiMi JXC 采购退货 P0 回归测试 ===\n";
+echo "=== ChengXing JXC 采购退货 P0 回归测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n\n";
 
 $loginRes = \login_default_admin($BASE_URL);

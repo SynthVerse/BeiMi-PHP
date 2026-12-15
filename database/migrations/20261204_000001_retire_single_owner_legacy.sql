@@ -18,6 +18,6 @@ DROP TABLE IF EXISTS `{{prefix}}work_process`;
 SET @exists := (SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{{prefix}}purchase_plan_sheet' AND COLUMN_NAME = 'print_permission');
 SET @ddl := IF(@exists > 0, 'ALTER TABLE `{{prefix}}purchase_plan_sheet` DROP COLUMN `print_permission`', 'SELECT 1');
-PREPARE beimi_single_owner_stmt FROM @ddl;
-EXECUTE beimi_single_owner_stmt;
-DEALLOCATE PREPARE beimi_single_owner_stmt;
+PREPARE chengxing_single_owner_stmt FROM @ddl;
+EXECUTE chengxing_single_owner_stmt;
+DEALLOCATE PREPARE chengxing_single_owner_stmt;

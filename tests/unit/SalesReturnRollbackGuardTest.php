@@ -7,7 +7,7 @@ namespace tests\unit;
 use app\api\jxc\logic\PurchaseReturnOrderLogic;
 use app\api\jxc\logic\SalesReturnOrderLogic;
 use app\api\jxc\logic\SupplyOrderLogic;
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use tests\support\IsolatedDatabaseGuard;
@@ -852,9 +852,9 @@ try {
         'error' => $class::getError(),
         'return_data' => $class::getReturnData(),
     ];
-    echo 'BEIMI_JSON:' . json_encode($response, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    echo 'CHENGXING_JSON:' . json_encode($response, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 } catch (\Throwable $e) {
-    echo 'BEIMI_JSON:' . json_encode([
+    echo 'CHENGXING_JSON:' . json_encode([
         'ok' => false,
         'exception' => get_class($e) . ': ' . $e->getMessage(),
     ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -863,7 +863,7 @@ try {
 PHP;
         $payloads = [$firstParams, $secondParams];
         $running = [];
-        $barrier = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'beimi-concurrency-' . bin2hex(random_bytes(12));
+        $barrier = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'chengxing-concurrency-' . bin2hex(random_bytes(12));
         self::assertTrue(mkdir($barrier, 0700), 'The concurrency barrier directory must be created.');
         try {
             foreach ($payloads as $workerId => $params) {
@@ -937,7 +937,7 @@ PHP;
                 fclose($entry['pipes'][2]);
                 proc_close($entry['process']);
                 self::assertSame(0, $entry['exit_code'], trim((string)$stderr) ?: trim((string)$stdout));
-                $marker = strrpos((string)$stdout, 'BEIMI_JSON:');
+                $marker = strrpos((string)$stdout, 'CHENGXING_JSON:');
                 self::assertNotFalse($marker, "Child output did not contain a result marker: {$stdout} {$stderr}");
                 $decoded = json_decode(substr((string)$stdout, (int)$marker + 11), true, 512, JSON_THROW_ON_ERROR);
                 self::assertIsArray($decoded);
@@ -1089,7 +1089,7 @@ PHP;
 
     private static function safeConstraintName(string $label): string
     {
-        $name = 'chk_beimi_' . $label . '_' . bin2hex(random_bytes(8));
+        $name = 'chk_chengxing_' . $label . '_' . bin2hex(random_bytes(8));
         self::assertLessThanOrEqual(64, strlen($name));
         self::assertMatchesRegularExpression('/^[A-Za-z0-9_]+$/', $name);
         return $name;

@@ -6,7 +6,7 @@
     failOnWarning="true"
 >
     <testsuites>
-        <testsuite name="BeiMi Unit Tests">
+        <testsuite name="ChengXing Unit Tests">
             <directory suffix="Test.php">tests/unit</directory>
         </testsuite>
     </testsuites>

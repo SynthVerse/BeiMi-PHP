@@ -24,7 +24,7 @@ CREATE TABLE `{{prefix}}purchase_return_order` (`id` int NOT NULL);
 ALTER TABLE `{{prefix}}supply_order` ADD COLUMN `return_status` tinyint NOT NULL DEFAULT 0;
 SQL;
 
-        $prepared = \BeiMi\Migration\MigrationSqlPreprocessor::prepare($sql, 'tenantx_');
+        $prepared = \ChengXing\Migration\MigrationSqlPreprocessor::prepare($sql, 'tenantx_');
 
         self::assertSame(
             <<<'SQL'
@@ -42,7 +42,7 @@ SQL,
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Unresolved migration template placeholder: {{schema}}');
 
-        \BeiMi\Migration\MigrationSqlPreprocessor::prepare(
+        \ChengXing\Migration\MigrationSqlPreprocessor::prepare(
             'CREATE TABLE `{{prefix}}orders` (`source` varchar(32) DEFAULT \'{{schema}}\');',
             'tenantx_'
         );
@@ -53,7 +53,7 @@ SQL,
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Invalid database table prefix');
 
-        \BeiMi\Migration\MigrationSqlPreprocessor::prepare(
+        \ChengXing\Migration\MigrationSqlPreprocessor::prepare(
             'CREATE TABLE `{{prefix}}orders` (`id` int NOT NULL);',
             'tenant`; DROP TABLE users; --'
         );
@@ -91,7 +91,7 @@ SQL,
         $migration = (string)file_get_contents(
             $root . '/database/migrations/20260809_000001_add_default_goods_category.sql'
         );
-        $prepared = \BeiMi\Migration\MigrationSqlPreprocessor::prepare($migration, 'tenantx_');
+        $prepared = \ChengXing\Migration\MigrationSqlPreprocessor::prepare($migration, 'tenantx_');
         $freshInstall = (string)file_get_contents($root . '/public/install/db/like.sql');
 
         self::assertStringContainsString('ALTER TABLE `tenantx_tenant_goodscat`', $prepared);
@@ -109,7 +109,7 @@ SQL,
         $migration = (string)file_get_contents(
             $root . '/database/migrations/20260809_000002_add_goods_maintenance_permission.sql'
         );
-        $prepared = \BeiMi\Migration\MigrationSqlPreprocessor::prepare($migration, 'tenantx_');
+        $prepared = \ChengXing\Migration\MigrationSqlPreprocessor::prepare($migration, 'tenantx_');
 
         self::assertStringNotContainsString('{{prefix}}', $prepared);
         self::assertStringContainsString('INSERT INTO `tenantx_tenant_system_menu`', $prepared);

@@ -69,7 +69,7 @@ ID校验拒绝浮点、布尔、负值、零、尾随字符、非规范数字文
 - 初始红测5例／284断言，4处失败；仅补投影后的supplier来源守卫红测1例／160断言，异常draft改挂仍被接受。两轮证据均保留。
 - 专项绿测5例／629断言通过；完整 `PreparationHttpWorkflowTest` 回归36例／2300断言、524次真实TCP HTTP请求、exit0，已包含专项5例，不重复累加。此层使用生产路由、鉴权和测试库，尚不是供应商退款真实前端客户端联合。
 - 独立Standards／Spec只读复核均未发现剩余确定问题；复核人员未执行测试，静态复核不冒充运行结果。
-- 测试仅使用既有127.0.0.1:3307／beimi_test_inventory、原guard及882641／882642合成范围。原882101／882102的64行不清理，不运行会清理该范围的其他整类测试。
+- 测试仅使用既有127.0.0.1:3307／chengxing_test_inventory、原guard及882641／882642合成范围。原882101／882102的64行不清理，不运行会清理该范围的其他整类测试。
 - 各绿测前后源码指纹一致；最终scope／session为0、锁释放、无测试PHP／Node残留，原64行逐表指纹不变，原3307实例PID48108保留。最终进程观察时间2026-10-25 18:07:22（Asia/Shanghai），未用前一事项的旧清理证据代替。
 - 必要PHP阶段证据目录：`.local/supplier-refund-source-binding-20261025`；机器交接为 `supplier-refund-php-stage-result.json`，包含该阶段来源、执行、清理和Codegraph证据。当时没有修改封闭driver，原39项协议证据保留为历史；后续联合派发的driver修改及45项协议结果另列下文。
 - 来源ID宽松强转根因及真实红绿防线登记 `docs/agents/pitfalls.md` 的PIT-0108；未以文档提醒代替自动化。SQL异常分支经只读审查确认没有降级false，未通过破坏共享表结构注入SQL故障。
@@ -78,7 +78,7 @@ ID校验拒绝浮点、布尔、负值、零、尾随字符、非规范数字文
 
 ## 首次正式前后端真实联合HTTP
 
-- 派发：`takeover-20261025-supplier-refund-joint-http-01`；协议仍为 `beimi-preparation-http-bridge/v1`、固定runId及2026-10-16截止日、四身份。token仅经原stdin管道传入，未放入参数、环境变量、证据或日志。
+- 派发：`takeover-20261025-supplier-refund-joint-http-01`；协议仍为 `chengxing-preparation-http-bridge/v1`、固定runId及2026-10-16截止日、四身份。token仅经原stdin管道传入，未放入参数、环境变量、证据或日志。
 - 原作者冻结客户端SHA256：`49098d9a4952d3f16e6184e9ca3191eab290e168a93128506082d8e238cfceda`；handoff SHA256：`2c29c6b2c50b9020ca97455ecb70a1ef60fd3610c0e92da8963c134990dfb640`。74运行来源、3客户端、3支持文件共80项及18个PHP相关来源在执行前独立核对，执行后均保持。
 - 封闭driver仅增加固定 `--target=supplier_refund`、固定客户端路径、固定handoff SHA与80来源白名单、硬编码18项精确结果集合。原process helper、guard、stdin、解析、超时及其他target保持。无DB协议红测45项／156断言、2失败；绿测45项／346断言、exit0；独立Standards／Spec只读复核无剩余确定问题。
 - 所有来源、静态预检、范围／会话／锁和进程前置独立exit0后，另发实际执行。attempt1真实执行为 `jointExecuted=true`、18／18核心检查通过、72次请求、exit0，8项driver外层检查全通过。覆盖完整原生供应商建档与精确回执、不同ID清确认、多笔身份、金额校验、未知结果／成功仅GET、回执保留失败、暂存、冲突逐字段重新应用／采用最新、已删显式新增、待补充、核清及独立说明。

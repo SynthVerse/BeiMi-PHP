@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PROTOCOL = 'beimi-preparation-native-runtime/v1';
+const PROTOCOL = 'chengxing-preparation-native-runtime/v1';
 const RUN_ID = 'preparation-development-20261024-01';
 const DISPATCH_ID = 'takeover-20261027-native-lease-03';
 const IDENTITIES = Object.freeze({
@@ -310,7 +310,7 @@ export async function startRuntimeBroker(input, options = {}) {
     }
     if (pathname === '/__runtime/claim' && rawPath === pathname) {
       if (req.method !== 'POST') { reject(405); return; }
-      if (req.headers['x-beimi-runtime-consumer'] !== CONSUMER || phase !== 'armed') { reject(403); return; }
+      if (req.headers['x-chengxing-runtime-consumer'] !== CONSUMER || phase !== 'armed') { reject(403); return; }
       if (typeof req.headers['content-type'] !== 'string'
         || !/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type'])) { reject(415); return; }
       let claim;

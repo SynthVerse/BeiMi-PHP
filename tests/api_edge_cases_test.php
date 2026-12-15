@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC API 边界 / 异常场景测试
+ * ChengXing JXC API 边界 / 异常场景测试
  * 使用方法：php tests/api_edge_cases_test.php [BASE_URL]
  */
 
@@ -33,7 +33,7 @@ $ids = [
     'goods' => null,
 ];
 
-echo "=== BeiMi JXC API 边界 / 异常场景测试 ===\n";
+echo "=== ChengXing JXC API 边界 / 异常场景测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n";
 echo "开始时间: " . date('Y-m-d H:i:s') . "\n\n";
 

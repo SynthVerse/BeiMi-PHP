@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 供应商付款专项回归测试
+ * ChengXing JXC 供应商付款专项回归测试
  * 覆盖：
  * 1. 成功付款
  * 2. 超额付款被拒绝
@@ -167,7 +167,7 @@ function cleanup_supplier_only(array $fixture): void
 $BASE_URL = test_base_url($argv);
 $runtime = new TestRuntime();
 
-echo "=== BeiMi JXC 供应商付款专项测试 ===\n";
+echo "=== ChengXing JXC 供应商付款专项测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n";
 echo "开始时间: " . date('Y-m-d H:i:s') . "\n\n";
 

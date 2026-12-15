@@ -23,7 +23,7 @@
 
 分月关联验证使用真实费用ID／reference／subject／amount／opening_version，覆盖累计恰好额度、编辑排除自身、辅助未付0及超0.01、来源未知／变主体／降额／移除、同名新来源及复用旧reference不继承。费用端变更、降额、移除确可保存，问题按当前契约归分月跨项阻塞；没有增加费用端前置拒绝。这里仅调用现有通用方法与后端，不启用第8项前端。
 
-执行前重新确认既有MySQL进程PID48108、`127.0.0.1:3307/beimi_test_inventory`、原 `E:/object/BeiMi/.local/mysql/my-test.ini` 配置；scope／session均0、串行锁可获取、无其他HTTP测试进程，原64行逐表摘要保持。没有启动、初始化、重建、修改guard、触及3306或清未知归属数据。
+执行前重新确认既有MySQL进程PID48108、`127.0.0.1:3307/chengxing_test_inventory`、原 `E:/object/ChengXing/.local/mysql/my-test.ini` 配置；scope／session均0、串行锁可获取、无其他HTTP测试进程，原64行逐表摘要保持。没有启动、初始化、重建、修改guard、触及3306或清未知归属数据。
 
 固定handoff SHA256为 `7f45bb56b3e73fb9a7ce93edd4cdaad901aa13bbee10cdd9f1a4dacbac46811a`，客户端为 `4aeae740ac5d7818b9e6ed312406412e907f323d61978b218e80d635091a73ec`。74运行＋3客户端＋4支持共81前端来源及18个PHP相关来源执行前后相同。token只经内部stdin内存管道，未输出或落盘。
 

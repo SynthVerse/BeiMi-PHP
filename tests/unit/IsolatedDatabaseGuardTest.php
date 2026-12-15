@@ -11,13 +11,13 @@ final class IsolatedDatabaseGuardTest extends TestCase
 {
     public function testSameDatabaseCannotBeUsedByTwoTestRunnersAtOnce(): void
     {
-        $directory = sys_get_temp_dir() . '/beimi-lease-' . bin2hex(random_bytes(8));
+        $directory = sys_get_temp_dir() . '/chengxing-lease-' . bin2hex(random_bytes(8));
         mkdir($directory);
-        $lease = IsolatedDatabaseGuard::acquireLease('beimi_test_guard', $directory, null, $token);
+        $lease = IsolatedDatabaseGuard::acquireLease('chengxing_test_guard', $directory, null, $token);
         try {
-            self::assertFalse(IsolatedDatabaseGuard::acquireLease('beimi_test_guard', $directory, $token), '同一套件的受控子进程共享父进程持锁');
+            self::assertFalse(IsolatedDatabaseGuard::acquireLease('chengxing_test_guard', $directory, $token), '同一套件的受控子进程共享父进程持锁');
             try {
-                IsolatedDatabaseGuard::acquireLease('beimi_test_guard', $directory);
+                IsolatedDatabaseGuard::acquireLease('chengxing_test_guard', $directory);
                 self::fail('同一个隔离库的第二个测试执行者必须在初始化前被拒绝');
             } catch (\RuntimeException $error) {
                 self::assertStringContainsString('already in use', $error->getMessage());
@@ -25,7 +25,7 @@ final class IsolatedDatabaseGuardTest extends TestCase
         } finally {
             fclose($lease);
         }
-        $next = IsolatedDatabaseGuard::acquireLease('beimi_test_guard', $directory);
+        $next = IsolatedDatabaseGuard::acquireLease('chengxing_test_guard', $directory);
         self::assertIsResource($next);
         fclose($next);
         foreach (glob($directory . '/*') as $file) { unlink($file); }
@@ -39,7 +39,7 @@ final class IsolatedDatabaseGuardTest extends TestCase
             'DATABASE' => [
                 'TYPE' => 'mysql',
                 'HOSTNAME' => '127.0.0.1',
-                'DATABASE' => 'beimi_test_inventory',
+                'DATABASE' => 'chengxing_test_inventory',
                 'USERNAME' => 'root',
                 'PASSWORD' => 'test-only-password',
                 'HOSTPORT' => '3307',
@@ -49,7 +49,7 @@ final class IsolatedDatabaseGuardTest extends TestCase
         $connection = [
             'type' => 'mysql',
             'hostname' => '127.0.0.1',
-            'database' => 'beimi_test_inventory',
+            'database' => 'chengxing_test_inventory',
             'username' => 'root',
             'password' => 'test-only-password',
             'hostport' => 3307,
@@ -75,7 +75,7 @@ final class IsolatedDatabaseGuardTest extends TestCase
             'DATABASE' => [
                 'TYPE' => 'mysql',
                 'HOSTNAME' => '127.0.0.1',
-                'DATABASE' => 'beimi_test_guard',
+                'DATABASE' => 'chengxing_test_guard',
                 'PASSWORD' => 'test-only-password',
                 'HOSTPORT' => '3307',
                 'PREFIX' => 'la_',
@@ -85,7 +85,7 @@ final class IsolatedDatabaseGuardTest extends TestCase
         $cases = [];
         foreach ([
             'marker' => ['PHPUNIT', 'ISOLATED_DATABASE', 'false'],
-            'database' => ['DATABASE', 'DATABASE', 'beimi'],
+            'database' => ['DATABASE', 'DATABASE', 'chengxing'],
             'hostname' => ['DATABASE', 'HOSTNAME', 'db.example.com'],
             'socket_hostname' => ['DATABASE', 'HOSTNAME', 'localhost'],
             'port' => ['DATABASE', 'HOSTPORT', '3306'],

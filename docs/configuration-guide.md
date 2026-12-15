@@ -1,10 +1,10 @@
-> **旧副本提示**：本文件位于 `BeiMi-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\BeiMi\docs\configuration-guide.md`，后续仅按需同步关键提示。
+> **旧副本提示**：本文件位于 `ChengXing-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\ChengXing\docs\configuration-guide.md`，后续仅按需同步关键提示。
 
-# BeiMi JXC 进销存 SaaS 系统 — 配置管理文档
+# ChengXing JXC 进销存 SaaS 系统 — 配置管理文档
 
 ## 1. 配置文件概览
 
-所有配置文件位于 `BeiMi-PHP/config/` 目录，运行时配置通过 `.env` 环境变量覆盖。
+所有配置文件位于 `ChengXing-PHP/config/` 目录，运行时配置通过 `.env` 环境变量覆盖。
 
 | 配置文件                | 用途                                             | 优先级 |
 | ----------------------- | ------------------------------------------------ | ------ |

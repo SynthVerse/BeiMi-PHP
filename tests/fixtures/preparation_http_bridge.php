@@ -27,18 +27,18 @@ foreach ($arguments as $argument) {
 $mode ??= '--preflight'; $target ??= 'payable';
 // 仅允许这些固定测试客户端；不接受外部路径、URL、身份或任意事项。
 $clients = [
-    'payable' => '/BeiMi-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/http-bridge-client.mjs',
-    'customer_refund' => '/BeiMi-uniapp/docs/ui-previews/customer-refund-preparation-20261023/implementation/http-bridge-client.mjs',
-    'advance' => '/BeiMi-uniapp/docs/ui-previews/advance-preparation-20261023/implementation/advance-http-bridge-client.mjs',
-    'supplier_refund' => '/BeiMi-uniapp/docs/ui-previews/supplier-refund-preparation-20261023/implementation/supplier-refund-http-bridge-client.mjs',
-    'salary' => '/BeiMi-uniapp/docs/ui-previews/salary-preparation-20261023/implementation/salary-http-client-20261025.mjs',
-    'reimbursement' => '/BeiMi-uniapp/docs/ui-previews/reimbursement-preparation-20261023/implementation/reimbursement-http-client-20261026.mjs',
-    'expense_payable' => '/BeiMi-uniapp/docs/ui-previews/expense-payable-preparation-20261023/implementation/expense-payable-http-client-20261026.mjs',
-    'deferred' => '/BeiMi-uniapp/docs/ui-previews/deferred-preparation-20261023/implementation/deferred-http-client-20261026.mjs',
-    'expense_refund' => '/BeiMi-uniapp/docs/ui-previews/expense-refund-preparation-20261102/implementation/expense-refund-http-client.mjs',
+    'payable' => '/ChengXing-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/http-bridge-client.mjs',
+    'customer_refund' => '/ChengXing-uniapp/docs/ui-previews/customer-refund-preparation-20261023/implementation/http-bridge-client.mjs',
+    'advance' => '/ChengXing-uniapp/docs/ui-previews/advance-preparation-20261023/implementation/advance-http-bridge-client.mjs',
+    'supplier_refund' => '/ChengXing-uniapp/docs/ui-previews/supplier-refund-preparation-20261023/implementation/supplier-refund-http-bridge-client.mjs',
+    'salary' => '/ChengXing-uniapp/docs/ui-previews/salary-preparation-20261023/implementation/salary-http-client-20261025.mjs',
+    'reimbursement' => '/ChengXing-uniapp/docs/ui-previews/reimbursement-preparation-20261023/implementation/reimbursement-http-client-20261026.mjs',
+    'expense_payable' => '/ChengXing-uniapp/docs/ui-previews/expense-payable-preparation-20261023/implementation/expense-payable-http-client-20261026.mjs',
+    'deferred' => '/ChengXing-uniapp/docs/ui-previews/deferred-preparation-20261023/implementation/deferred-http-client-20261026.mjs',
+    'expense_refund' => '/ChengXing-uniapp/docs/ui-previews/expense-refund-preparation-20261102/implementation/expense-refund-http-client.mjs',
 ];
 $clientPath = dirname($projectRoot) . $clients[$target];
-$frontendRoot = dirname($projectRoot) . '/BeiMi-uniapp';
+$frontendRoot = dirname($projectRoot) . '/ChengXing-uniapp';
 $fixedTargets = [
     'expense_refund' => [
         'revision' => 'expense-refund-joint-http-20261102-01', 'prefix' => 'expense-refund',
@@ -278,7 +278,7 @@ if (in_array($target, ['supplier_refund', 'salary', 'deferred'], true)) {
 }
 $fingerprints = static function () use ($sources, $projectRoot, $clientPath, $frontendRoot, $sourceHandoff, $frontendSourceWhitelist, $sourceContract, $sourceManifest, $componentToolchainSources, $currentSourceAdmission): array {
     $hashes = [];
-    foreach ($sources as $source) { $hashes['BeiMi-PHP/' . $source] = hash_file('sha256', $projectRoot . '/' . $source); }
+    foreach ($sources as $source) { $hashes['ChengXing-PHP/' . $source] = hash_file('sha256', $projectRoot . '/' . $source); }
     $hashes['frontend-client'] = is_file($clientPath) ? hash_file('sha256', $clientPath) : null;
     if ($currentSourceAdmission) {
         $hashes['current-source-manifest'] = hash_file('sha256', $currentSourceAdmission['manifest']['path']);
@@ -291,7 +291,7 @@ $fingerprints = static function () use ($sources, $projectRoot, $clientPath, $fr
     $rootPrefix = str_replace('\\', '/', (string)realpath($frontendRoot)) . '/';
     foreach ($fixedSources as $path => $expected) {
         $resolved = str_replace('\\', '/', (string)realpath($frontendRoot . '/' . $path));
-        $hashes['BeiMi-uniapp/' . $path] = $resolved !== '' && strncasecmp($resolved, $rootPrefix, strlen($rootPrefix)) === 0
+        $hashes['ChengXing-uniapp/' . $path] = $resolved !== '' && strncasecmp($resolved, $rootPrefix, strlen($rootPrefix)) === 0
             && is_file($resolved) ? hash_file('sha256', $resolved) : null;
     }
     foreach ($componentToolchainSources as $file => $expected) {

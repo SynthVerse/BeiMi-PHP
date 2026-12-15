@@ -1,6 +1,6 @@
-> **旧副本提示**：本文件位于 `BeiMi-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\BeiMi\docs\performance-baseline.md`，后续仅按需同步关键提示。
+> **旧副本提示**：本文件位于 `ChengXing-PHP/docs/`，可能落后于权威根目录文档。请优先查看 `E:\object\ChengXing\docs\performance-baseline.md`，后续仅按需同步关键提示。
 
-# BeiMi JXC 性能基准
+# ChengXing JXC 性能基准
 
 ## 测试环境
 
@@ -99,10 +99,10 @@
 
 ```bash
 # 运行全部场景
-C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\BeiMi\BeiMi-PHP\tests\load_test.php
+C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\ChengXing\ChengXing-PHP\tests\load_test.php
 
 # 运行单个场景
-C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\BeiMi\BeiMi-PHP\tests\load_test.php list_query
-C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\BeiMi\BeiMi-PHP\tests\load_test.php batch_create
-C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\BeiMi\BeiMi-PHP\tests\load_test.php concurrent_pay
+C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\ChengXing\ChengXing-PHP\tests\load_test.php list_query
+C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\ChengXing\ChengXing-PHP\tests\load_test.php batch_create
+C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe e:\object\ChengXing\ChengXing-PHP\tests\load_test.php concurrent_pay
 ```

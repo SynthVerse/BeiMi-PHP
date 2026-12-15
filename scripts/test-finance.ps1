@@ -45,7 +45,7 @@ if ($LASTEXITCODE -ne 0) { throw 'finance_test_mysql_start_failed' }
 
 Push-Location $projectRoot
 try {
-    # bootstrap 再验证 .env.testing 的本机地址、3307 端口、beimi_test_* 库名与隔离标记。
+    # bootstrap 再验证 .env.testing 的本机地址、3307 端口、chengxing_test_* 库名与隔离标记。
     & $PhpPath (Join-Path $projectRoot 'vendor\bin\phpunit') --configuration (Join-Path $projectRoot 'phpunit.xml') --filter $Filter --colors=never
     $testExit = $LASTEXITCODE
 } finally { Pop-Location }

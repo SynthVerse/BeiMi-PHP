@@ -17,13 +17,13 @@ runId为`preparation-development-20261024-01`。保留服务已经实际启动�
 
 10项启动检查通过，启动前实际会话字节落盘检查0文件。夹具、会话及串行锁**按要求保留**，此处不宣称当前保留服务scope/session为0或最终清理完成。源代码已停写。协调者尚未放行模拟器连接和串行业务写入，本任务没有代为arm、claim或release。
 
-原3307实例此前未监听，已按既有配置、二进制及数据目录恢复，没有初始化或重建。当前核对的MySQL监听PID为58104，仍用`E:/object/BeiMi/.local/mysql/my-test.ini`、原data-test目录和`beimi_test_inventory`；配置SHA和原64行逐表摘要保持。启动进程记录与实际监听记录分别留档，不以旧PID假定实例存续。
+原3307实例此前未监听，已按既有配置、二进制及数据目录恢复，没有初始化或重建。当前核对的MySQL监听PID为58104，仍用`E:/object/ChengXing/.local/mysql/my-test.ini`、原data-test目录和`chengxing_test_inventory`；配置SHA和原64行逐表摘要保持。启动进程记录与实际监听记录分别留档，不以旧PID假定实例存续。
 
 ## 范围与身份
 
 | 范围 | 当前内容 |
 |---|---|
-| 数据库 | 原guard核定`127.0.0.1:3307/beimi_test_inventory`；不触及3306、真实或共享环境 |
+| 数据库 | 原guard核定`127.0.0.1:3307/chengxing_test_inventory`；不触及3306、真实或共享环境 |
 | 主门店／账簿 | tenant882641；账簿真实主键为`tenant_id=882641`，初始version1、draft；不存在独立book.id |
 | 边界门店 | tenant882642，未初始化其carryover，仅供门店／身份隔离边界 |
 | owner | user992641，主门店owner，可执行当前准备与完整建档 |
@@ -38,9 +38,9 @@ runId为`preparation-development-20261024-01`。保留服务已经实际启动�
 
 ## 连接步骤与前端内存要求
 
-1. **先由根协调明确切换现有原生验收窗口。** 前端确认仍为`E:/object/BeiMi/BeiMi-uniapp/unpackage/dist/dev/mp-weixin`，不重开项目。既有operator5／store4的真实token、Vuex值、持久化草稿不得读取、覆盖或清除。当前准备状态不允许自行领取。
+1. **先由根协调明确切换现有原生验收窗口。** 前端确认仍为`E:/object/ChengXing/ChengXing-uniapp/unpackage/dist/dev/mp-weixin`，不重开项目。既有operator5／store4的真实token、Vuex值、持久化草稿不得读取、覆盖或清除。当前准备状态不允许自行领取。
 2. 协调通知本后端后，仅本后端原子更新本lease的无秘密`control.json`：保留runId／dispatchId／leaseId／expiresAt，sequence加1，phase由prepared改armed。首次armed开启120秒领取窗口，重复写不能续期；超时未领会关闭本轮服务。
-3. 前端只能在已经隔离的内存adapter闭包中请求`POST http://127.0.0.1:64923/__runtime/claim`。请求头为`Content-Type: application/json`及`X-Beimi-Runtime-Consumer: wechat-devtools-approved-project`；正文精确为`{"runId":"preparation-development-20261024-01","consumer":"wechat-devtools-approved-project"}`。这些固定字符串不是秘密。
+3. 前端只能在已经隔离的内存adapter闭包中请求`POST http://127.0.0.1:64923/__runtime/claim`。请求头为`Content-Type: application/json`及`X-ChengXing-Runtime-Consumer: wechat-devtools-approved-project`；正文精确为`{"runId":"preparation-development-20261024-01","consumer":"wechat-devtools-approved-project"}`。这些固定字符串不是秘密。
 4. claim返回直接JSON（不是业务code/data包装），其中actors各自的token字段是代理能力。返回值只留闭包内存，不写文件、argv、env、storage、日志、报告、聊天或可见fnSource字面量；MCP只返回成功布尔和非敏感身份ID，不能返回完整响应。网络结果未知时不能再次领取或根据同名认成功，应交协调决定中止／新lease。
 5. 内存adapter必须覆盖`getStorageSync/setStorageSync/removeStorageSync/getStorageInfoSync`、Vuex token优先读取及认证失败清理、`store_status/current_store_id/storeInfo`。仅改请求header不足。隔离期间出站鉴权请求只准当前gateway，未映射路径明确拒绝，不能fallback到默认`https://lantu.makesgoal.com`或向其他后端发送代理能力。所有准备稿／回执／建档恢复存储也只进本lease内存；保留原函数／状态对象引用用于退出恢复，不读取真实token值。新lease使用全新overlay，禁止带入旧lease未决请求，lease不加入业务wire。
 6. 将批准API原pathname映射到本机baseUrl，`header.token`使用当前actor的代理能力；后端再替换为内存中的真实合成SQL会话。先只读核对普通身份`user/store/status`与`finance/opening/guide`的门店、operator及actor_type；admin仅guide。只回报布尔／ID，不回显鉴权头。
@@ -61,7 +61,7 @@ runId为`preparation-development-20261024-01`。保留服务已经实际启动�
 
 ## 存续、关闭与恢复
 
-当前无秘密控制文件为`BeiMi-PHP/.local/final-runtime-backend-20261026/control.json`；`state.json`是代理心跳，`fixture-state.json`是父进程心跳。二者是实时状态，不作为不可变历史证据；本轮快照使用`service-attempt-01-observation-*.json`。
+当前无秘密控制文件为`ChengXing-PHP/.local/final-runtime-backend-20261026/control.json`；`state.json`是代理心跳，`fixture-state.json`是父进程心跳。二者是实时状态，不作为不可变历史证据；本轮快照使用`service-attempt-01-observation-*.json`。
 
 协调明确完成或中止后，仅本后端保留当前控制文件六字段，sequence加1、phase改stop，用同目录临时文件＋原子rename替换，不改expiresAt。代理先关闭领取／写闸、停止接入并结束在途请求；父进程确认Node自然结束后停PHP，再恢复完整peer资料、检查本轮凭据文件、清理合成scope／会话并放锁，生成`service-final.json`及`broker-stop.json`。
 
@@ -71,6 +71,6 @@ runId为`preparation-development-20261024-01`。保留服务已经实际启动�
 
 ## 证据与未完成项
 
-证据根目录`BeiMi-PHP/.local/final-runtime-backend-20261026`。`repaired-runtime-safety-gate.json`记录修复后完整门槛；`parent-sql-logging-incident.json`和`selfcheck-prior-attempts-review.json`保留旧缺陷；`runtime-source-freeze.json`记录当前代码。正式当前交接为`runtime-backend-ready.json`，所有不可变证据及SHA列于其中。当前服务基线及ready另存`service-attempt-01-fixture-baseline.json`／`ready.json`，后续不覆盖。
+证据根目录`ChengXing-PHP/.local/final-runtime-backend-20261026`。`repaired-runtime-safety-gate.json`记录修复后完整门槛；`parent-sql-logging-incident.json`和`selfcheck-prior-attempts-review.json`保留旧缺陷；`runtime-source-freeze.json`记录当前代码。正式当前交接为`runtime-backend-ready.json`，所有不可变证据及SHA列于其中。当前服务基线及ready另存`service-attempt-01-fixture-baseline.json`／`ready.json`，后续不覆盖。
 
 尚未完成：模拟器实际claim和内存会话接入、根协调放行后的真实原生业务动作、最终服务恢复清理及其独立after。服务没有提供人为业务拒绝／写后丢响应／成功回读失败开关；门禁拒绝不算业务校验覆盖。这些原生故障层未验证，原有隔离HTTP证据按原来源保留，不伪造结果补齐。真机、完整状态路径及最终综合验收也不由本后端ready代替。

@@ -8,20 +8,20 @@ SELECT id, tenant_id, goods_id, sku_id, supplier_id, purchase_unit_id, settlemen
 FROM `{{prefix}}goods_supplier` LIMIT 0;
 
 -- 一次 ALTER 仅清理仍存在的退役字段，允许新结构、部分清理和重复执行。
-SET @beimi_supplier_drop_columns = (
+SET @chengxing_supplier_drop_columns = (
     SELECT GROUP_CONCAT(CONCAT('DROP COLUMN `', COLUMN_NAME, '`') ORDER BY ORDINAL_POSITION SEPARATOR ', ')
     FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{{prefix}}goods_supplier'
       AND COLUMN_NAME IN ('purchase_price', 'daily_capacity_qty', 'min_purchase_qty', 'lead_time_days')
 );
-SET @beimi_supplier_cleanup_sql = IF(
-    @beimi_supplier_drop_columns IS NULL,
+SET @chengxing_supplier_cleanup_sql = IF(
+    @chengxing_supplier_drop_columns IS NULL,
     'SELECT 1',
-    CONCAT('ALTER TABLE `{{prefix}}goods_supplier` ', @beimi_supplier_drop_columns)
+    CONCAT('ALTER TABLE `{{prefix}}goods_supplier` ', @chengxing_supplier_drop_columns)
 );
-PREPARE beimi_supplier_cleanup_stmt FROM @beimi_supplier_cleanup_sql;
-EXECUTE beimi_supplier_cleanup_stmt;
-DEALLOCATE PREPARE beimi_supplier_cleanup_stmt;
+PREPARE chengxing_supplier_cleanup_stmt FROM @chengxing_supplier_cleanup_sql;
+EXECUTE chengxing_supplier_cleanup_stmt;
+DEALLOCATE PREPARE chengxing_supplier_cleanup_stmt;
 
 DROP TABLE IF EXISTS `{{prefix}}goods_supplier_price_history`;
 

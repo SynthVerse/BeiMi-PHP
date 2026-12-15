@@ -124,7 +124,7 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         $env = parse_ini_file($root.'/.env', true, INI_SCANNER_TYPED);
         $d = $env['DATABASE'] ?? [];
         $pdo = new PDO('mysql:host='.($d['HOSTNAME'] ?? '127.0.0.1').';port='.($d['HOSTPORT'] ?? '3306').';dbname='.($d['DATABASE'] ?? '').';charset=utf8mb4', $d['USERNAME'] ?? '', $d['PASSWORD'] ?? '', [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
-        $result = purgeTestTenant($pdo, $d['PREFIX'] ?? 'la_', $argv[1] === '--execute', '/root/beimi-reset-backups');
+        $result = purgeTestTenant($pdo, $d['PREFIX'] ?? 'la_', $argv[1] === '--execute', '/root/chengxing-reset-backups');
         $tokens = $result['tokens'] ?? null;
         $admins = $result['admins'] ?? [];
         unset($result['tokens'], $result['admins']);

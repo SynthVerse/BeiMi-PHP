@@ -13,7 +13,7 @@
 
 派发 `takeover-20261026-reimbursement-joint-http-01`，runId `preparation-development-20261024-01`。首次真实执行通过：22／22项、111次请求、exit0，9项driver外层检查全通过。22个ID的严格顺序、唯一性、boolean及客户端stdout精确五字段另经独立读回核对。
 
-固定协议仍为 `beimi-preparation-http-bridge/v1`，截止日2026-10-16、carryover启用日2026-10-17，沿用原四身份；token仅经stdin内存管道传入，未输出、落盘或放入argv／env。
+固定协议仍为 `chengxing-preparation-http-bridge/v1`，截止日2026-10-16、carryover启用日2026-10-17，沿用原四身份；token仅经stdin内存管道传入，未输出、落盘或放入argv／env。
 
 已实际覆盖完整员工建档及原回执、同名不同ID、未知金额null、费用／月份缺失可存但阻核清、截止／未来月份、员工月份汇总互斥与编辑排除自己、费用不是分组键、空月份分组、同额明细不同ID、第二笔门店稿恢复、正数和code0、未知原命令、真实移除原身份、成功仅GET、回执保留失败阻离开、本机恢复、普通财务员工入口、核清与独立说明、建档unknown不等未创建。移除使用本轮实际生成的记录身份，未以准备示例固定ID代替。
 
@@ -35,7 +35,7 @@
 
 - 冻结handoff SHA256 `c8b091dea0d077764caa48b604559c46c4370bce0780c54c862f80e53cdc9f5d`；客户端SHA256 `459f55393d4ffb6ee33e0b465411637b7b2247410883e589d084c05be7dff816`。74运行＋3客户端＋4支持共81来源及18个PHP相关来源执行前后保持。
 - 独立来源／静态preflight／scope／session／锁／进程前置均通过后，另发实际执行。原始driver stdout `attempt-01.json`，严格五字段解析后输出 `attempt-01-client-stdout-parsed.json`，开始／结束时间及exit在 `attempt-01-exit.json`。
-- 本轮先核对当前3307监听进程及其 `E:/object/BeiMi/.local/mysql/my-test.ini` 配置，再使用原guard确认127.0.0.1:3307／beimi_test_inventory；实际仍为PID48108，并非仅凭历史PID假定。没有启动、初始化、重建、改guard、触及3306或清未知数据。
+- 本轮先核对当前3307监听进程及其 `E:/object/ChengXing/.local/mysql/my-test.ini` 配置，再使用原guard确认127.0.0.1:3307／chengxing_test_inventory；实际仍为PID48108，并非仅凭历史PID假定。没有启动、初始化、重建、改guard、触及3306或清未知数据。
 - 只写882641／882642合成范围。2026-10-26 01:14:36—01:14:42的新清理观察晚于执行结束：scope／session0、锁可再次取得、无临时PHP／Node，既有64行逐表摘要不变，当前实例及原配置保持。未引用工资或夹具测试的旧清理作为本轮结果。
 - Codegraph已增量同步，1360文件、pending新增／修改／删除均0，未init。所有本任务PHP／driver／测试源码停写，实际HTTP进程已结束。
 

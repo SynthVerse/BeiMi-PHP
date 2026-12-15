@@ -18,7 +18,7 @@ abstract class PreparationIsolatedHttpFixture
     public static function acceptsConnection(array $connection): bool
     {
         return IsolatedDatabaseGuard::acceptsConnection($connection)
-            && ($connection['database'] ?? null) === 'beimi_test_inventory';
+            && ($connection['database'] ?? null) === 'chengxing_test_inventory';
     }
 
     protected static function runIsolated(string $target, string $clientPath, string $nodeBinary, array &$evidence): array
@@ -27,8 +27,8 @@ abstract class PreparationIsolatedHttpFixture
         $remaining = in_array($target, ['equipment', 'equipment_refund', 'transit', 'unclaimed', 'recovery', 'excluded', 'capital', 'loan', 'supplier_advance'], true);
         if (!$remaining && $target !== 'expense_refund') { throw new \RuntimeException('bridge_unapproved_target'); }
         $relativeClient = $remaining
-            ? '/BeiMi-uniapp/docs/ui-previews/remaining-preparation-20261102/implementation/remaining-http-client.mjs'
-            : '/BeiMi-uniapp/docs/ui-previews/expense-refund-preparation-20261102/implementation/expense-refund-http-client.mjs';
+            ? '/ChengXing-uniapp/docs/ui-previews/remaining-preparation-20261102/implementation/remaining-http-client.mjs'
+            : '/ChengXing-uniapp/docs/ui-previews/expense-refund-preparation-20261102/implementation/expense-refund-http-client.mjs';
         $expectedClient = dirname(__DIR__, 3) . $relativeClient;
         if (realpath($clientPath) !== realpath($expectedClient) || !is_file($clientPath) || !is_file($nodeBinary)) { throw new \RuntimeException('bridge_expense_refund_invalid_client'); }
         $lock = fopen(dirname(__DIR__, 2) . '/.local/preparation-http-workflow.lock', 'c');

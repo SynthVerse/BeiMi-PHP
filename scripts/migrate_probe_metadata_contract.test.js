@@ -12,9 +12,9 @@ function assert(condition, message) { if (!condition) throw new Error(message); 
 const migrationDirectory = path.join(__dirname, '..', 'database', 'migrations');
 const migrationNames = fs.readdirSync(migrationDirectory).filter(name => name.endsWith('.sql')).sort();
 assert((wrapper.match(/const TARGET/g) || []).length === 0, 'wrapper_must_not_define_target');
-assert((wrapper.match(/beimi_r4_probe_20260726_plan020/g) || []).length === 0, 'wrapper_must_not_contain_target_literal');
+assert((wrapper.match(/chengxing_r4_probe_20260726_plan020/g) || []).length === 0, 'wrapper_must_not_contain_target_literal');
 assert(wrapper.indexOf("args['--target'] !== core.runStaticProbe.fixedTarget") < wrapper.indexOf('core.runStaticProbe()'), 'target_comparator_must_precede_static_call');
-assert((core.match(/const TARGET = 'beimi_r4_probe_20260726_plan020';/g) || []).length === 1, 'core_target_must_have_single_authority');
+assert((core.match(/const TARGET = 'chengxing_r4_probe_20260726_plan020';/g) || []).length === 1, 'core_target_must_have_single_authority');
 assert(/Object\.defineProperty\(runStaticProbe, 'fixedTarget', \{ value: TARGET, enumerable: false, writable: false, configurable: false \}\);/.test(core), 'fixed_target_descriptor_mismatch');
 assert(/module\.exports = \{ prepareMigrationSql, runStaticProbe, runFixedRuntimeProbe \};/.test(core), 'core_exports_mismatch');
 assert(typeof coreModule.prepareMigrationSql === 'function', 'preprocessor_export_missing');
@@ -76,7 +76,7 @@ for (const name of migrationNames) {
 function runWrapper(args) {
   return childProcess.spawnSync(process.execPath, [path.join(__dirname, 'migrate_probe.js')].concat(args), { encoding: 'utf8' });
 }
-const fixed = runWrapper(['--mode', 'static', '--target', 'beimi_r4_probe_20260726_plan020']);
+const fixed = runWrapper(['--mode', 'static', '--target', 'chengxing_r4_probe_20260726_plan020']);
 assert(fixed.status === 0 && fixed.stderr === '', 'fresh_fixed_cli_exit_contract_mismatch');
 const fixedResult = JSON.parse(fixed.stdout);
 assert(fixed.stdout === JSON.stringify(fixedResult) + '\n', 'fresh_fixed_cli_stdout_must_be_single_json');
@@ -85,7 +85,7 @@ const contractSql = 'CREATE TABLE `{{prefix}}orders` (`id` int NOT NULL);';
 const phpPreprocessor = path.join(__dirname, 'lib', 'MigrationSqlPreprocessor.php').replace(/\\/g, '/');
 const phpContract = childProcess.spawnSync(
   'php',
-  ['-r', `require ${JSON.stringify(phpPreprocessor)}; echo \\BeiMi\\Migration\\MigrationSqlPreprocessor::prepare(${JSON.stringify(contractSql)}, 'tenantx_');`],
+  ['-r', `require ${JSON.stringify(phpPreprocessor)}; echo \\ChengXing\\Migration\\MigrationSqlPreprocessor::prepare(${JSON.stringify(contractSql)}, 'tenantx_');`],
   { encoding: 'utf8' }
 );
 assert(phpContract.status === 0 && phpContract.stderr === '', 'php_preprocessor_contract_failed');
@@ -103,6 +103,6 @@ catch (error) { unsafePrefixRejected = error && error.probeCode === 'invalid_dat
 assert(unsafePrefixRejected, 'js_preprocessor_must_reject_unsafe_prefix');
 const wrongTarget = runWrapper(['--mode', 'static', '--target', 'not_allowed']);
 assert(wrongTarget.status === 1 && wrongTarget.stdout === '{"status":"blocked","code":"target_not_allowed"}\n', 'target_gate_must_reject_before_core');
-const wrongMode = runWrapper(['--mode', 'runtime', '--target', 'beimi_r4_probe_20260726_plan020']);
+const wrongMode = runWrapper(['--mode', 'runtime', '--target', 'chengxing_r4_probe_20260726_plan020']);
 assert(wrongMode.status === 1 && wrongMode.stdout === '{"status":"blocked","code":"runtime_not_enabled_pending_independent_verify"}\n', 'mode_gate_must_reject_before_core');
 console.log('migrate_probe_metadata_contract_passed');

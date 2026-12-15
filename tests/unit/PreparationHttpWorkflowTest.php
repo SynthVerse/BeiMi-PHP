@@ -51,7 +51,7 @@ final class PreparationHttpWorkflowTest extends TestCase
             [0 => ['pipe', 'r'], 1 => self::$log, 2 => self::$log], $pipes, dirname(__DIR__, 2),
             array_merge(getenv(), ['JXC_PREPARATION_HTTP_TEST' => '1', 'JXC_PREPARATION_HTTP_BRIDGE' => self::$bridgeMode ? '1' : '0']));
         if (!is_resource(self::$server)) { throw new \RuntimeException('http_test_server_unavailable'); }
-        if (self::$nativeRuntimeMode) { self::$nativeRuntimePaths[] = sys_get_temp_dir() . '/beimi-preparation-http-' . proc_get_status(self::$server)['pid'] . '/'; }
+        if (self::$nativeRuntimeMode) { self::$nativeRuntimePaths[] = sys_get_temp_dir() . '/chengxing-preparation-http-' . proc_get_status(self::$server)['pid'] . '/'; }
         fclose($pipes[0]);
         for ($attempt = 0; $attempt < 100; $attempt++) {
             $ready = @stream_socket_client('tcp://' . $address, $errorCode, $error, 0.1);
@@ -269,7 +269,7 @@ final class PreparationHttpWorkflowTest extends TestCase
                 'openingStatus' => $book['status'] ?? '', 'activationDate' => '2026-10-17', 'cutoffDate' => '2026-10-16',
                 'preparationCategories' => ['account', 'inventory', 'payment', 'receipt', 'recovery']];
             $privacyPaths = self::$nativeRuntimePaths;
-            $duringRuntime(['protocol' => 'beimi-preparation-native-runtime/v1', 'runId' => $shared['runId'], 'dispatchId' => $shared['dispatchId'],
+            $duringRuntime(['protocol' => 'chengxing-preparation-native-runtime/v1', 'runId' => $shared['runId'], 'dispatchId' => $shared['dispatchId'],
                 'upstreamBaseUrl' => self::$baseUrl, 'actors' => $actors], $checks, $evidence['peerBefore'], $evidence['runtimeScope'],
                 $privacyPaths);
         } finally {
@@ -323,7 +323,7 @@ final class PreparationHttpWorkflowTest extends TestCase
             [0 => ['pipe', 'r'], 1 => self::$log, 2 => self::$log], $pipes, dirname(__DIR__, 2),
             array_merge(getenv(), ['JXC_PREPARATION_HTTP_TEST' => '1', 'JXC_PREPARATION_HTTP_BRIDGE' => '1']));
         if (!is_resource(self::$server)) { throw new \RuntimeException('native_runtime_server_failed'); }
-        self::$nativeRuntimePaths[] = sys_get_temp_dir() . '/beimi-preparation-native-' . proc_get_status(self::$server)['pid'] . '/';
+        self::$nativeRuntimePaths[] = sys_get_temp_dir() . '/chengxing-preparation-native-' . proc_get_status(self::$server)['pid'] . '/';
         fclose($pipes[0]);
         for ($i = 0; $i < 100; $i++) {
             $connection = @stream_socket_client('tcp://' . $address, $code, $message, 0.1);

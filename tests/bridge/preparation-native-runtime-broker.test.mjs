@@ -80,7 +80,7 @@ async function fixture(t, handler, { oldControl = false, pollIntervalMs = 10 } =
     });
   }
   async function claim() {
-    const result = await call('/__runtime/claim', { method: 'POST', headers: { 'content-type': 'application/json', 'x-beimi-runtime-consumer': consumer },
+    const result = await call('/__runtime/claim', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chengxing-runtime-consumer': consumer },
       body: JSON.stringify({ runId: input.runId, consumer }) });
     return { ...result, data: JSON.parse(result.text) };
   }
@@ -91,7 +91,7 @@ async function fixture(t, handler, { oldControl = false, pollIntervalMs = 10 } =
 
 function context(upstreamBaseUrl = 'http://127.0.0.1:32109/api/') {
   return {
-    protocol: 'beimi-preparation-native-runtime/v1',
+    protocol: 'chengxing-preparation-native-runtime/v1',
     runId: 'preparation-development-20261024-01',
     dispatchId: 'takeover-20261027-native-lease-03',
     upstreamBaseUrl,
@@ -104,8 +104,8 @@ function context(upstreamBaseUrl = 'http://127.0.0.1:32109/api/') {
 
 async function holdWindowsStateReader(path) {
   const reader = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference='Stop'; $taskHandle=[IO.File]::Open($env:BEIMI_LIFECYCLE_STATE_READER,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite); [Console]::Out.WriteLine('reader_locked'); [Console]::Out.Flush(); [Console]::In.ReadLine()|Out-Null; $taskHandle.Dispose()"], {
-    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, BEIMI_LIFECYCLE_STATE_READER: path }
+    "$ErrorActionPreference='Stop'; $taskHandle=[IO.File]::Open($env:CHENGXING_LIFECYCLE_STATE_READER,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite); [Console]::Out.WriteLine('reader_locked'); [Console]::Out.Flush(); [Console]::In.ReadLine()|Out-Null; $taskHandle.Dispose()"], {
+    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, CHENGXING_LIFECYCLE_STATE_READER: path }
   });
   const exited = new Promise(accept => reader.once('close', accept));
   try {
@@ -328,7 +328,7 @@ test('HTTP boundary rejects origins, hosts, methods, path aliases, oversized bod
 test('claim schema and repeated armed controls cannot bypass the original claim window', async t => {
   const f = await fixture(t);
   await f.control('armed');
-  const invalid = await f.call('/__runtime/claim', { method: 'POST', headers: { 'x-beimi-runtime-consumer': consumer, 'content-type': 'application/json' },
+  const invalid = await f.call('/__runtime/claim', { method: 'POST', headers: { 'x-chengxing-runtime-consumer': consumer, 'content-type': 'application/json' },
     body: JSON.stringify({ runId: f.input.runId, consumer, extra: true }) });
   assert.equal(invalid.status, 400);
   assert.equal((await f.call('/__runtime/claim', { method: 'POST', body: '{}' })).status, 403);
@@ -343,14 +343,14 @@ for (const [label, contentType] of [['text/plain', 'text/plain'], ['missing', un
   test(`claim rejects ${label} content type without consuming its only slot`, async t => {
     const f = await fixture(t);
     await f.control('armed');
-    const headers = { 'x-beimi-runtime-consumer': consumer };
+    const headers = { 'x-chengxing-runtime-consumer': consumer };
     if (contentType) headers['content-type'] = contentType;
     const body = JSON.stringify({ runId: f.input.runId, consumer });
     const rejected = await f.call('/__runtime/claim', { method: 'POST', headers, body });
     assert.equal(rejected.status, 415);
     assert.equal(JSON.parse((await f.call('/__runtime/health')).text).claimed, false);
     const accepted = await f.call('/__runtime/claim', { method: 'POST', headers: {
-      'x-beimi-runtime-consumer': consumer, 'content-type': 'application/json; charset=utf-8'
+      'x-chengxing-runtime-consumer': consumer, 'content-type': 'application/json; charset=utf-8'
     }, body });
     assert.equal(accepted.status, 200);
     assert.equal((await f.claim()).status, 409);
@@ -364,7 +364,7 @@ test('disconnect after a successful claim does not release or reissue its capabi
   const target = new URL(f.broker.baseUrl);
   await new Promise((accept, reject) => {
     const req = request({ hostname: '127.0.0.1', port: target.port, path: '/__runtime/claim', method: 'POST',
-      headers: { 'x-beimi-runtime-consumer': consumer, 'content-type': 'application/json' } }, response => {
+      headers: { 'x-chengxing-runtime-consumer': consumer, 'content-type': 'application/json' } }, response => {
       if (response.statusCode !== 200) { reject(new Error('claim_not_admitted')); return; }
       response.destroy(); req.destroy(); accept();
     });

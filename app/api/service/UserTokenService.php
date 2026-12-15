@@ -35,10 +35,23 @@ class UserTokenService
      */
     public static function setToken($user, $terminal)
     {
+        return Db::transaction(function () use ($user, $terminal) {
+            // Serialize session issuance with password rotation for the same user.
+            $activeUser = Db::table('la_user')->where('id', $user->id)->whereNull('delete_time')->lock(true)->find();
+            if (!$activeUser || (int)$activeUser['is_disable'] !== 0) {
+                return [];
+            }
+            return self::writeSession((int)$user->id, $terminal);
+        });
+    }
+
+    private static function writeSession(int $userId, int $terminal)
+    {
         $time = time();
         $userSession = Db::table('la_user_session')
-            ->where('user_id', $user->id)
+            ->where('user_id', $userId)
             ->where('terminal', $terminal)
+            ->lock(true)
             ->find();
 
         $expireTime = $time + Config::get('project.user_token.expire_duration');
@@ -47,7 +60,7 @@ class UserTokenService
         if ($userSession) {
             $userTokenCache->deleteUserInfo($userSession['token']);
             $token = ((int)$userSession['expire_time'] <= $time)
-                ? create_token($user->id)
+                ? bin2hex(random_bytes(16))
                 : $userSession['token'];
 
             Db::table('la_user_session')
@@ -58,9 +71,9 @@ class UserTokenService
                     'update_time' => $time,
                 ]);
         } else {
-            $token = create_token($user->id);
+            $token = bin2hex(random_bytes(16));
             Db::table('la_user_session')->insert([
-                'user_id' => $user->id,
+                'user_id' => $userId,
                 'terminal' => $terminal,
                 'token' => $token,
                 'expire_time' => $expireTime,
@@ -99,6 +112,7 @@ class UserTokenService
         $expireTime = $time + Config::get('project.user_token.expire_duration');
         Db::table('la_user_session')
             ->where('id', $userSession['id'])
+            ->where('token', $token)
             ->where('expire_time', '>', $time)
             ->update([
                 'expire_time' => $expireTime,
@@ -128,7 +142,7 @@ class UserTokenService
 
         $time = time();
         Db::table('la_user_session')
-            ->where('id', $userSession['id'])
+            ->where('token', $token)
             ->update([
                 'expire_time' => $time,
                 'update_time' => $time,

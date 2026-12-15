@@ -6,7 +6,7 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '0');
 // 准入失败时不加载应用，不连接 DB，不启动 HTTP；目标、客户端和核心编号均固定。
 $projectRoot = dirname(__DIR__, 2);
-$frontendRoot = dirname($projectRoot) . '/BeiMi-uniapp';
+$frontendRoot = dirname($projectRoot) . '/ChengXing-uniapp';
 require_once dirname(__DIR__) . '/support/IsolatedDatabaseGuard.php';
 require_once dirname(__DIR__) . '/support/PreparationHttpBridgeProcess.php';
 require_once dirname(__DIR__) . '/support/PreparationCurrentHttpSource.php';
@@ -39,7 +39,7 @@ try {
 $environment = is_file($projectRoot . '/.env.testing') ? (parse_ini_file($projectRoot . '/.env.testing', true, INI_SCANNER_RAW) ?: []) : [];
 $checks = [
     ['id' => 'isolated-environment-contract', 'passed' => IsolatedDatabaseGuard::acceptsEnvironment($environment)
-        && ($environment['DATABASE']['DATABASE'] ?? null) === 'beimi_test_inventory'],
+        && ($environment['DATABASE']['DATABASE'] ?? null) === 'chengxing_test_inventory'],
     ['id' => 'frontend-client-present', 'passed' => is_file($clientPath)],
     ['id' => 'node-binary-present', 'passed' => $nodeBinary !== '' && is_file($nodeBinary)],
     ['id' => 'phpunit-autoload-present', 'passed' => is_file($projectRoot . '/vendor/autoload.php')],
@@ -60,8 +60,8 @@ foreach (['CustomerLogic', 'SupplierLogic', 'WorkforceLogic', 'MasterCreationRec
 }
 $fingerprints = static function () use ($sources, $projectRoot, $frontendRoot, $sourceWhitelist, $sourceAdmission): array {
     $hashes = [];
-    foreach (array_unique($sources) as $source) { $hashes['BeiMi-PHP/' . $source] = is_file($projectRoot . '/' . $source) ? hash_file('sha256', $projectRoot . '/' . $source) : null; }
-    foreach ($sourceWhitelist as $source => $expected) { $hashes['BeiMi-uniapp/' . $source] = is_file($frontendRoot . '/' . $source) ? hash_file('sha256', $frontendRoot . '/' . $source) : null; }
+    foreach (array_unique($sources) as $source) { $hashes['ChengXing-PHP/' . $source] = is_file($projectRoot . '/' . $source) ? hash_file('sha256', $projectRoot . '/' . $source) : null; }
+    foreach ($sourceWhitelist as $source => $expected) { $hashes['ChengXing-uniapp/' . $source] = is_file($frontendRoot . '/' . $source) ? hash_file('sha256', $frontendRoot . '/' . $source) : null; }
     if ($sourceAdmission) { $hashes['current-source-manifest'] = hash_file('sha256', $sourceAdmission['manifest']['path']); }
     ksort($hashes); return $hashes;
 };

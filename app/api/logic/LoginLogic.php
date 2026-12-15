@@ -180,7 +180,7 @@ class LoginLogic extends BaseLogic
             Db::rollback();
             Log::error('[mnpLogin] fail', [
                 'ip' => $ip,
-                'error' => $e->getMessage(),
+                'exception' => $e::class,
             ]);
             self::$error = $e->getMessage();
             return false;

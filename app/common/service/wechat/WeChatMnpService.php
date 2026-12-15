@@ -92,11 +92,15 @@ class WeChatMnpService
      */
     public function getMnpResByCode(string $code)
     {
-        $utils = $this->app->getUtils();
-        $response = $utils->codeToSession($code);
+        try {
+            $response = $this->app->getUtils()->codeToSession($code);
+        } catch (\Throwable) {
+            // Transport exceptions may contain the WeChat request URL and its credentials.
+            throw new Exception('微信登录凭证核验失败，请重试');
+        }
 
         if (!isset($response['openid']) || empty($response['openid'])) {
-            throw new Exception('获取openID失败');
+            throw new Exception('微信登录凭证核验失败，请重试');
         }
 
         return $response;

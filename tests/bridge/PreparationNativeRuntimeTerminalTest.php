@@ -92,7 +92,7 @@ final class PreparationNativeRuntimeTerminalTest extends TestCase
                 $actors[$name] = ['actorType' => $identity[0], 'actorId' => $identity[1], 'tenantId' => $identity[2],
                     'token' => 'inert-lifecycle-no-auth-' . $name];
             }
-            $input = json_encode(['protocol' => 'beimi-preparation-native-runtime/v1', 'runId' => 'preparation-development-20261024-01',
+            $input = json_encode(['protocol' => 'chengxing-preparation-native-runtime/v1', 'runId' => 'preparation-development-20261024-01',
                 'dispatchId' => 'takeover-20261027-native-lease-03', 'upstreamBaseUrl' => 'http://127.0.0.1:32109/api/', 'actors' => $actors], JSON_THROW_ON_ERROR) . "\n";
             self::assertSame(strlen($input), fwrite($pipes[0], $input)); self::assertTrue(fflush($pipes[0])); unset($input);
             stream_set_timeout($pipes[1], 5);

@@ -1,8 +1,8 @@
 <?php
-namespace BeiMi\Tests\Smoke;
+namespace ChengXing\Tests\Smoke;
 
 /**
- * BeiMi JXC 冒烟测试脚本
+ * ChengXing JXC 冒烟测试脚本
  * 纯 PHP + cURL，不依赖任何外部库
  * 使用方法：php tests/smoke_test.php [BASE_URL]
  */
@@ -220,7 +220,7 @@ function safePostDelete(string $url, array $data, string $token): void
 // ─────────────────────────────────────────────
 
 echo "============================================================\n";
-echo " BeiMi JXC 冒烟测试\n";
+echo " ChengXing JXC 冒烟测试\n";
 echo " BASE_URL: {$BASE_URL}\n";
 echo " 开始时间: " . date('Y-m-d H:i:s') . "\n";
 echo "============================================================\n\n";

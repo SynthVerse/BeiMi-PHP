@@ -2172,6 +2172,18 @@ CREATE TABLE `{{prefix}}user`
   ROW_FORMAT = Dynamic;
 
 -- ----------------------------
+-- Table structure for {{prefix}}miniapp_login_credential
+-- ----------------------------
+DROP TABLE IF EXISTS `{{prefix}}miniapp_login_credential`;
+CREATE TABLE `{{prefix}}miniapp_login_credential` (
+  `user_id` int(10) unsigned NOT NULL,
+  `account` varchar(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `password_hash` varchar(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `uk_miniapp_login_account` (`account`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ----------------------------
 -- Table structure for {{prefix}}user_account_log
 -- ----------------------------
 DROP TABLE IF EXISTS `{{prefix}}user_account_log`;
@@ -2232,6 +2244,7 @@ CREATE TABLE `{{prefix}}user_session`
     `user_id`     int(11)                                                      NOT NULL COMMENT '用户id',
     `terminal`    tinyint(1)                                                   NOT NULL DEFAULT 1 COMMENT '客户端类型：1-微信小程序；2-微信公众号；3-手机H5；4-电脑PC；5-苹果APP；6-安卓APP',
     `token`       varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL COMMENT '令牌',
+    `create_time` int(10)                                                      NULL     DEFAULT NULL COMMENT '创建时间',
     `update_time` int(10)                                                      NULL     DEFAULT NULL COMMENT '更新时间',
     `expire_time` int(10)                                                      NOT NULL COMMENT '到期时间',
     PRIMARY KEY (`id`) USING BTREE,

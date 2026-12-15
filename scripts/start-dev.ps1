@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    启动 BeiMi JXC 本地开发环境（MySQL + PHP 内置服务器）
+    启动 ChengXing JXC 本地开发环境（MySQL + PHP 内置服务器）
 .DESCRIPTION
     1. 启动 MySQL（后台进程）
     2. 等待 MySQL 就绪（循环尝试连接，最多 30 秒）
@@ -15,17 +15,17 @@
 $ErrorActionPreference = 'Stop'
 
 # ── 配置 ──
-$mysqlBase   = 'E:\object\BeiMi\.local\mysql\mysql-8.4.8-winx64'
-$mysqlConfig = 'E:\object\BeiMi\.local\mysql\my.ini'
+$mysqlBase   = 'E:\object\ChengXing\.local\mysql\mysql-8.4.8-winx64'
+$mysqlConfig = 'E:\object\ChengXing\.local\mysql\my.ini'
 $phpPath     = 'C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe'
-$projectRoot = 'E:\object\BeiMi\BeiMi-PHP'
+$projectRoot = 'E:\object\ChengXing\ChengXing-PHP'
 $hostPort    = '127.0.0.1:8000'
 
 $mysqldPath  = Join-Path $mysqlBase 'bin\mysqld.exe'
 $mysqlPath   = Join-Path $mysqlBase 'bin\mysql.exe'
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ' BeiMi JXC 开发环境启动' -ForegroundColor Cyan
+Write-Host ' ChengXing JXC 开发环境启动' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 
 # ── 1. 启动 MySQL ──

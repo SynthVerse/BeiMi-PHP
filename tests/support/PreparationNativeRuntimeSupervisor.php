@@ -47,7 +47,7 @@ final class PreparationNativeRuntimeSupervisor
                     }
                     $filesChecked = PreparationNativeRuntimePrivacy::assertNoCredentialFiles($privacyPaths, $credentials);
                     unset($credentials);
-                    $ready = ['protocol' => 'beimi-preparation-native-runtime/v1', 'runId' => PreparationNativeRuntimeGate::RUN,
+                    $ready = ['protocol' => 'chengxing-preparation-native-runtime/v1', 'runId' => PreparationNativeRuntimeGate::RUN,
                         'dispatchId' => PreparationNativeRuntimeGate::DISPATCH, 'ready' => true, 'phase' => 'prepared',
                         'readyAt' => gmdate('c'), 'baseUrl' => $base, 'leaseId' => $state['leaseId'], 'expiresAt' => $state['expiresAt'],
                         'parentProcessId' => getmypid(), 'brokerProcessId' => $status['pid'], 'scopeLockHeld' => true,

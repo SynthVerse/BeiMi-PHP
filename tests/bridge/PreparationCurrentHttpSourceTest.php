@@ -27,7 +27,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
         self::assertSame(0, $result['sourceAdmission']['requestCount']);
         self::assertCount(6, $result['componentToolchainSources']);
         foreach (['tests/bridge/PreparationCurrentHttpSourceTest.php', 'tests/fixtures/preparation_current_http_manifest.json'] as $path) {
-            self::assertSame(hash_file('sha256', dirname(__DIR__, 2) . '/' . $path), $result['sourceFingerprints']['BeiMi-PHP/' . $path]);
+            self::assertSame(hash_file('sha256', dirname(__DIR__, 2) . '/' . $path), $result['sourceFingerprints']['ChengXing-PHP/' . $path]);
         }
         foreach ($result['componentToolchainSources'] as $path => $hash) {
             self::assertArrayNotHasKey($path, $result['frontendSourceWhitelist']);
@@ -103,8 +103,8 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     {
         $manifest = $this->currentManifest(); $sha = null; $omit = [];
         if ($mutation === 'wrong-file-sha') { $sha = str_repeat('0', 64); }
-        elseif ($mutation === 'missing-selection-sha') { $omit = ['BEIMI_PREPARATION_HTTP_SOURCE_SHA256']; }
-        elseif ($mutation === 'missing-selection-path') { $omit = ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST']; }
+        elseif ($mutation === 'missing-selection-sha') { $omit = ['CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']; }
+        elseif ($mutation === 'missing-selection-path') { $omit = ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST']; }
         elseif ($mutation === 'wrong-generation') { $manifest['generation'] = 'unapproved'; }
         elseif ($mutation === 'missing-source') { array_pop($manifest['sources']); }
         elseif ($mutation === 'changed-source') { $manifest['sources'][0]['sha256'] = str_repeat('0', 64); }
@@ -149,7 +149,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     public function test_absent_current_selection_keeps_supplier_refund_historical_gate(): void
     {
         $result = $this->preflight($this->currentManifest(), 'supplier_refund', null,
-            ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST', 'BEIMI_PREPARATION_HTTP_SOURCE_SHA256']);
+            ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST', 'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']);
         self::assertFalse(array_column($result['checks'], 'passed', 'id')['supplier-refund-frozen-sources']);
         self::assertArrayNotHasKey('sourceAdmission', $result);
         self::assertCount(80, $result['frontendSourceWhitelist']);
@@ -159,7 +159,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     public function test_absent_current_selection_keeps_salary_historical_gate(): void
     {
         $result = $this->preflight($this->currentManifest(), 'salary', null,
-            ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST', 'BEIMI_PREPARATION_HTTP_SOURCE_SHA256']);
+            ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST', 'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']);
         self::assertFalse(array_column($result['checks'], 'passed', 'id')['salary-frozen-sources']);
         self::assertArrayNotHasKey('sourceAdmission', $result);
         self::assertCount(81, $result['frontendSourceWhitelist']);
@@ -169,7 +169,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     public function test_absent_current_selection_keeps_reimbursement_historical_gate(): void
     {
         $result = $this->preflight($this->currentManifest(), 'reimbursement', null,
-            ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST', 'BEIMI_PREPARATION_HTTP_SOURCE_SHA256']);
+            ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST', 'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']);
         self::assertFalse(array_column($result['checks'], 'passed', 'id')['reimbursement-frozen-sources']);
         self::assertArrayNotHasKey('sourceAdmission', $result);
         self::assertCount(81, $result['frontendSourceWhitelist']);
@@ -179,7 +179,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     public function test_absent_current_selection_keeps_expense_payable_historical_gate(): void
     {
         $result = $this->preflight($this->currentManifest(), 'expense_payable', null,
-            ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST', 'BEIMI_PREPARATION_HTTP_SOURCE_SHA256']);
+            ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST', 'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']);
         self::assertFalse(array_column($result['checks'], 'passed', 'id')['expense-payable-frozen-sources']);
         self::assertArrayNotHasKey('sourceAdmission', $result);
         self::assertCount(81, $result['frontendSourceWhitelist']);
@@ -189,7 +189,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
     public function test_absent_current_selection_keeps_deferred_historical_gate(): void
     {
         $result = $this->preflight($this->currentManifest(), 'deferred', null,
-            ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST', 'BEIMI_PREPARATION_HTTP_SOURCE_SHA256']);
+            ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST', 'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256']);
         $checks = array_column($result['checks'], 'passed', 'id');
         self::assertFalse($result['passed']);
         self::assertFalse($checks['deferred-frozen-sources']);
@@ -207,7 +207,7 @@ final class PreparationCurrentHttpSourceTest extends TestCase
         // 仓库内夹具只冻结协议结构/目标/路径，零 SHA 占位不是验收证据。
         $manifest = json_decode((string)file_get_contents(dirname(__DIR__) . '/fixtures/preparation_current_http_manifest.json'), true, 64, JSON_THROW_ON_ERROR);
         foreach ($manifest['sources'] as &$source) {
-            $source['sha256'] = hash_file('sha256', $family . '/BeiMi-uniapp/' . $source['path']);
+            $source['sha256'] = hash_file('sha256', $family . '/ChengXing-uniapp/' . $source['path']);
         }
         unset($source);
         return $manifest;
@@ -218,12 +218,12 @@ final class PreparationCurrentHttpSourceTest extends TestCase
         $root = dirname(__DIR__, 2);
         $node = (string)getenv('JXC_PREPARATION_BRIDGE_NODE');
         self::assertFileExists($node, '请通过 JXC_PREPARATION_BRIDGE_NODE 指定已有 Node');
-        $file = tempnam(sys_get_temp_dir(), 'beimi-current-source-');
+        $file = tempnam(sys_get_temp_dir(), 'chengxing-current-source-');
         self::assertNotFalse($file);
         try {
             file_put_contents($file, json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
-            $environment = array_merge(getenv(), ['BEIMI_PREPARATION_HTTP_SOURCE_MANIFEST' => $file,
-                'BEIMI_PREPARATION_HTTP_SOURCE_SHA256' => $sha ?? hash_file('sha256', $file)]);
+            $environment = array_merge(getenv(), ['CHENGXING_PREPARATION_HTTP_SOURCE_MANIFEST' => $file,
+                'CHENGXING_PREPARATION_HTTP_SOURCE_SHA256' => $sha ?? hash_file('sha256', $file)]);
             foreach ($omit as $name) { unset($environment[$name]); }
             $process = proc_open([PHP_BINARY, $root . '/tests/fixtures/preparation_http_bridge.php', '--preflight', '--target=' . $target],
                 [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $root, $environment, ['bypass_shell' => true]);

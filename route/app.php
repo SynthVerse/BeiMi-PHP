@@ -11,7 +11,7 @@
 use think\facade\Console;
 use think\facade\Route;
 
-// tenant 项目总后台入口，供开发人员、BeiMi项目总负责人和项目管理者使用
+// tenant 项目总后台入口，供开发人员、秤星项目总负责人和项目管理者使用
 Route::rule('platform/:any', function () {
     return view(app()->getRootPath() . 'public/platform/index.html');
 })->pattern(['any' => '\w+']);

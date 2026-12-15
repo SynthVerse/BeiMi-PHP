@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "protocol": "beimi-preparation-current-source-freeze/v1",
+  "protocol": "chengxing-preparation-current-source-freeze/v1",
   "generation": "preparation-http-current-20261029-04",
   "runId": "preparation-development-20261024-01",
-  "bridgeProtocol": "beimi-preparation-http-bridge/v1",
+  "bridgeProtocol": "chengxing-preparation-http-bridge/v1",
   "coreCheckTotal": 179,
   "dependencyCount": 133,
   "sourceCount": 135,

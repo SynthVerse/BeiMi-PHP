@@ -7,7 +7,7 @@ namespace tests\support;
 /** 只负责子进程协议；不理解准备事项，也不生成 HTTP 请求。 */
 final class PreparationHttpBridgeProcess
 {
-    public const PROTOCOL = 'beimi-preparation-http-bridge/v1';
+    public const PROTOCOL = 'chengxing-preparation-http-bridge/v1';
 
     /** 只核对检查编号集合；业务通过状态仍由原协议解析及客户端结果决定。 */
     public static function hasExactCheckIds(array $checks, array $expectedIds): bool

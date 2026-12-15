@@ -31,7 +31,7 @@ final class CustomerReportWordDocument
         $blocks = $documentType === 'customers'
             ? self::customerBlocks($snapshot)
             : self::goodsBlocks($snapshot);
-        $path = tempnam(sys_get_temp_dir(), 'beimi-report-');
+        $path = tempnam(sys_get_temp_dir(), 'chengxing-report-');
         if ($path === false) { throw new \RuntimeException('Word 临时文件创建失败'); }
         $zip = new \ZipArchive();
         try {

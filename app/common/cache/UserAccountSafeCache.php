@@ -30,11 +30,11 @@ class UserAccountSafeCache extends BaseCache
     public $minute = 15;//缓存设置为15分钟，即密码错误次数达到，锁定15分钟
     public $count = 15;  //设置连续输错次数，即15分钟内连续输错误15次后，锁定
 
-    public function __construct()
+    public function __construct(string $scope = '')
     {
         parent::__construct();
         $ip = \request()->ip();
-        $this->key = $this->tagName . $ip;
+        $this->key = $this->tagName . $ip . ($scope === '' ? '' : ':' . hash('sha256', $scope));
     }
 
     /**

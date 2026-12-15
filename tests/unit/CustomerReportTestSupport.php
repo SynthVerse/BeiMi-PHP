@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace tests\unit;
 
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 use app\api\jxc\logic\CustomerReportLogic;
 use app\api\jxc\logic\FulfillmentClock;
 use app\api\jxc\logic\FulfillmentTaskLogic;

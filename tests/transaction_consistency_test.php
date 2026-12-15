@@ -1,6 +1,6 @@
 <?php
 /**
- * BeiMi JXC 并发 / 事务一致性专项测试
+ * ChengXing JXC 并发 / 事务一致性专项测试
  * 使用方法：php tests/transaction_consistency_test.php [BASE_URL]
  */
 
@@ -146,7 +146,7 @@ function publish_supply(string $baseUrl, string $token, array $fixtures, string 
 $BASE_URL = test_base_url($argv);
 $runtime = new TestRuntime();
 
-echo "=== BeiMi JXC 并发 / 事务一致性专项测试 ===\n";
+echo "=== ChengXing JXC 并发 / 事务一致性专项测试 ===\n";
 echo "BASE_URL: {$BASE_URL}\n";
 echo "开始时间: " . date('Y-m-d H:i:s') . "\n\n";
 

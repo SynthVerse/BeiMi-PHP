@@ -18,7 +18,7 @@ final class GoodsHttpTraceTest extends TestCase
     public function test_catalog_trace_records_only_safe_request_and_exception_fields(): void
     {
         require_once dirname(__DIR__) . '/support/GoodsHttpTrace.php';
-        $path = tempnam(sys_get_temp_dir(), 'beimi-goods-trace-');
+        $path = tempnam(sys_get_temp_dir(), 'chengxing-goods-trace-');
         self::assertIsString($path);
 
         try {
@@ -61,7 +61,7 @@ final class GoodsHttpTraceTest extends TestCase
     public function test_detail_trace_records_business_code_and_only_accepts_catalog_reads(): void
     {
         require_once dirname(__DIR__) . '/support/GoodsHttpTrace.php';
-        $path = tempnam(sys_get_temp_dir(), 'beimi-goods-trace-');
+        $path = tempnam(sys_get_temp_dir(), 'chengxing-goods-trace-');
         self::assertIsString($path);
 
         try {
@@ -96,7 +96,7 @@ final class GoodsHttpTraceTest extends TestCase
     {
         require_once dirname(__DIR__) . '/support/GoodsHttpTrace.php';
         require_once dirname(__DIR__) . '/support/GoodsHttpTraceExceptionHandler.php';
-        $path = tempnam(sys_get_temp_dir(), 'beimi-goods-trace-');
+        $path = tempnam(sys_get_temp_dir(), 'chengxing-goods-trace-');
         self::assertIsString($path);
 
         try {
@@ -134,7 +134,7 @@ final class GoodsHttpTraceTest extends TestCase
     {
         require_once dirname(__DIR__) . '/support/GoodsHttpTrace.php';
         require_once dirname(__DIR__) . '/support/GoodsHttpTraceExceptionHandler.php';
-        $path = tempnam(sys_get_temp_dir(), 'beimi-goods-trace-');
+        $path = tempnam(sys_get_temp_dir(), 'chengxing-goods-trace-');
         self::assertIsString($path);
 
         try {

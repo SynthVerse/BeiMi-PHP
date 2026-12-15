@@ -12,7 +12,7 @@ FAMILY_ROOT = PHP_ROOT.parent
 CLI = PHP_ROOT / 'tests/support/preparation_native_consumer_evidence.py'
 # The approved dispatch contract is independent of the resolver implementation.
 APPROVED = (
-    'E:/object/BeiMi/.scratch/native-runtime-recovery-03/'
+    'E:/object/ChengXing/.scratch/native-runtime-recovery-03/'
     'native-claim-consumer-ready-03.json'
 )
 
@@ -25,7 +25,7 @@ class ConsumerReadinessPathTest(unittest.TestCase):
         )
 
     def test_all_execution_directories_observe_the_approved_absolute_path(self):
-        for cwd in [FAMILY_ROOT, PHP_ROOT, FAMILY_ROOT / 'BeiMi-uniapp', PHP_ROOT / 'tests/bridge']:
+        for cwd in [FAMILY_ROOT, PHP_ROOT, FAMILY_ROOT / 'ChengXing-uniapp', PHP_ROOT / 'tests/bridge']:
             with self.subTest(cwd=str(cwd)):
                 result = self.invoke(cwd)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -40,9 +40,9 @@ class ConsumerReadinessPathTest(unittest.TestCase):
     def test_relative_and_other_absolute_paths_fail_without_observation(self):
         paths = [
             '../.scratch/native-runtime-recovery-03/native-claim-consumer-ready-03.json',
-            'E:/object/BeiMi/BeiMi-PHP/.scratch/native-runtime-recovery-03/native-claim-consumer-ready-03.json',
-            'E:/object/BeiMi/BeiMi-PHP/../.scratch/native-runtime-recovery-03/native-claim-consumer-ready-03.json',
-            'E:/object/BeiMi/BeiMi-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json',
+            'E:/object/ChengXing/ChengXing-PHP/.scratch/native-runtime-recovery-03/native-claim-consumer-ready-03.json',
+            'E:/object/ChengXing/ChengXing-PHP/../.scratch/native-runtime-recovery-03/native-claim-consumer-ready-03.json',
+            'E:/object/ChengXing/ChengXing-uniapp/docs/ui-previews/payable-preparation-20261023/implementation/final-integration-20261026/native-claim-consumer-ready.json',
         ]
         for path in paths:
             with self.subTest(path=path):

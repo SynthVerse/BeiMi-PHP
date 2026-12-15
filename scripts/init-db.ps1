@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    初始化 BeiMi JXC 数据库（执行 schema + seed）
+    初始化 ChengXing JXC 数据库（执行 schema + seed）
 .DESCRIPTION
     1. 检查 MySQL 是否运行
     2. 执行 database/sql/jxc_phase1_schema.sql
@@ -14,10 +14,10 @@
 $ErrorActionPreference = 'Stop'
 
 # ── 配置 ──
-$mysqlBase    = 'E:\object\BeiMi\.local\mysql\mysql-8.4.8-winx64'
+$mysqlBase    = 'E:\object\ChengXing\.local\mysql\mysql-8.4.8-winx64'
 $mysqlPath    = Join-Path $mysqlBase 'bin\mysql.exe'
 $phpPath      = 'C:\Users\ASUS\AppData\Local\Programs\PHP\8.2\php.exe'
-$projectRoot  = 'E:\object\BeiMi\BeiMi-PHP'
+$projectRoot  = 'E:\object\ChengXing\ChengXing-PHP'
 $dbName       = 'lantu'
 $dbUser       = 'root'
 $dbHost       = '127.0.0.1'
@@ -27,7 +27,7 @@ $schemaFile   = Join-Path $projectRoot 'database\sql\jxc_phase1_schema.sql'
 $seedFile     = Join-Path $projectRoot 'database\seed\jxc_phase1_dev_seed.php'
 
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host ' BeiMi JXC 数据库初始化' -ForegroundColor Cyan
+Write-Host ' ChengXing JXC 数据库初始化' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 
 # ── 1. 检查 MySQL 是否运行 ──

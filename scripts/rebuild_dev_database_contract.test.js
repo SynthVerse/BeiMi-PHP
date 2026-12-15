@@ -18,7 +18,7 @@ const source = fs.readFileSync(scriptPath, 'utf8');
 assert(/\[switch\]\$ConfirmRebuild/.test(source), 'explicit_confirmation_switch_missing');
 assert(/\[string\]\$ExpectedDatabase/.test(source), 'expected_database_parameter_missing');
 assert(/if \(-not \$ConfirmRebuild\)/.test(source), 'confirmation_guard_missing');
-assert(/Assert-BeimiDevelopmentDatabaseTarget/.test(source), 'shared_rebuild_safety_guard_not_wired');
+assert(/Assert-ChengXingDevelopmentDatabaseTarget/.test(source), 'shared_rebuild_safety_guard_not_wired');
 assert(/127\.0\.0\.1|localhost/.test(source), 'local_host_guard_missing');
 assert(/information_schema|performance_schema|mysql|sys/.test(source), 'system_database_guard_missing');
 assert(/\[string\]\$ConfigPath = ''/.test(source), 'isolated_config_parameter_missing');
@@ -52,7 +52,7 @@ function runSafetyGuard(configuredDatabase, expectedDatabase, runtimeEnvironment
   const quote = value => String(value).replaceAll("'", "''");
   const command = [
     `. '${quote(safetyPath)}'`,
-    `Assert-BeimiDevelopmentDatabaseTarget -ConfiguredDatabase '${quote(configuredDatabase)}'`,
+    `Assert-ChengXingDevelopmentDatabaseTarget -ConfiguredDatabase '${quote(configuredDatabase)}'`,
     `-ExpectedDatabase '${quote(expectedDatabase)}'`,
     `-RuntimeEnvironment '${quote(runtimeEnvironment)}'`,
   ];
@@ -72,7 +72,7 @@ const productionEnvironment = runSafetyGuard('lantu', 'lantu', 'production');
 assert(productionEnvironment.status !== 0, 'non_development_environment_must_be_rejected');
 const unlistedTarget = runSafetyGuard('production_copy', 'production_copy', 'development');
 assert(unlistedTarget.status !== 0, 'database_outside_development_allowlist_must_be_rejected');
-const isolatedTestTarget = runSafetyGuard('beimi_test_inventory', 'beimi_test_inventory', 'development');
+const isolatedTestTarget = runSafetyGuard('chengxing_test_inventory', 'chengxing_test_inventory', 'development');
 assert(isolatedTestTarget.status === 0, 'isolated_test_database_must_pass');
 
 process.stdout.write('rebuild_dev_database_contract_passed\n');

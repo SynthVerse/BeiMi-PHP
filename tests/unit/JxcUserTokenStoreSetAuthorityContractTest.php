@@ -106,7 +106,7 @@ final class JxcUserTokenStoreSetAuthorityContractTest extends TestCase
 
         foreach ([
             "Route::get('jxc/auth/info', 'jxc.Auth/info');",
-            "Route::post('user/logout', 'jxc.Auth/logout');",
+            "Route::post('user/logout', 'login/logout');",
             "Route::get('user/store/status', 'jxc.Store/status');",
             "Route::get('user/store/closure/status', 'jxc.Store/closureStatus');",
             "Route::post('user/store/closure/retry', 'jxc.Store/retryClosure');",

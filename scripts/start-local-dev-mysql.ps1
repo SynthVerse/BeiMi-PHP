@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$MySqlBase = 'E:\object\BeiMi\.local\mysql\mysql-8.4.10-winx64',
-    [string]$ConfigPath = 'E:\object\BeiMi\.local\mysql\my-dev-lantu.ini',
+    [string]$MySqlBase = 'E:\object\ChengXing\.local\mysql\mysql-8.4.10-winx64',
+    [string]$ConfigPath = 'E:\object\ChengXing\.local\mysql\my-dev-lantu.ini',
     [int]$Port = 3306,
     [int]$ReadyTimeoutSeconds = 30
 )

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace tests\support;
 
-use BeiMi\Migration\MigrationSqlPreprocessor;
+use ChengXing\Migration\MigrationSqlPreprocessor;
 use think\facade\Db;
 
 require_once __DIR__ . '/IsolatedDatabaseGuard.php';
