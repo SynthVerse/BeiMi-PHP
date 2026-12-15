@@ -844,6 +844,82 @@ final class UnifiedTodoQueryTest extends TestCase
         $negative = NegativeInventoryLogic::todos(['status' => 'open', 'attribution_id' => 980102]);
         self::assertNotFalse($negative, NegativeInventoryLogic::getError());
         self::assertSame([980102], array_map('intval', array_column($negative['lists'], 'attribution_id')));
+        self::assertSame('inventory_change', $negative['lists'][0]['source_type']);
+        self::assertSame('', $negative['lists'][0]['goods_name']);
+        self::assertSame('', $negative['lists'][0]['specification']);
+        self::assertSame('', $negative['lists'][0]['base_unit_name']);
+    }
+
+    public function test_inventory_discrepancy_uses_matching_identity_and_scopes_processing_history(): void
+    {
+        Db::startTrans();
+        try {
+            $goodsId = $this->createCustomerReportGoods('改名后水产', 'DISCREPANCY-READ', '斤');
+            $warehouseId = $this->createCustomerReportWarehouse('水产二仓');
+            $skuId = (int)Db::name('goods_sku')->insertGetId([
+                'tenant_id' => self::TENANT_ID, 'goods_id' => $goodsId, 'sku_code' => 'DISCREPANCY-READ-SKU',
+                'sku_name' => '改名后水产-小规格', 'base_unit_name' => '斤',
+            ]);
+            $reportId = (int)Db::name('customer_report')->insertGetId([
+                'tenant_id' => self::TENANT_ID, 'sn' => 'BH-DISCREPANCY-READ', 'idempotency_key' => 'discrepancy-read',
+            ]);
+            $lineId = (int)Db::name('customer_report_item')->insertGetId([
+                'tenant_id' => self::TENANT_ID, 'report_id' => $reportId,
+                'warehouse_id' => $warehouseId, 'goods_id' => $goodsId, 'sku_id' => $skuId,
+                'delivery_customer_name' => '海鲜大排档', 'goods_name' => '大黄鱼',
+                'sku_name' => '大黄鱼-鲜活-大号', 'unit_name' => '条', 'base_unit_name' => '斤',
+            ]);
+            $stock = ['warehouse_id' => $warehouseId, 'goods_id' => $goodsId, 'sku_id' => $skuId];
+            $attributionId = (int)Db::name('negative_inventory_attribution')->insertGetId($stock + [
+                'tenant_id' => self::TENANT_ID, 'report_id' => $reportId, 'report_item_id' => $lineId,
+                'negative_qty' => '8.3000', 'remaining_qty' => '5.3000', 'source_type' => 'sale_outbound',
+            ]);
+            Db::name('negative_inventory_todo')->insert([
+                'tenant_id' => self::TENANT_ID, 'attribution_id' => $attributionId, 'status' => 'open',
+            ]);
+            foreach ([
+                [self::TENANT_ID, 'wait_inbound', 102],
+                [self::TENANT_ID, 'record_missing_inbound', 101],
+                [self::OTHER_TENANT_ID, 'retain', 103],
+            ] as [$tenant, $action, $time]) {
+                Db::name('negative_inventory_action')->insert([
+                    'tenant_id' => $tenant, 'attribution_id' => $attributionId, 'action_type' => $action,
+                    'action_time' => $time, 'idempotency_key' => 'discrepancy-history-' . $time,
+                    'reason' => '原记录处理说明', 'before_snapshot' => '{}',
+                ]);
+            }
+
+            $read = ['status' => 'open', 'attribution_id' => $attributionId];
+            $todo = NegativeInventoryLogic::todos($read)['lists'][0];
+            self::assertSame('大黄鱼', $todo['goods_name']);
+            self::assertSame('鲜活-大号', $todo['specification']);
+            self::assertSame('斤', $todo['base_unit_name']);
+            self::assertSame('水产二仓', $todo['warehouse_name']);
+            self::assertSame('海鲜大排档', $todo['delivery_customer_name']);
+            self::assertSame('BH-DISCREPANCY-READ', $todo['report_sn']);
+            self::assertSame('5.3000', $todo['remaining_qty']);
+            self::assertSame('sale_outbound', $todo['source_type']);
+            self::assertArrayNotHasKey('actions', $todo);
+
+            $read['include_actions'] = '1';
+            $history = NegativeInventoryLogic::todos($read)['lists'][0]['actions'];
+            self::assertSame(['record_missing_inbound', 'wait_inbound'], array_column($history, 'action_type'));
+            self::assertSame('原记录处理说明', $history[0]['reason']);
+            self::assertArrayNotHasKey('before_snapshot', $history[0]);
+            self::assertArrayNotHasKey('idempotency_key', $history[0]);
+            self::assertFalse(NegativeInventoryLogic::todos(['include_actions' => '1']));
+
+            Db::name('customer_report_item')->where('id', $lineId)->update(['sku_id' => $this->customerReportSkuId($goodsId)]);
+            $todo = NegativeInventoryLogic::todos($read)['lists'][0];
+            self::assertSame('改名后水产', $todo['goods_name']);
+            self::assertSame('小规格', $todo['specification']);
+            self::assertSame('', $todo['delivery_customer_name']);
+
+            $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID);
+            self::assertSame([], NegativeInventoryLogic::todos($read)['lists']);
+        } finally {
+            Db::rollback();
+        }
     }
 
     public function test_task_branch_entry_visibility_requires_owner_even_when_count_is_zero(): void

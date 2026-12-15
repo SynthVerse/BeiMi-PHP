@@ -3335,7 +3335,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame($sold ? '0.0000' : '100.0000', \app\api\jxc\logic\WarehouseSkuBalanceService::reserved($warehouse, $sku));
         $attributions = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->where('sku_id', $sku)->select()->toArray();
         self::assertCount($sold ? 1 : 0, $attributions);
-        if ($sold) { self::assertSame('10.0000', $attributions[0]['remaining_qty']); self::assertStringContainsString('FIN-COUNT-' . $confirmed['id'], $attributions[0]['reason']); }
+        if ($sold) {
+            $todo = \app\api\jxc\logic\NegativeInventoryLogic::todos(['attribution_id' => $attributions[0]['id']])['lists'][0];
+            self::assertSame('10.0000', $todo['remaining_qty']);
+            self::assertSame('inventory_count', $todo['source_type']);
+            self::assertSame('FIN-COUNT-' . $confirmed['id'], $todo['source_document_sn']);
+            self::assertSame('盘点预留商品', $todo['goods_name']);
+        }
         $checklist = FinanceBusinessLogic::closingChecklist(['month' => date('Y-m')]); self::assertNotFalse($checklist, FinanceBusinessLogic::getError());
         $pending = array_values(array_filter($checklist['items'], static fn(array $item): bool => $item['category'] === 'inventory_count'));
         self::assertCount(1, $pending); self::assertSame('blocking', $pending[0]['severity']);
@@ -3956,7 +3962,15 @@ final class FinanceBusinessWorkflowTest extends TestCase
         $again = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_return_actual', 'payload' => $payload]);
         self::assertNotFalse($again, FinanceBusinessLogic::getError());
         $todos = \app\api\jxc\logic\NegativeInventoryLogic::todos(); self::assertCount(2, $todos['lists']);
-        foreach ($todos['lists'] as $todo) { self::assertSame('10.0000', $todo['remaining_qty']); }
+        foreach ($todos['lists'] as $todo) {
+            self::assertSame('10.0000', $todo['remaining_qty']);
+            self::assertSame('purchase_return', $todo['source_type']);
+            self::assertSame('退货成本待确认商品', $todo['goods_name']);
+            self::assertSame('实物退离但漏记调拨仓', $todo['warehouse_name']);
+            self::assertSame('件', $todo['base_unit_name']);
+            self::assertSame('', $todo['delivery_customer_name']);
+            self::assertMatchesRegularExpression('/^FIN-RET-[1-9][0-9]*$/', $todo['source_document_sn']);
+        }
     }
 
     public function test_purchase_arrival_preview_rolls_back_stock_and_unknown_cost_and_rejects_invalid_later_line(): void

@@ -1449,20 +1449,42 @@ final class FulfillmentWorkflowTest extends TestCase
     public function test_loss_only_negative_inventory_is_visible_and_resolvable_without_a_sales_order(): void
     {
         $customerId = $this->createCustomer('损耗负库存客户');
-        $goodsId = $this->createCustomerReportGoods('损耗负库存商品', 'DELIVERY-LOSS-NEGATIVE');
+        $unitId = $this->createCustomerReportUnit('斤');
+        $goodsId = $this->createCustomerReportGoods('损耗负库存商品', 'DELIVERY-LOSS-NEGATIVE', '斤');
         $warehouseId = $this->createCustomerReportWarehouse('损耗负库存仓');
+        $skuId = $this->customerReportSkuId($goodsId);
+        Db::name('goods')->where('id', $goodsId)->update(['unit_id' => $unitId]);
+        Db::name('goods_sku')->where('id', $skuId)->update(['base_unit_id' => $unitId]);
         self::assertNotFalse(WarehouseGoodsBalanceService::inbound($warehouseId, $goodsId, '1.0000'));
-        $fixture = $this->selfDeliveryFixtureForCatalog(
-            $customerId, $goodsId, $warehouseId, 'delivery-loss-negative', '2.0000'
-        );
+        // Transport loss consumes a weighed legacy shipment. Current V2 submissions
+        // use subgroup facts and cannot submit this retained legacy loss command.
+        $reportId = (int)Db::name('customer_report')->insertGetId([
+            'tenant_id' => self::TENANT_ID, 'sn' => 'BH-TRANSPORT-LOSS',
+            'main_customer_id' => $customerId, 'delivery_method' => 'self_delivery',
+            'status' => 'submitted_ready', 'idempotency_key' => 'delivery-loss-negative-report',
+        ]);
+        $stock = ['tenant_id' => self::TENANT_ID, 'report_id' => $reportId,
+            'warehouse_id' => $warehouseId, 'goods_id' => $goodsId, 'sku_id' => $skuId];
+        $lineId = (int)Db::name('customer_report_item')->insertGetId($stock + [
+            'delivery_customer_id' => $customerId, 'delivery_customer_name' => '损耗负库存客户',
+            'goods_name' => '损耗负库存商品', 'sku_name' => '损耗负库存商品',
+            'unit_id' => $unitId, 'unit_name' => '斤', 'base_unit_id' => $unitId, 'base_unit_name' => '斤',
+            'order_qty' => '2.0000', 'final_actual_weight' => '2.0000',
+            'fulfillment_status' => 'final_weight_recorded', 'quantity_contract_version' => 1,
+        ]);
+        Db::name('customer_report_reservation')->insert($stock + ['report_item_id' => $lineId]);
+        $taskId = (int)Db::name('fulfillment_task')->insertGetId([
+            'tenant_id' => self::TENANT_ID, 'report_id' => $reportId,
+            'source_key' => "report:{$reportId}:delivery", 'task_type' => 'delivery', 'status' => 'printable',
+        ]);
         $event = DeliveryInventoryLogic::confirmSelfDelivery([
-            'task_id' => $fixture['delivery_task_id'],
+            'task_id' => $taskId,
             'event_type' => 'customer_handoff',
             'exception_reason' => '全损耗超过可用库存，进入独立待办',
             'second_confirmed' => 1,
             'idempotency_key' => 'delivery-loss-negative-event',
             'items' => [[
-                'report_item_id' => $fixture['report_item_id'],
+                'report_item_id' => $lineId,
                 'actual_delivery_weight' => '0.0000',
                 'loss_weight' => '2.0000',
                 'loss_package_count' => 2,
@@ -1471,13 +1493,17 @@ final class FulfillmentWorkflowTest extends TestCase
             ]],
         ]);
         self::assertNotFalse($event, DeliveryInventoryLogic::getError());
-        self::assertSame(0, Db::name('sales_order')->where('source_id', $fixture['report_id'])->count());
-        self::assertSame('-1.0000', WarehouseSkuBalanceService::onHand($warehouseId, $fixture['sku_id']));
+        self::assertSame(0, Db::name('sales_order')->where('source_id', $reportId)->count());
+        self::assertSame('-1.0000', WarehouseSkuBalanceService::onHand($warehouseId, $skuId));
         $todos = NegativeInventoryLogic::todos(['status' => 'open']);
         self::assertNotFalse($todos, NegativeInventoryLogic::getError());
         self::assertCount(1, $todos['lists']);
         self::assertSame('', (string)$todos['lists'][0]['order_sn']);
         self::assertSame(0, (int)$todos['lists'][0]['sales_order_id']);
+        self::assertSame('transport_loss', $todos['lists'][0]['source_type']);
+        self::assertSame('损耗负库存商品', $todos['lists'][0]['goods_name']);
+        self::assertSame('斤', $todos['lists'][0]['base_unit_name']);
+        self::assertSame('BH-TRANSPORT-LOSS', $todos['lists'][0]['source_document_sn']);
 
         $resolved = NegativeInventoryLogic::resolve([
             'id' => (int)$todos['lists'][0]['attribution_id'],
@@ -1490,7 +1516,7 @@ final class FulfillmentWorkflowTest extends TestCase
         ]);
         self::assertNotFalse($resolved, NegativeInventoryLogic::getError());
         self::assertSame('resolved', (string)$resolved['resolution_status']);
-        self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($warehouseId, $fixture['sku_id']));
+        self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($warehouseId, $skuId));
         self::assertSame('closed', (string)Db::name('negative_inventory_todo')
             ->where('attribution_id', (int)$resolved['id'])->value('status'));
     }

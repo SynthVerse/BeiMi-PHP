@@ -862,6 +862,7 @@ final class SalesSettlementLogic extends BaseLogic
                         'negative_qty' => $negativeQty,
                         'negative_amount' => bcmul($negativeQty, $unitCost, self::MONEY_SCALE),
                         'remaining_qty' => $negativeQty,
+                        'source_type' => 'sale_correction',
                         'reason' => '销售单实际交付重量录入更正',
                         'threshold_explanation' => $snapshot['inventory_exception_reason'],
                         'threshold_confirmed' => $snapshot['inventory_second_confirmed'] ? 1 : 0,

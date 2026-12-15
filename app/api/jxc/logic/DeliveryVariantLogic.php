@@ -520,7 +520,7 @@ final class DeliveryVariantLogic extends BaseLogic
 
                         if (bccomp($negativeQty, '0.0000', self::SCALE) > 0) {
                             $negativeRows[] = self::createNegativeAttribution(
-                                $eventId, $deliveryItemId, $order, $item, $negativeQty,
+                                $eventId, $deliveryItemId, $order, $item, $negativeQty, $hasLoss,
                                 $exceptionReason, $secondConfirmed, $now
                             );
                         }
@@ -918,12 +918,13 @@ final class DeliveryVariantLogic extends BaseLogic
     /** @param array<string,mixed>|null $order @param array<string,mixed> $item @return array<string,mixed> */
     private static function createNegativeAttribution(
         int $eventId, int $deliveryItemId, ?array $order, array $item, string $negativeQty,
-        string $explanation, int $confirmed, int $now
+        bool $hasLoss, string $explanation, int $confirmed, int $now
     ): array {
         $unitCost = bcadd((string)Db::name('goods')->where('tenant_id', self::tenantId())
             ->where('id', (int)$item['goods_id'])->value('cost'), '0', 2);
         $negativeAmount = bcmul($negativeQty, $unitCost, 2);
         $costStatus = bccomp($unitCost, '0.00', 2) > 0 ? 'confirmed' : 'pending';
+        $sourceType = $hasLoss ? ($order ? 'delivery' : 'transport_loss') : ($order ? 'sale_outbound' : 'inventory_change');
         $id = (int)Db::name('negative_inventory_attribution')->insertGetId([
             'tenant_id' => self::tenantId(), 'delivery_event_id' => $eventId,
             'delivery_item_id' => $deliveryItemId,
@@ -932,6 +933,7 @@ final class DeliveryVariantLogic extends BaseLogic
             'warehouse_id' => (int)$item['warehouse_id'], 'goods_id' => (int)$item['goods_id'],
             'sku_id' => (int)$item['sku_id'], 'negative_qty' => $negativeQty,
             'negative_amount' => $negativeAmount, 'remaining_qty' => $negativeQty,
+            'source_type' => $sourceType,
             'reason' => $order
                 ? '实际交付或运输损耗超过可用库存'
                 : '运输损耗超过可用库存',

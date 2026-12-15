@@ -28,6 +28,7 @@ final class DeliveryInventoryValidate extends BaseValidate
         'cost_status' => 'in:confirmed,pending',
         'status' => 'in:open,closed,all',
         'attribution_id' => 'integer|gt:0',
+        'include_actions' => 'in:0,1',
         'version' => 'integer|gt:0',
         'name' => 'require|max:120',
         'mobile' => 'require|max:32',
@@ -43,7 +44,7 @@ final class DeliveryInventoryValidate extends BaseValidate
     public function sceneDriverSave() { return $this->only(['id', 'version', 'name', 'mobile', 'platform', 'vehicle_no', 'is_enabled']); }
     public function sceneDriverLists() { return $this->only(['is_enabled']); }
     public function sceneDetail() { return $this->only(['id'])->append('id', 'require'); }
-    public function sceneNegativeTodos() { return $this->only(['status', 'attribution_id']); }
+    public function sceneNegativeTodos() { return $this->only(['status', 'attribution_id', 'include_actions']); }
     public function sceneResolveNegative()
     {
         return $this->only(['id', 'action', 'quantity', 'amount', 'reason', 'cost_status', 'idempotency_key'])

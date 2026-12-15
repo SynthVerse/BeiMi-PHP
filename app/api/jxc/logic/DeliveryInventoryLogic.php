@@ -403,6 +403,7 @@ final class DeliveryInventoryLogic extends BaseLogic
                                 'negative_qty' => $negativeQty,
                                 'negative_amount' => $negativeAmount,
                                 'remaining_qty' => $negativeQty,
+                                'source_type' => 'sale_outbound',
                                 'reason' => '最终实重超过可用库存',
                                 'threshold_explanation' => $exceptionReason,
                                 'threshold_confirmed' => $secondConfirmed,

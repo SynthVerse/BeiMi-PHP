@@ -11,21 +11,39 @@ use think\facade\Db;
 final class NegativeInventoryLogic extends BaseLogic
 {
     private const SCALE = 4;
+    private const SOURCE_LABELS = [
+        'sale_outbound' => '销售出库',
+        'sale_correction' => '销售交付数量更正',
+        'delivery' => '交付及运输损耗',
+        'transport_loss' => '运输损耗',
+        'purchase_return' => '采购退货',
+        'inventory_count' => '盘点调整',
+        'inventory_change' => '库存变动',
+    ];
 
     /** 已确认实物退离新增的负现存量，保留单据与明细引用并进入既有最高权限待办。 */
     public static function purchaseReturnWithinTransaction(int $warehouse, int $goods, int $sku, array $movement, int $document, int $line, string $date): int
     {
-        return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date,
+        return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date, 'purchase_return',
             '采购实际退货 FIN-RET-' . $document . ' / 明细 #' . $line, '实际退离已确认，库存来源需核实');
     }
 
     public static function inventoryCountWithinTransaction(int $warehouse, int $goods, int $sku, array $movement, int $document, string $date): int
     {
-        return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date,
+        return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date, 'inventory_count',
             '盘点截止差额 FIN-COUNT-' . $document . ' / SKU #' . $sku, '盘点差额已确认，后续出入库与负现存来源需核实');
     }
 
-    private static function registerPhysicalShortage(int $warehouse, int $goods, int $sku, array $movement, string $date, string $reason, string $explanation): int
+    private static function registerPhysicalShortage(
+        int $warehouse,
+        int $goods,
+        int $sku,
+        array $movement,
+        string $date,
+        string $sourceType,
+        string $reason,
+        string $explanation
+    ): int
     {
         $before = bccomp($movement['before_on_hand_qty'], '0', 4) < 0 ? ltrim($movement['before_on_hand_qty'], '-') : '0';
         $after = bccomp($movement['after_on_hand_qty'], '0', 4) < 0 ? ltrim($movement['after_on_hand_qty'], '-') : '0';
@@ -35,7 +53,7 @@ final class NegativeInventoryLogic extends BaseLogic
         $id = (int)Db::name('negative_inventory_attribution')->insertGetId(['tenant_id' => self::tenantId(),
             'delivery_item_id' => null, 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku,
             'negative_qty' => $quantity, 'remaining_qty' => $quantity, 'negative_amount' => '0.00', 'cost_status' => 'pending',
-            'reason' => $reason,
+            'source_type' => $sourceType, 'reason' => $reason,
             'threshold_explanation' => $explanation, 'threshold_confirmed' => 1,
             'resolution_status' => 'open', 'operator_id' => self::operatorId(), 'occurred_time' => strtotime($date), 'update_time' => $now]);
         if ($id <= 0 || Db::name('negative_inventory_todo')->insert(['tenant_id' => self::tenantId(), 'attribution_id' => $id,
@@ -53,11 +71,29 @@ final class NegativeInventoryLogic extends BaseLogic
             return false;
         }
         $status = trim((string)($params['status'] ?? 'open'));
+        $attributionId = (int)($params['attribution_id'] ?? 0);
+        $includeActions = in_array($params['include_actions'] ?? 0, [1, '1'], true);
+        if ($includeActions && $attributionId <= 0) {
+            self::setError('查看处理记录需要指定库存差额');
+            return false;
+        }
         $query = Db::name('negative_inventory_todo')->alias('todo')
             ->join('negative_inventory_attribution source', 'source.id=todo.attribution_id AND source.tenant_id=todo.tenant_id')
-            ->leftJoin('sales_order sales', 'sales.id=source.sales_order_id AND sales.tenant_id=source.tenant_id')
+            ->leftJoin('sales_order sales', 'sales.id=source.sales_order_id'
+                . ' AND sales.tenant_id=source.tenant_id AND sales.warehouse_id=source.warehouse_id')
+            ->leftJoin('customer_report_item report_line', 'report_line.id=source.report_item_id'
+                . ' AND report_line.tenant_id=source.tenant_id AND report_line.report_id=source.report_id'
+                . ' AND report_line.warehouse_id=source.warehouse_id AND report_line.goods_id=source.goods_id'
+                . ' AND report_line.sku_id=source.sku_id')
+            ->leftJoin('customer_report report', 'report.id=report_line.report_id AND report.tenant_id=source.tenant_id')
+            ->leftJoin('goods_sku sku', 'sku.id=source.sku_id AND sku.goods_id=source.goods_id AND sku.tenant_id=source.tenant_id')
+            ->leftJoin('goods goods', 'goods.id=sku.goods_id AND goods.tenant_id=sku.tenant_id')
+            ->leftJoin('warehouse warehouse', 'warehouse.id=source.warehouse_id AND warehouse.tenant_id=source.tenant_id')
+            ->leftJoin('fulfillment_delivery_loss delivery_loss', 'delivery_loss.delivery_item_id=source.delivery_item_id'
+                . ' AND delivery_loss.tenant_id=source.tenant_id AND delivery_loss.delivery_event_id=source.delivery_event_id'
+                . ' AND delivery_loss.warehouse_id=source.warehouse_id AND delivery_loss.goods_id=source.goods_id'
+                . ' AND delivery_loss.sku_id=source.sku_id')
             ->where('todo.tenant_id', self::tenantId());
-        $attributionId = (int)($params['attribution_id'] ?? 0);
         if ($attributionId > 0) {
             $query->where('todo.attribution_id', $attributionId);
         }
@@ -65,9 +101,77 @@ final class NegativeInventoryLogic extends BaseLogic
             $query->where('todo.status', $status);
         }
         $rows = $query->field('todo.id AS todo_id,todo.status AS todo_status,todo.severity,todo.assignee_scope,'
-            . "source.id AS attribution_id,source.*,IFNULL(sales.order_sn, '') AS order_sn")
+            . "source.id AS attribution_id,source.*,IFNULL(sales.order_sn, '') AS order_sn,"
+            . "COALESCE(NULLIF(TRIM(report_line.goods_name), ''), goods.name, '') AS goods_name,"
+            . "COALESCE(NULLIF(TRIM(report_line.base_unit_name), ''), sku.base_unit_name, '') AS base_unit_name,"
+            . "IFNULL(warehouse.name, '') AS warehouse_name,IFNULL(report.sn, '') AS report_sn,"
+            . "IFNULL(report_line.delivery_customer_name, '') AS delivery_customer_name,"
+            . "report_line.goods_name AS report_goods_name,report_line.sku_name AS report_sku_name,"
+            . "report_line.quality_snapshot AS report_quality,report_line.specification_snapshot AS report_specification,"
+            . "sku.sku_code,sku.sku_name AS catalog_sku_name,goods.name AS catalog_goods_name,"
+            . "sku.quality_label AS catalog_quality,sku.specification_label AS catalog_specification,delivery_loss.id AS loss_id")
             ->order('todo.id desc')->select()->toArray();
+        $rows = array_map(self::presentTodo(...), $rows);
+        if ($includeActions && $rows !== []) {
+            $rows[0]['actions'] = Db::name('negative_inventory_action')->where('tenant_id', self::tenantId())
+                ->where('attribution_id', $attributionId)
+                ->field('action_type,quantity,amount,reason,cost_status,action_time')
+                ->order(['action_time' => 'asc', 'id' => 'asc'])->select()->toArray();
+        }
         return ['lists' => $rows, 'count' => count($rows)];
+    }
+
+    private static function presentTodo(array $row): array
+    {
+        $sourceType = (string)($row['source_type'] ?? '');
+        $sourceDocument = '';
+        $reason = (string)$row['reason'];
+        if (preg_match('~^采购实际退货 (FIN-RET-[1-9][0-9]*) / 明细 #[1-9][0-9]*$~uD', $reason, $match)) {
+            $sourceType = $sourceType ?: 'purchase_return';
+            $sourceDocument = $match[1];
+        } elseif (preg_match('~^盘点截止差额 (FIN-COUNT-[1-9][0-9]*) / SKU #' . (int)$row['sku_id'] . '$~uD', $reason, $match)) {
+            $sourceType = $sourceType ?: 'inventory_count';
+            $sourceDocument = $match[1];
+        } elseif ($sourceType === '' && $row['order_sn'] !== '' && $reason === '销售单实际交付重量录入更正') {
+            $sourceType = 'sale_correction';
+        } elseif ($sourceType === '' && (int)$row['loss_id'] > 0) {
+            $sourceType = (int)$row['sales_order_id'] > 0 ? 'delivery' : 'transport_loss';
+        } elseif ($sourceType === '' && $row['order_sn'] !== '' && (int)$row['delivery_item_id'] > 0) {
+            $sourceType = 'sale_outbound';
+        }
+
+        $row['source_type'] = isset(self::SOURCE_LABELS[$sourceType]) ? $sourceType : 'inventory_change';
+        $row['source_label'] = self::SOURCE_LABELS[$row['source_type']];
+        $row['source_document_sn'] = $sourceDocument ?: ($row['order_sn'] ?: $row['report_sn']);
+        $row['specification'] = self::skuDescription($row);
+        unset($row['report_goods_name'], $row['report_sku_name'], $row['report_quality'], $row['report_specification'],
+            $row['sku_code'], $row['catalog_sku_name'], $row['catalog_goods_name'],
+            $row['catalog_quality'], $row['catalog_specification'], $row['loss_id']);
+        return $row;
+    }
+
+    private static function skuDescription(array $row): string
+    {
+        foreach ([
+            [$row['report_sku_name'], $row['report_goods_name'], $row['report_quality'], $row['report_specification']],
+            [$row['catalog_sku_name'], $row['catalog_goods_name'], $row['catalog_quality'], $row['catalog_specification']],
+        ] as [$skuName, $goodsName, $quality, $specification]) {
+            $skuName = trim((string)$skuName);
+            $goodsName = trim((string)$goodsName);
+            if ($goodsName !== '') {
+                $skuName = (string)preg_replace('~^' . preg_quote($goodsName, '~') . '(?:\s*[\-·/、]\s*)~u', '', $skuName);
+            }
+            if (!in_array($skuName, ['', $goodsName, '默认规格', '不分规格'], true)) {
+                return $skuName;
+            }
+            $attributes = array_values(array_unique(array_filter(
+                [trim((string)$quality), trim((string)$specification)], static fn(string $label): bool => $label !== ''
+            )));
+            if ($attributes !== []) {
+                return implode(' / ', $attributes);
+            }
+        }
+        return $row['sku_code'] === 'SKU-' . (int)$row['goods_id'] . '-BASE' ? '不分规格' : '';
     }
 
     /** @return array<string,mixed>|false */
