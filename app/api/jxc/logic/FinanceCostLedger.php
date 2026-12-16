@@ -40,9 +40,10 @@ final class FinanceCostLedger
             return FinanceValue::decode($old['result']);
         }
         $ledger->postingMonth($date);
-        $stored = $this->load($sku); $before = $this->withOpening($stored, $sku);
+        $stored = $this->load($sku);
+        $before = $event['type'] === 'opening_replay' ? $stored : $this->withOpening($stored, $sku);
         $this->persist($stored, $before, []);
-        $replayed = in_array($event['type'], ['count', 'count_reverse', 'customer_return_void'], true) || (!in_array($event['type'], ['adjust', 'reestimate'], true)
+        $replayed = in_array($event['type'], ['opening_replay', 'count', 'count_reverse', 'customer_return_void'], true) || (!in_array($event['type'], ['adjust', 'reestimate'], true)
             && $this->query('finance_cost_event')->where('sku_id', $sku)->whereIn('event_type', ['receive', 'issue', 'restore', 'transfer', 'reclassify', 'excluded_loss'])
                 ->where('business_date', '>', $date)->lock(true)->find());
         $result = $replayed ? $this->replay($sku, $event) : $this->applyEvent($before, $event);
@@ -55,7 +56,7 @@ final class FinanceCostLedger
             'actor' => FinanceValue::json(FinanceAccess::actor()), 'create_time' => time()]);
         if ($effectTotals !== null) { $this->replayEffects($ledger, $id, $sku, $effectTotals); }
         else { $this->effects($ledger, $id, $event, $before, $after); }
-        $this->persist($before, $after, $event['snapshot'] ?? []);
+        $this->persist($before, $after, $event['snapshot'] ?? [], $event['type'] === 'opening_replay' ? ($event['revised_opening_origin'] ?? null) : null);
         return $result;
     }
 
@@ -85,7 +86,7 @@ final class FinanceCostLedger
         if ($event['type'] === 'reclassify' && ($event['skip_count_reclassification'] ?? false)) { return ['state' => $before]; }
         return match ($event['type'] ?? '') {
             'count' => FinanceCostAllocation::inventoryCount($before, $event),
-            'count_reverse', 'customer_return_void' => ['state' => $before],
+            'opening_replay', 'count_reverse', 'customer_return_void' => ['state' => $before],
             'excluded_loss' => FinanceCostAllocation::recognizeExcludedLoss($before, FinanceValue::text($event['origin'] ?? null, 160), $warehouse, $sku, $event['quantity'] ?? '', $event['amount'] ?? null, $event['target_reference'] ?? ''),
             'reclassify' => FinanceCostAllocation::reclassify($before, $warehouse, $sku, $event['quantity'] ?? '', $event['bucket'] ?? '', $event['target_reference'] ?? '', $event['to_bucket'] ?? '', $event['to_reference'] ?? ''),
             'receive' => FinanceCostAllocation::receive($before, FinanceValue::text($event['origin'] ?? null, 160), $warehouse, $sku, $event['quantity'] ?? '', $event['amount'] ?? null),
@@ -185,14 +186,15 @@ final class FinanceCostLedger
         foreach ($this->query('finance_opening_source')->where('category', 'inventory')->order('id')->lock(true)->select()->toArray() as $row) {
             $snapshot = FinanceValue::decode($row['source_snapshot']); $subject = $snapshot['subject_snapshot'] ?? [];
             if ((int)($subject['sku_id'] ?? 0) !== $sku || isset($state['origins']['opening:' . $row['id']])) { continue; }
-            if (bccomp($snapshot['details']['quantity'], '0', 4) === 0 && bccomp($row['amount'], '0', 2) === 0) { continue; }
+            $cost = array_key_exists('cost_total', $snapshot['details']) ? $snapshot['details']['cost_total'] : $row['amount'];
+            if (bccomp($snapshot['details']['quantity'], '0', 4) === 0 && bccomp($cost ?? '0', '0', 2) === 0) { continue; }
             $state = FinanceCostAllocation::receive($state, 'opening:' . $row['id'], (int)$subject['warehouse_id'], $sku,
-                $snapshot['details']['quantity'], $row['amount'])['state'];
+                $snapshot['details']['quantity'], $cost)['state'];
         }
         return $state;
     }
 
-    private function persist(array $before, array $after, array $snapshot): void
+    private function persist(array $before, array $after, array $snapshot, ?string $revisedOpening = null): void
     {
         foreach ($after['origins'] as $key => $origin) {
             if (!isset($before['origins'][$key])) {
@@ -200,12 +202,12 @@ final class FinanceCostLedger
                     'quantity' => $origin['quantity'], 'initial_amount' => $origin['amount'], 'current_amount' => $origin['amount'],
                     'snapshot' => FinanceValue::json(['initial_quantity' => $origin['quantity'], 'source' => $snapshot])]);
             } elseif ($before['origins'][$key] !== $origin) {
-                if (!str_starts_with($key, 'pending-return:') && $before['origins'][$key]['quantity'] !== $origin['quantity']) { throw new \DomainException('正式入库来源数量不能被成本调整覆盖'); }
+                if ($key !== $revisedOpening && !str_starts_with($key, 'pending-return:') && $before['origins'][$key]['quantity'] !== $origin['quantity']) { throw new \DomainException('正式入库来源数量不能被成本调整覆盖'); }
                 $this->query('finance_cost_origin')->where('origin_key', $key)->update(['current_amount' => $origin['amount'], 'quantity' => $origin['quantity']]);
             }
         }
         foreach (array_diff_key($before['origins'], $after['origins']) as $key => $_) {
-            if (!str_starts_with($key, 'pending-return:') && !$this->voidedReturnOrigin($key)) { throw new \DomainException('成本重放不能丢弃正式入库来源'); }
+            if ($key !== $revisedOpening && !str_starts_with($key, 'pending-return:') && !$this->voidedReturnOrigin($key)) { throw new \DomainException('成本重放不能丢弃正式入库来源'); }
             $this->query('finance_cost_origin')->where('origin_key', $key)->delete();
         }
         foreach (['positions' => 'finance_cost_position', 'shortages' => 'finance_cost_shortage'] as $kind => $table) {

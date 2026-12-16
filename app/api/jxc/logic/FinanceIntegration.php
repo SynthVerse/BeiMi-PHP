@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace app\api\jxc\logic;
 
+use app\common\service\jxc\StoreFinanceStart;
 use think\facade\Db;
 
 /** 旧业务入口与新账套共用准备行锁；仅启用门店切换财务记账路径。 */
@@ -69,16 +70,30 @@ final class FinanceIntegration
     public static function lock(): bool
     {
         if (!self::installed()) { return false; }
-        Db::name('finance_preparation')->duplicate(['tenant_id'])->insert(['tenant_id' => FinanceAccess::tenant()]);
-        Db::name('finance_preparation')->where('tenant_id', FinanceAccess::tenant())->lock(true)->find();
-        $book = Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->lock(true)->find();
-        if (self::bookOperating($book)) { return true; }
-        // 存量门店在承接期间继续原经营；真正空白门店须先明确记账起点。
-        // 同一准备行锁保证检查、业务写入与期初确认不会并行跨过启用边界。
-        if (!(new FinanceOpeningGuide(FinanceAccess::tenant()))->legacyOperatingAllowed()) {
-            throw new \DomainException('请先选择从零开始记账或接续已有经营，再办理门店业务');
+        return self::lockOperatingBook(FinanceAccess::tenant()) !== null;
+    }
+
+    public static function enableExistingEmptyStore(int $tenant): void
+    {
+        if (self::installed()) {
+            Db::transaction(static fn() => self::lockOperatingBook($tenant));
         }
-        return false;
+    }
+
+    public static function lockOperatingBook(int $tenant): ?array
+    {
+        Db::name('finance_preparation')->duplicate(['tenant_id'])->insert(['tenant_id' => $tenant]);
+        $preparation = Db::name('finance_preparation')->where('tenant_id', $tenant)->lock(true)->find();
+        $book = Db::name('finance_opening_book')->where('tenant_id', $tenant)->lock(true)->find();
+        if (self::bookOperating($book)) { return $book; }
+        $created = (int)Db::name('tenant')->where('id', $tenant)->value('create_time');
+        if ($created < 946656000 || $created > time() || !empty($preparation['activation_date'])
+            || (int)($book['version'] ?? 0) > 0 || (new FinanceOpeningGuide($tenant))->zeroConflicts() !== []) {
+            return null;
+        }
+        // 空白存量店的首次业务仍按原建店日建立起点。已有交易的门店继续使用原经营事实。
+        StoreFinanceStart::initialize($tenant, $created, FinanceAccess::operator(), true);
+        return Db::name('finance_opening_book')->where('tenant_id', $tenant)->find();
     }
 
     private static function installed(): bool

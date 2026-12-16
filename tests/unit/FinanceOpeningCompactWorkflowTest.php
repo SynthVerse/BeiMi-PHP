@@ -10,6 +10,7 @@ use think\facade\Config;
 use think\facade\Db;
 
 require_once __DIR__ . '/CustomerReportTestSupport.php';
+require_once __DIR__ . '/FinanceOpeningLegacyFixture.php';
 
 /** bootstrap 持有隔离库租约，所有资料仅使用专用测试门店。 */
 final class FinanceOpeningCompactWorkflowTest extends TestCase
@@ -127,8 +128,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
             ['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
         self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
-        $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
-        self::assertNotFalse($pending,FinanceSetupLogic::getError());
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));
         self::assertNotFalse($active,FinanceSetupLogic::getError());
         self::assertSame('active',$active['status']);
@@ -156,7 +156,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         }
     }
 
-    public function test_all_five_reviewed_items_can_submit_and_confirm_with_a_payment_account(): void
+    public function test_existing_submitted_review_can_confirm_with_a_payment_account(): void
     {
         self::assertNotFalse(FinanceSetupLogic::saveAccount($this->command(0)+['name'=>'收款账户','account_type'=>'cash']));
         $guide=FinanceSetupLogic::startOpening($this->command(0)+['mode'=>'carryover','activation_date'=>'2026-09-01']);
@@ -164,8 +164,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         $review=FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version'])+['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
         self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
-        $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
-        self::assertNotFalse($pending,FinanceSetupLogic::getError());
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));
         self::assertNotFalse($active,FinanceSetupLogic::getError());
         self::assertSame('active',$active['status']);

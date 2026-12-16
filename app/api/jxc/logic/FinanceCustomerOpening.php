@@ -13,9 +13,23 @@ final class FinanceCustomerOpening
     {
         $book = Db::name('finance_opening_book')->where('tenant_id', $tenant)->field('status,reviews')->find();
         $reviews = FinanceValue::decode($book['reviews'] ?? '{}');
+        $automatic = ($reviews['_guide']['mode'] ?? '') === 'automatic';
         $known = isset($reviews['_customer_debts'][$customer]) || (isset($reviews['_receivable_customer_limit'])
-            ? $customer <= $reviews['_receivable_customer_limit'] : ($book['status'] ?? '') === 'active');
-        $opening = (string)(Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'receipt','subject_id'=>$customer])->sum('amount') ?: '0');
+            ? $customer <= $reviews['_receivable_customer_limit'] : (!$automatic && ($book['status'] ?? '') === 'active'));
+        $sources = Db::name('finance_opening_source')->where(['tenant_id'=>$tenant,'category'=>'receipt','subject_id'=>$customer]);
+        $opening = (string)((clone $sources)->sum('amount') ?: '0');
+        if ($automatic) {
+            $refs = array_map(static fn(mixed $id): string => 'o:' . $id, $sources->column('id'));
+            if ($refs !== []) {
+                $changes = Db::name('finance_entry')->where(['tenant_id' => $tenant, 'subject_id' => $customer, 'metric' => 'balance',
+                    'purpose' => 'history_adjustment'])->whereIn('source_ref', $refs)->sum('amount');
+                $opening = bcadd($opening, (string)$changes, 2);
+                $known = true;
+            }
+            return ['old_debt_state' => $known ? 'confirmed' : 'pending', 'opening_amount' => $known ? bcadd($opening, '0', 2) : null,
+                'period_net' => bcsub($receivable, $opening, 2), 'unallocated_amount' => $unallocated,
+                'total_due' => $receivable, 'recorded_only' => !$known];
+        }
         $net = bcsub($receivable, $unallocated, 2);
         return ['old_debt_state'=>$known ? 'confirmed' : 'pending', 'opening_amount'=>$known ? bcadd($opening,'0',2) : null,
             'period_net'=>bcsub($net, $opening, 2), 'unallocated_amount'=>$unallocated, 'total_due'=>$known ? $net : null];

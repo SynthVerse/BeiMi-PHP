@@ -28,6 +28,12 @@ final class FinanceOpeningService
         $book = $this->book();
         if ($book['status'] === 'active') {
             $snapshot = FinanceOpeningContract::snapshot(json_decode($book['confirmed_snapshot'], true, 512, JSON_THROW_ON_ERROR), false);
+            if (!isset($snapshot['status'])) {
+                $activation = Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->value('activation_date');
+                $snapshot += ['status' => 'active', 'tenant_id' => $this->tenantId, 'version' => (int)$book['version'],
+                    'activation_date' => $activation, 'activation_available' => true, 'confirmed_at' => (int)$book['confirmed_at']];
+                $snapshot['guide'] = FinanceValue::decode($book['reviews'])['_guide'] ?? [];
+            }
             // 当前来源关系属于派生投影，不能重写已确认的历史事实。
             $snapshot['items'] = $this->withSourceBindings($snapshot['items']);
             $snapshot['editor_drafts'] = $this->withEditorSourceBindings($snapshot['editor_drafts'] ?? []);

@@ -12,6 +12,7 @@ use think\facade\Config;
 use think\facade\Db;
 
 require_once __DIR__ . '/CustomerReportTestSupport.php';
+require_once __DIR__ . '/FinanceOpeningLegacyFixture.php';
 
 final class FinanceOpeningWorkflowTest extends TestCase
 {
@@ -46,9 +47,9 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $supplier = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '期初供应商']);
         $this->action('item', $this->item('receipt', $customer, '800.20'));
         $this->action('item', $this->item('payable', $supplier, '600.10'));
-        $pending = $this->ready();
-        self::assertSame('pending', $pending['status']);
+        self::assertSame('draft', $this->ready()['status']);
         self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->count());
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $key = $this->command((int)$pending['version']);
         self::assertFalse(FinanceSetupLogic::openingAction('confirm', $key));
         self::assertStringContainsString('迁移验收', FinanceSetupLogic::getError());
@@ -76,7 +77,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
 
     public function test_all_activation_mode_confirms_an_opening_without_a_tenant_allowlist_entry(): void
     {
-        $pending = $this->ready();
+        $this->ready();
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         Config::set(['activation_mode' => 'all', 'activation_tenant_ids' => []], 'finance');
 
         $active = FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version']));
@@ -93,12 +95,14 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertSame([], (new FinanceOpeningService(self::TENANT_ID, ['type' => 'user', 'id' => 998877]))->snapshot()['editor_drafts']);
         $this->prepare();
         foreach (FinanceOpeningService::CATEGORIES as $key => $title) { $this->action('review', ['category' => $key, 'state' => 'none', 'evidence' => '测试无余额']); }
-        $version = FinanceSetupLogic::opening()['version'];
-        self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command($version)));
-        self::assertStringContainsString('未完成', FinanceSetupLogic::getError());
+        $opening = FinanceSetupLogic::opening();
+        self::assertContains('opening_editor_unfinished', array_column($opening['blocker_details'], 'code'));
+        self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$opening['version'])));
         $cleared = $this->action('editor', ['category' => 'inventory', 'clear' => true, 'form' => []]);
         self::assertSame([], $cleared['editor_drafts']);
-        self::assertSame('pending', $this->action('submit')['status']);
+        Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
+        self::assertSame('active', $this->action('confirm')['status']);
     }
 
     public function test_owner_can_save_a_balance_without_inventing_an_old_document_or_evidence(): void
@@ -148,7 +152,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertStringContainsString('金额尚未核实', implode('；', $result['blockers']));
         FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '未核实现金', 'account_type' => 'cash']);
         self::assertStringNotContainsString('缺少核实余额', implode('；', FinanceSetupLogic::opening()['blockers']));
-        self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command((int)$result['version'])));
+        self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$result['version'])));
     }
 
     public function test_edit_resets_category_review_and_stale_version_or_changed_retry_cannot_overwrite(): void
@@ -236,7 +240,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertFalse(FinanceSetupLogic::openingAction('remove', $this->command((int)$saved['version']) + ['id' => $id]));
         $this->prepareCustomerReportRequestContext();
         self::assertCount(1, FinanceSetupLogic::opening()['items']);
-        $pending = $this->ready();
+        $this->ready();
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         self::assertFalse(FinanceSetupLogic::openingAction('remove', $this->command((int)$pending['version']) + ['id' => $id]));
         self::assertSame('pending', FinanceSetupLogic::opening()['status']);
         self::assertCount(1, FinanceSetupLogic::opening()['items']);
@@ -244,13 +249,14 @@ final class FinanceOpeningWorkflowTest extends TestCase
 
     public function test_pending_date_changes_require_reopen_and_non_owner_cannot_confirm(): void
     {
-        $pending = $this->ready();
+        $this->ready();
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
         self::assertFalse(FinanceSetupLogic::savePreparation($this->command(1) + ['activation_date' => '2026-09-02']));
         self::assertStringContainsString('退回草稿', FinanceSetupLogic::getError());
         self::assertSame('2026-09-01', FinanceSetupLogic::preparation()['activation_date']);
         $this->action('reopen');
-        $pending = $this->action('submit');
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         request()->adminInfo = ['root' => 0, 'tenant_id' => self::TENANT_ID];
         request()->jxcFromUserToken = true; request()->userId = 996927; request()->adminId = 0;
         self::assertFalse(FinanceSetupLogic::opening());
@@ -307,7 +313,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         foreach (array_merge(...array_column(FinanceSetupLogic::opening()['categories'], 'variants')) as $category) {
             $this->action('review', ['category' => $category['key'], 'entry_type' => $category['entry_type'], 'state' => $category['count'] ? 'complete' : 'none', 'evidence' => '按统一截点核对账本与真实流水']);
         }
-        return $this->action('submit');
+        return FinanceSetupLogic::opening();
     }
 
     public function test_nonzero_legacy_balances_keep_their_source_type_and_do_not_recreate_income_or_expenses(): void
@@ -322,6 +328,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
             $this->action('item', $this->extendedItem($category, $subject, $amount));
         }
         $this->ready();
+        FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
         $active = $this->action('confirm');
         self::assertCount(3, $active['items']);
@@ -403,7 +410,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
     public function test_account_rename_after_submit_does_not_create_an_opening_balance(): void
     {
         $account = FinanceSetupLogic::saveAccount($this->command(0) + ['name' => '零余额现金', 'account_type' => 'cash']);
-        $pending = $this->ready();
+        $this->ready();
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
         self::assertNotFalse(FinanceSetupLogic::saveAccount($this->command(1) + ['id' => $account['id'], 'name' => '现金新名称', 'account_type' => 'cash']));
         $active = $this->action('confirm');
@@ -417,7 +425,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $secondCustomer = $this->createCustomer('回滚乙');
         $this->action('item', $this->item('receipt', $firstCustomer, '10'));
         $this->action('item', $this->item('receipt', $secondCustomer, '20'));
-        $pending = $this->ready();
+        $this->ready();
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
         // 提交后出现正式来源，先验证准备快照已经失效。
         Db::name('finance_opening_source')->insert(['tenant_id' => self::TENANT_ID, 'opening_item_id' => $pending['items'][1]['id'],
@@ -431,7 +440,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
 
         // 重新提交记录当前来源，此时确认才能进入插入循环并在第二笔触发唯一约束。
         $this->action('reopen');
-        $pending = $this->action('submit');
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $failure = null;
         try { FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version'])); }
         catch (\Throwable $error) { $failure = $error; }
@@ -461,7 +470,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertSame(0, (int)$saved['items'][0]['subject_id']);
         self::assertSame(0, Db::name('warehouse_sku_balance')->where('tenant_id', self::TENANT_ID)->where('sku_id', $sku)->count());
         $this->ready(); Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
-        $params = $this->command((int)FinanceSetupLogic::opening()['version']);
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
+        $params = $this->command((int)$pending['version']);
         $active = FinanceSetupLogic::openingAction('confirm', $params);
         self::assertNotFalse($active, FinanceSetupLogic::getError());
         self::assertSame('12.3450', Db::name('warehouse_sku_balance')->where('tenant_id', self::TENANT_ID)->where('sku_id', $sku)->value('on_hand_qty'));
@@ -498,9 +508,10 @@ final class FinanceOpeningWorkflowTest extends TestCase
         self::assertStringContainsString('首次实物数量须大于零', implode('；', $saved['blockers']));
         $this->prepare();
         foreach (FinanceOpeningService::CATEGORIES as $key => $title) { $this->action('review', ['category' => $key, 'state' => $key === 'inventory' ? 'complete' : 'none', 'evidence' => '核实截点']); }
-        self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command((int)FinanceSetupLogic::opening()['version'])));
-        self::assertStringContainsString('首次实物数量须大于零', FinanceSetupLogic::getError());
-        self::assertSame('draft', FinanceSetupLogic::opening()['status']);
+        $opening = FinanceSetupLogic::opening();
+        self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$opening['version'])));
+        self::assertStringContainsString('首次实物数量须大于零', implode('；', $opening['blockers']));
+        self::assertSame('draft', $opening['status']);
         self::assertSame(0, Db::name('warehouse_sku_balance')->where('tenant_id', self::TENANT_ID)->count());
     }
 
@@ -512,7 +523,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $stockId = (int)Db::name('warehouse_sku_balance')->insertGetId(['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'on_hand_qty' => '0', 'available_qty' => '0']);
         $saved = $this->action('item', ['entry_contract' => 2, 'category' => 'inventory', 'subject_id' => $stockId, 'amount' => '0', 'details' => ['quantity' => '0']]);
         self::assertStringNotContainsString('首次实物数量须大于零', implode('；', $saved['blockers']));
-        $pending = $this->ready(); Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        $this->ready(); Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $active = $this->action('confirm');
         self::assertSame('active', $active['status']);
         self::assertSame($stockId, (int)$active['items'][0]['subject_id']);
@@ -537,6 +549,7 @@ final class FinanceOpeningWorkflowTest extends TestCase
         $saved = $this->action('item', $data);
         self::assertFalse(FinanceSetupLogic::openingAction('item', $this->command((int)$saved['version']) + array_merge($data, ['source_reference' => '另一份重复盘点'])));
         $this->ready(); Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $active = $this->action('confirm');
         self::assertSame('12.3456', $active['items'][0]['details']['quantity']);
         self::assertSame('12.3456', Db::name('warehouse_sku_balance')->where('id', $stockId)->value('on_hand_qty'));
@@ -597,7 +610,8 @@ final class FinanceOpeningWorkflowTest extends TestCase
             }
         }
         foreach (FinanceOpeningService::CATEGORIES as $key => $title) { $this->action('review', ['category' => $key, 'state' => $key === 'inventory' ? 'complete' : 'none', 'evidence' => '截点核实']); }
-        $this->action('submit'); Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        Config::set(['activation_tenant_ids' => [self::TENANT_ID]], 'finance');
+        FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         $active = $this->action('confirm');
         self::assertCount(2, $active['items']);
         self::assertSame('400.00', array_values(array_filter($active['categories'], static fn(array $row): bool => $row['key'] === 'inventory'))[0]['total']);

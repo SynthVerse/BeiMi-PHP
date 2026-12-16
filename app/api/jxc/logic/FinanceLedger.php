@@ -15,9 +15,8 @@ final class FinanceLedger
 
     public function lockBook(): array
     {
-        Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->lock(true)->find();
-        $book = Db::name('finance_opening_book')->where('tenant_id', $this->tenantId)->lock(true)->find();
-        if (!FinanceIntegration::bookOperating($book)) { throw new \DomainException('请先完成财务期初启用，再确认正式财务业务'); }
+        $book = FinanceIntegration::lockOperatingBook($this->tenantId);
+        if (!$book) { throw new \DomainException('本门店旧系统业务尚未建立正式账簿，暂不能确认此笔账务'); }
         return FinanceValue::decode($book['confirmed_snapshot']);
     }
 

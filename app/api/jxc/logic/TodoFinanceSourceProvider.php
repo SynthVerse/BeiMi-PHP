@@ -33,7 +33,7 @@ final class TodoFinanceSourceProvider
             'S17' => self::unclaimedFunds($buffer),
             'S18' => self::fundReconciliations($buffer),
             'S19' => self::statementDisputes($buffer),
-            'S20' => self::activation($buffer),
+            'S20' => self::historyPayments($buffer),
             'S21' => self::periods($buffer),
             'S22' => self::printRecovery($buffer),
             default => null,
@@ -384,6 +384,16 @@ final class TodoFinanceSourceProvider
                 if (($source['cost_basis_pending'] ?? null) === 'pre_cutoff_sales_return' && (int)($source['stock_flow_id'] ?? 0) > 0) {
                     $target = 'cost_pending';
                     $params['stock_flow_id'] = (int)$source['stock_flow_id'];
+                } elseif (preg_match('/^opening:(\d+)$/D', $originKey, $match)) {
+                    $record = Db::name('finance_opening_source')->where(['tenant_id' => FinanceAccess::tenant(), 'id' => (int)$match[1],
+                        'category' => 'inventory'])->find();
+                    $basis = FinanceValue::decode($record['source_snapshot'] ?? '{}');
+                    $item = $basis['subject_snapshot'] ?? [];
+                    if (!empty($basis['history_record_id']) && !empty($item['goods_id']) && !empty($item['warehouse_id'])) {
+                        $target = 'finance_history';
+                        $params = ['category' => 'inventory', 'subject_id' => (int)$item['goods_id'], 'sku_id' => (int)$row['sku_id'],
+                            'warehouse_id' => (int)$item['warehouse_id'], 'source_id' => (int)$match[1], 'mode' => 'cost'];
+                    }
                 } elseif (preg_match('/^inventory-count-gain:(\d+):/', $originKey, $match)) {
                     $target = 'inventory_count_review'; $params = ['document_id' => (int)$match[1]];
                 } elseif (preg_match('/^purchase-arrival:(\d+)$/D', $originKey, $match)) {
@@ -516,16 +526,21 @@ final class TodoFinanceSourceProvider
         }
     }
 
-    private static function activation(TodoItemBuffer $buffer): void
+    private static function historyPayments(TodoItemBuffer $buffer): void
     {
-        if (!FinanceAccess::owner() && !FinanceAccess::has('finance.opening.prepare')) { return; }
-        $book = Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->find();
-        if ($book && (string)$book['status'] === 'active') { return; }
-        $status = (string)($book['status'] ?? 'draft');
-        $operating = FinanceIntegration::bookOperating($book);
-        $buffer->add(self::item('finance-activation:' . FinanceAccess::tenant(), 'finance_opening_book', FinanceAccess::tenant(),
-            $operating ? '旧账起点待核对' : '财务账套尚未启用', '当前门店记账准备', null, null, '当前阶段：' . $status,
-            $operating ? '继续核对' : '继续财务启用', 'finance_activation', ['status' => $status]));
+        if (!FinanceAccess::owner()) { return; }
+        $ledger = new FinanceLedger(FinanceAccess::tenant());
+        self::chunks('finance_source', static fn($query) => $query->where('category', FinanceHistoryPayment::CATEGORY),
+            static function (array $row) use ($buffer, $ledger): void {
+                $source = $ledger->source('n:' . $row['id']);
+                $category = $source['snapshot']['history_category'] ?? '';
+                if (!in_array($category, ['payable', 'expense_payable'], true) || bccomp($source['balance'], '0', 2) <= 0) { return; }
+                $buffer->add(self::item('history-payment:' . $source['reference'], 'finance_source', (int)$row['id'],
+                    '已付旧款待关联', $source['subject_name'], $source['business_date'], null,
+                    '款项已支付，补录旧欠款后可关联这笔付款', '关联旧欠款', 'finance_history',
+                    ['category' => $category, 'subject_id' => $source['subject_id']],
+                    ['value' => $source['balance'], 'unit' => '元']));
+            });
     }
 
     private static function periods(TodoItemBuffer $buffer): void

@@ -477,6 +477,23 @@ class StockService
         return $movement;
     }
 
+    /** 更正使用前实物，成本由历史来源统一重放。 */
+    public static function historyInventoryWithinTransaction(int $warehouse, int $goods, int $sku, string $delta, int $record, string $remark): array
+    {
+        $increase = bccomp($delta, '0', 4) > 0;
+        $quantity = ltrim($delta, '-');
+        $movement = $increase ? WarehouseSkuBalanceService::inboundWithinTransaction($warehouse, $sku, $quantity)
+            : WarehouseSkuBalanceService::outboundWithinTransaction($warehouse, $sku, $quantity);
+        if ($movement === false) {
+            throw new \DomainException('库存已变化，无法按这次数量更正，请重新核对');
+        }
+        self::writeFlow(['warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'batch_id' => 0,
+            'order_id' => $record, 'order_type' => FinanceHistoryStock::FLOW, 'order_sn' => 'HIS-' . $record,
+            'flow_type' => $increase ? StockFlow::FLOW_IN : StockFlow::FLOW_OUT, 'quantity' => $quantity,
+            'remark' => mb_substr($remark, 0, 255)], $movement);
+        return $movement;
+    }
+
     public static function transfer(
         int $fromWarehouseId,
         int $toWarehouseId,

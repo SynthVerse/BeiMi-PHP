@@ -10,6 +10,7 @@ use think\facade\Config;
 use think\facade\Db;
 
 require_once __DIR__ . '/CustomerReportTestSupport.php';
+require_once __DIR__ . '/FinanceOpeningLegacyFixture.php';
 
 /** 所有写入限定在 bootstrap 验证过的 chengxing_test_* 库及专用测试租户。 */
 final class FinanceOpeningGuideWorkflowTest extends TestCase
@@ -139,8 +140,8 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         $restored = FinanceSetupLogic::openingGuide();
         self::assertSame('inventory', $restored['current_card']);
         self::assertSame(4, $restored['progress']['completed']);
-        self::assertFalse(FinanceSetupLogic::openingAction('submit', $this->command((int)$restored['opening']['version'])));
-        self::assertStringContainsString('尚未核清', FinanceSetupLogic::getError());
+        self::assertContains('opening_category_review_required', array_column($restored['opening']['blocker_details'], 'code'));
+        self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$restored['opening']['version'])));
     }
 
     public function test_no_choice_cannot_hide_existing_candidates_and_complete_requires_coverage(): void
@@ -166,10 +167,11 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         $guide = FinanceSetupLogic::openingGuide();
         self::assertSame(5, $guide['progress']['completed']);
         self::assertSame([], $guide['opening']['blockers']);
-        $pending = FinanceSetupLogic::openingAction('submit', $this->command((int)$guide['opening']['version']));
-        self::assertNotFalse($pending, FinanceSetupLogic::getError());
-        $active = FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version']));
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
+        $command = $this->command((int)$pending['version']);
+        $active = FinanceSetupLogic::openingAction('confirm', $command);
         self::assertNotFalse($active, FinanceSetupLogic::getError());
+        self::assertSame($active['version'], FinanceSetupLogic::openingAction('confirm', $command)['version']);
         self::assertSame('active', FinanceSetupLogic::openingGuide()['start_status']);
     }
 
@@ -235,7 +237,7 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
     {
         $this->start();
         $this->markNone(self::CATEGORIES);
-        $pending = FinanceSetupLogic::openingAction('submit', $this->command((int)FinanceSetupLogic::openingGuide()['opening']['version']));
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         self::assertNotFalse($pending);
         Db::name('sales_order')->insert(['tenant_id' => self::TENANT_ID, 'order_sn' => 'GUIDE-PREPARE-CHANGED']);
         self::assertFalse(FinanceSetupLogic::openingAction('confirm', $this->command((int)$pending['version'])));
@@ -345,7 +347,7 @@ final class FinanceOpeningGuideWorkflowTest extends TestCase
         $this->start();
         $this->markNone(self::CATEGORIES);
         $guide = FinanceSetupLogic::openingGuide();
-        $pending = FinanceSetupLogic::openingAction('submit', $this->command((int)$guide['opening']['version']));
+        $pending = FinanceOpeningLegacyFixture::pending(self::TENANT_ID, self::ADMIN_ID);
         self::assertNotFalse($pending, FinanceSetupLogic::getError());
         $payload = $this->command((int)$pending['preparation_version']) + ['activation_date' => '2026-09-02'];
         self::assertFalse(FinanceSetupLogic::savePreparation($payload));

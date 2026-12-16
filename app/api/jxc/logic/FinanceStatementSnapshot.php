@@ -53,7 +53,8 @@ final class FinanceStatementSnapshot
                     $date = $entry['posting_month'] . '-01'; $datePrecision = 'month';
                 }
                 if ($date > $to) { continue; }
-                $ref = $entry['source_ref']; $category = $sources[$ref]['category']; $bucket = $date < $from ? 'opening' : 'change';
+                $ref = $entry['source_ref']; $category = $sources[$ref]['category'];
+                $bucket = $date < $from || (str_starts_with($ref, 'o:') && $entry['purpose'] === 'history_adjustment') ? 'opening' : 'change';
                 if (bccomp($entry['amount'], '0', 2) > 0) { $sources[$ref]['reply_limit'] = bcadd($sources[$ref]['reply_limit'], $entry['amount'], 2); }
                 self::add($sources[$ref], $balances[$category], $bucket, $entry['amount']);
                 if ($bucket === 'change') { $movements[] = ['key' => 'e:' . $entry['id'], 'source' => $ref, 'category' => $category, 'date' => $datePrecision === 'month' ? substr($date, 0, 7) : $date,

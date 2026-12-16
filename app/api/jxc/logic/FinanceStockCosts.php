@@ -11,7 +11,7 @@ final class FinanceStockCosts
 {
     public static function flowWithinTransaction(int $id, array $flow, array $context = []): void
     {
-        if (!FinanceIntegration::active() || bccomp($flow['quantity'], '0', 4) === 0) { return; }
+        if ($flow['order_type'] === FinanceHistoryStock::FLOW || !FinanceIntegration::active() || bccomp($flow['quantity'], '0', 4) === 0) { return; }
         $reference = 'stock:' . $id; $date = date('Y-m-d', (int)$flow['create_time']);
         if (!empty($context['delivery_event_id'])) {
             $delivery = Db::name('fulfillment_delivery_event')->where('tenant_id', FinanceAccess::tenant())->where('id', $context['delivery_event_id'])->find();

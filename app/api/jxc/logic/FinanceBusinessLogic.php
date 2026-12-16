@@ -161,11 +161,17 @@ final class FinanceBusinessLogic extends BaseLogic
                     $document['status'] = 'draft';
                 }
                 if (in_array($action, ['record', 'confirm', 'correct'], true)) { FinanceBusinessValidation::validate($type, $action, FinanceValue::decode($document['payload']), $tenantId); }
+                $postsToLedger = in_array($action, ['confirm', 'record', 'correct', 'reverse_duplicate', 'reverse'], true);
+                if ($postsToLedger) {
+                    $ledger = new FinanceLedger($tenantId);
+                    $ledger->lockBook();
+                } elseif (!$id && $action === 'save') {
+                    FinanceIntegration::lockOperatingBook($tenantId);
+                }
                 if (!$id || $original) { $document['id'] = (int)Db::name('finance_document')->insertGetId($document + ['version' => 1, 'last_modified_by' => FinanceValue::json(FinanceAccess::actor()), 'update_time' => time()]); }
                 FinanceInventoryCounts::prepare($document, $action);
-                if (in_array($action, ['confirm', 'record', 'correct', 'reverse_duplicate', 'reverse'], true)) {
+                if ($postsToLedger) {
                     if ($document['status'] !== 'pending') { throw new \DomainException('请先提交草稿再确认'); }
-                    $ledger = new FinanceLedger($tenantId); $ledger->lockBook();
                     $affectedCustomers = [];
                     foreach ([$document, $original] as $affected) {
                         if (!$affected || (FinanceDocumentPolicy::TYPES[$affected['type']]['subject'] ?? '') !== 'customer') { continue; }
