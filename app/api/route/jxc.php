@@ -264,6 +264,7 @@ Route::group('', function () {
     Route::post('jxc/delivery/third_party_driver_save', 'jxc.DeliveryInventory/driverSave');
     Route::get('jxc/delivery/detail', 'jxc.DeliveryInventory/detail');
     Route::get('jxc/inventory/negative_todos', 'jxc.DeliveryInventory/negativeTodos');
+    Route::get('jxc/inventory/negative_outbounds', 'jxc.DeliveryInventory/negativeOutbounds');
     Route::post('jxc/inventory/negative_resolve', 'jxc.DeliveryInventory/resolveNegative');
 
     // === 交付后的销售结算、计费重量差与不可变版本 ===

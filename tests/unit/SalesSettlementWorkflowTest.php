@@ -799,6 +799,14 @@ final class SalesSettlementWorkflowTest extends TestCase
             ->join('negative_inventory_attribution a', 'a.id=t.attribution_id')
             ->where('a.sales_order_id', $fixture['order_id'])->where('t.status', 'open')->count());
         self::assertSame('outbound', (string)Db::name('sales_delivery_correction')->where('order_id', $fixture['order_id'])->value('direction'));
+        $v3 = $this->settlementPayload($fixture, 'settlement-actual-increase-v3', '3.0000', '10.00');
+        $v3['expected_version'] = 2;
+        $v3['edit_reason'] = '核对后补记另一笔差额';
+        $v3['lines'][0]['actual_delivery_weight'] = '3.0000';
+        self::assertNotFalse(SalesSettlementLogic::submit($v3), SalesSettlementLogic::getError());
+        self::assertNotFalse(SalesSettlementLogic::submit($v3), SalesSettlementLogic::getError());
+        self::assertSame(2, Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)
+            ->where('sales_order_id', $fixture['order_id'])->whereNull('delivery_item_id')->count());
     }
 
     public function test_actual_decrease_offsets_the_corrected_order_source_before_other_fifo_sources(): void

@@ -20,7 +20,7 @@ final class TodoSourceRegistry
             'S10' => self::source('采购重量差与异常损耗', 'purchase_differences', '最新复核仍未解决', '最新复核标记解决', 'finance.purchase.prepare 或 confirm', 'purchase-difference:{line_id}', '到货日期', 'purchase_difference'),
             'S11' => self::source('采购退货待认可与争议', 'purchase_returns', '退离数量仍有未认可余量', '剩余量归零', 'finance.purchase.prepare 或 confirm', 'purchase-return:{line_id}', '退货日期', 'purchase_return'),
             'S12' => self::source('盘点确认与盘点差额', 'inventory_counts', '盘点待确认或确认后差额未结案', '确认且差额全部核实', '盘点确认/核实阶段权限', 'inventory-count/review:{document_id}', '盘点日期', 'inventory_count 或 review'),
-            'S13' => self::source('负库存、库存损耗与未知成本', 'inventory_exceptions', '仍有未解决归因、损耗，或已有登记入口的未知成本', '剩余量归零且成本已核实', '负库存管理或库存财务权限', 'negative/loss/cost 的规范来源键', '发生日期；未知可为空', '对应负库存、损耗或已登记成本入口'),
+            'S13' => self::source('负库存、库存损耗与未知成本', 'inventory_exceptions', '仍有未解决归因、损耗，或已有登记入口的未知成本', '剩余量归零且成本已核实并且未主动暂缓', '负库存管理或库存财务权限', '销售按原出库日、仓库、SKU 合并，其他按来源键', '销售按原出库日，其他按发生日', 'negative_inventory_group、单笔差额、损耗或已登记成本入口'),
             'S14' => self::source('已到期周期费用', 'recurring_expenses', '计划月份已到且尚无月度结论', '登记发生、暂估或不发生', 'finance.expense.prepare 或 confirm', 'recurring:{plan_id}:{month}', '计划月份首日', 'recurring_expense'),
             'S15' => self::source('费用暂估最终核实', 'expense_estimates', '仍有未核实暂估分类', '全部分类已有最终依据', '门店最高权限', 'expense-estimate:{bill_id}', '费用业务日期', 'expense_estimate'),
             'S16' => self::source('已到期待摊摊销', 'deferred_amortizations', '最新有效计划月份已到且未确认', '确认、撤回或计划修订后重算', 'finance.expense.prepare 或 confirm', 'deferred:{source}:{month}', '受益月份首日', 'deferred_amortization'),

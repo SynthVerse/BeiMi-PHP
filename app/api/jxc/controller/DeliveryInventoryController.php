@@ -4,6 +4,7 @@ namespace app\api\jxc\controller;
 
 use app\api\jxc\logic\DeliveryInventoryLogic;
 use app\api\jxc\logic\NegativeInventoryLogic;
+use app\api\jxc\logic\NegativeOutboundQuery;
 use app\api\jxc\logic\ThirdPartyDriverLogic;
 use app\api\jxc\validate\DeliveryInventoryValidate;
 
@@ -68,6 +69,15 @@ class DeliveryInventoryController extends BaseJxcController
         $params = (new DeliveryInventoryValidate())->get()->goCheck('negativeTodos');
         $result = NegativeInventoryLogic::todos($params);
         return $result === false ? $this->fail(NegativeInventoryLogic::getError()) : $this->data($result);
+    }
+
+    public function negativeOutbounds()
+    {
+        try {
+            return $this->data(NegativeOutboundQuery::lists($this->request->get()));
+        } catch (\DomainException $error) {
+            return $this->fail($error->getMessage());
+        }
     }
 
     public function resolveNegative()

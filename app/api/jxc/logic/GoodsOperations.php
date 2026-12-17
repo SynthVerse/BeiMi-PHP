@@ -49,6 +49,7 @@ final class GoodsOperations
         }
         return [
             'goods_id' => $goodsId,
+            'cost_visible' => $this->financeVisible,
             'unit' => $mixedUnits ? '' : ($rows[0]['unit'] ?? (string)$goods['units']),
             'warehouse_id' => $warehouse,
             'warehouses' => $warehouses,
@@ -105,20 +106,33 @@ final class GoodsOperations
 
     private function addInventoryExceptions(array &$rows, int $goods, int $warehouse): void
     {
-        $query = Db::name('negative_inventory_attribution')->alias('a')
-            ->join('negative_inventory_todo t', 't.attribution_id=a.id AND t.tenant_id=a.tenant_id')
-            ->where('a.tenant_id', $this->tenant)->where('a.goods_id', $goods)->where('t.status', 'open')
-            ->field('a.id,a.warehouse_id,a.sku_id,a.remaining_qty,a.cost_status,a.sales_order_id')->order('a.id');
-        $byDimension = [];
-        foreach ($this->filterWarehouse($query, 'a', $warehouse)->select()->toArray() as $exception) {
+        $scope = ['source.goods_id' => $goods];
+        if ($warehouse) { $scope['source.warehouse_id'] = $warehouse; }
+        if ($this->tenant !== FinanceAccess::tenant()) { throw new \DomainException('门店已切换'); }
+        $result = NegativeInventoryLogic::todos(['status' => 'open'], $scope);
+        if ($result === false) { throw new \DomainException(NegativeInventoryLogic::getError()); }
+        [$groups, $single] = NegativeOutboundQuery::groupOpen($result['lists'], $this->tenant);
+        $byDimension = $byGroup = $pending = [];
+        foreach ($groups as $group) {
+            unset($group['first']);
+            $byGroup[$group['warehouse_id'] . ':' . $group['sku_id']][] = $group;
+        }
+        foreach ($result['lists'] as $issue) {
+            if ($issue['cost_status'] === 'pending') { $pending[$issue['warehouse_id'] . ':' . $issue['sku_id']] = true; }
+        }
+        foreach ($single as $exception) {
             $key = $exception['warehouse_id'] . ':' . $exception['sku_id'];
-            $byDimension[$key][] = $exception;
+            $byDimension[$key][] = array_intersect_key($exception, array_flip([
+                'id', 'warehouse_id', 'sku_id', 'remaining_qty', 'cost_status', 'sales_order_id', 'source_type', 'source_label', 'occurred_time',
+            ]));
         }
         foreach ($rows as &$row) {
-            $issues = $byDimension[$row['warehouse_id'] . ':' . $row['sku_id']] ?? [];
+            $key = $row['warehouse_id'] . ':' . $row['sku_id'];
+            $issues = $byDimension[$key] ?? [];
+            $row['negative_groups'] = $byGroup[$key] ?? [];
             $row['attribution_id'] = count($issues) === 1 ? (int)$issues[0]['id'] : null;
             $row['exceptions'] = $issues;
-            if (in_array('pending', array_column($issues, 'cost_status'), true)) {
+            if (isset($pending[$key])) {
                 $row['cost_status'] = 'pending';
             }
         }

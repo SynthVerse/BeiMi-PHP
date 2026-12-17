@@ -817,7 +817,8 @@ final class SalesSettlementLogic extends BaseLogic
                     $attributionId = (int)Db::name('negative_inventory_attribution')->insertGetId([
                         'tenant_id' => self::tenantId(),
                         'delivery_event_id' => 0,
-                        'delivery_item_id' => 0,
+                        // 实重更正关联原报货行，不产生新的交付明细；零会占用租户内的交付唯一键。
+                        'delivery_item_id' => null,
                         'sales_order_id' => (int)$order['id'],
                         'report_id' => (int)($order['source_id'] ?? 0),
                         'report_item_id' => (int)$line['source_line_id'],

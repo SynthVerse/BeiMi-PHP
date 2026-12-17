@@ -61,14 +61,19 @@ class StockService
                         'remark' => $remark ?: '入库-' . $orderType,
                     ], $movement, ['cost_line_id' => $returnLine]);
 
-                    NegativeInventoryLogic::autoOffsetWithinTransaction(
-                        $warehouseId,
-                        $skuId,
-                        $movement,
-                        $orderId,
-                        $orderType,
-                        $orderSn
-                    );
+                    if ($orderType === 'sales-return') {
+                        $sale = Db::name('sales_return_order')->alias('r')
+                            ->join('sales_order s', 's.id=r.original_sales_order_id AND s.tenant_id=r.tenant_id')
+                            ->where('r.tenant_id', FinanceAccess::tenant())->where('r.id', $orderId)
+                            ->field('s.id AS original_sales_order_id,s.warehouse_id AS original_warehouse_id')->find();
+                        if (!$sale || $returnLine <= 0) { throw new \DomainException('销售退货缺少原销售明细'); }
+                        $sale['sku_id'] = $skuId;
+                        $sale['return_lines'] = [['source_line_id' => NegativeInventoryCosts::orderLine((int)$sale['original_sales_order_id'], $returnLine),
+                            'quantity' => $quantity]];
+                        NegativeInventoryLogic::offsetCustomerReturn($warehouseId, $sale, $movement, $orderId, $orderSn, $orderType);
+                    } else {
+                        NegativeInventoryLogic::autoOffsetWithinTransaction($warehouseId, $skuId, $movement, $orderId, $orderType, $orderSn);
+                    }
 
                     return true;
                 });
@@ -92,7 +97,7 @@ class StockService
         $flow = self::writeFlow(['warehouse_id' => $warehouse, 'goods_id' => $source['goods_id'], 'sku_id' => $source['sku_id'], 'batch_id' => 0,
             'order_id' => $document, 'order_type' => 'finance_customer_return', 'order_sn' => $sn, 'flow_type' => StockFlow::FLOW_IN, 'quantity' => $quantity, 'remark' => '客户实际退回验收'], $movement,
             ['business_date' => $date, 'document_id' => $document, 'original_warehouse_id' => $source['original_warehouse_id'], 'original_sales_order_id' => $source['original_sales_order_id'], 'customer_return_source' => $source]);
-        NegativeInventoryLogic::autoOffsetWithinTransaction($warehouse, $source['sku_id'], $movement, $document, 'finance_customer_return', $sn);
+        NegativeInventoryLogic::offsetCustomerReturn($warehouse, $source, $movement, $document, $sn);
         return $flow;
     }
 

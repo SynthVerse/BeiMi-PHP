@@ -84,6 +84,9 @@ final class FinanceCostLedger
     private function applyEvent(array $before, array $event): array
     {
         $sku = FinanceValue::id($event['sku_id']); $warehouse = FinanceValue::id($event['warehouse_id']);
+        if (!empty($event['return_parts'])) {
+            return $this->applyReturnParts($before, $event);
+        }
         if ($event['type'] === 'reclassify' && ($event['skip_count_reclassification'] ?? false)) { return ['state' => $before]; }
         return match ($event['type'] ?? '') {
             'count' => FinanceCostAllocation::inventoryCount($before, $event),
@@ -100,6 +103,33 @@ final class FinanceCostLedger
                 is_bool($event['pending'] ?? null) ? $event['pending'] : throw new \DomainException('必须明确成本余量是否待确认')),
             default => throw new \DomainException('成本事件类型无效'),
         };
+    }
+
+    /** 一次验收只有一条实物流水和一个可冲回的成本事件，按所选原行分别还原成本。 */
+    private function applyReturnParts(array $state, array $event): array
+    {
+        $parts = $event['return_parts'];
+        unset($event['return_parts']);
+        if (!in_array($event['type'], ['restore', 'reclassify'], true) || $event['bucket'] !== 'sale') {
+            throw new \DomainException('客户退回明细需对应原销售');
+        }
+        $sum = '0'; $known = '0'; $pending = false; $unpriced = '0'; $movements = []; $offsets = [];
+        foreach ($parts as $part) {
+            if (!str_starts_with($part['target_reference'], $event['target_reference'] . ':line:')) {
+                throw new \DomainException('退回明细不属于原销售');
+            }
+            $row = $this->applyEvent($state, array_replace($event, ['quantity' => $part['quantity'], 'target_reference' => $part['target_reference']]));
+            $state = $row['state'];
+            $sum = bcadd($sum, $part['quantity'], 4);
+            $known = bcadd($known, $row['known_cost'], 6);
+            $pending = $pending || $row['pending'];
+            $unpriced = bcadd($unpriced, $row['unpriced_return'] ?? '0', 12);
+            array_push($movements, ...($row['movements'] ?? []));
+            array_push($offsets, ...($row['offsets'] ?? []));
+        }
+        if (bccomp($sum, $event['quantity'], 4) !== 0) { throw new \DomainException('退回明细数量合计不符'); }
+        return ['state' => $state, 'known_cost' => $known, 'cost' => $pending ? null : $known, 'pending' => $pending,
+            'movements' => $movements, 'offsets' => $offsets, 'unpriced_return' => $unpriced];
     }
 
     /** 实物按实际日期、同日按确认顺序重放；后续确认的成本沿重新分配后的来源去向补差。 */
@@ -248,7 +278,8 @@ final class FinanceCostLedger
             if (bccomp($quantity, '0', 12) === 0 && bccomp($value, '0', 6) === 0) { continue; }
             $date = $event['business_date'];
             if ($position['bucket'] !== 'inventory' && (in_array($event['type'], ['receive', 'adjust', 'reestimate', 'transfer'], true)
-                || ($event['type'] === 'restore' && $position['reference'] !== $event['target_reference']))) {
+                || ($event['type'] === 'restore' && $position['reference'] !== $event['target_reference']
+                    && !in_array($position['reference'], array_column($event['return_parts'] ?? [], 'target_reference'), true)))) {
                 $date = $originalDate($position) ?: $date;
             }
             $rows[] = ['origin_key' => $position['origin'],

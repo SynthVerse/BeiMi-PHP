@@ -54,6 +54,6 @@ final class DeliveryInventoryValidate extends BaseValidate
     public function sceneResolveNegative()
     {
         return $this->only(['id', 'action', 'quantity', 'amount', 'cost_amount', 'reason', 'cost_status', 'version', 'profit_treatment', 'zero_cost_confirmed', 'cost_origin_key', 'vendor_id', 'business_date', 'idempotency_key'])
-            ->append('id', 'require');
+            ->append('id', 'require')->append('version', 'require');
     }
 }

@@ -16,8 +16,9 @@ final class TodoRouteContractTest extends TestCase
 
         self::assertStringContainsString("Route::get('jxc/todos/summary', 'jxc.Todo/summary');", $routes);
         self::assertStringContainsString("Route::get('jxc/todos/lists', 'jxc.Todo/lists');", $routes);
+        self::assertStringContainsString("Route::get('jxc/inventory/negative_outbounds', 'jxc.DeliveryInventory/negativeOutbounds');", $routes);
         self::assertSame(
-            array_map(static fn(int $number): string => sprintf('S%02d', $number), array_merge([1, 3], range(5, 28))),
+            array_map(static fn(int $number): string => sprintf('S%02d', $number), array_merge([1], range(5, 28))),
             array_keys(TodoSourceRegistry::coverage())
         );
         foreach (TodoSourceRegistry::coverage() as $source => $definition) {
@@ -29,7 +30,7 @@ final class TodoRouteContractTest extends TestCase
 
     public function test_unified_todo_routes_are_actually_dispatched_and_fail_closed_without_login(): void
     {
-        foreach (['api/jxc/todos/summary', 'api/jxc/todos/lists'] as $path) {
+        foreach (['api/jxc/todos/summary', 'api/jxc/todos/lists', 'api/jxc/inventory/negative_outbounds'] as $path) {
             $response = self::dispatch('GET', $path);
             self::assertNotSame(404, $response->getCode(), $path);
             self::assertStringNotContainsString('"items":[]', (string)$response->getContent(), $path);

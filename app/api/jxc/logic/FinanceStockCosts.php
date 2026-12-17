@@ -35,6 +35,9 @@ final class FinanceStockCosts
             $event['business_date'] = FinanceValue::date($context['business_date']); $event['document_id'] = FinanceValue::id($context['document_id']);
             $event['to_warehouse_id'] = $event['warehouse_id']; $event['warehouse_id'] = FinanceValue::id($context['original_warehouse_id']);
             $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', FinanceValue::id($context['original_sales_order_id']), (int)($context['customer_return_source']['cost_line_id'] ?? 0))];
+            if (!empty($context['customer_return_source']['cost_parts']) && $context['customer_return_source']['cost_basis'] === 'sale') {
+                $event['return_parts'] = $context['customer_return_source']['cost_parts'];
+            }
             if (($context['customer_return_source']['cost_basis'] ?? '') === 'pre_cutoff') {
                 unset($event['bucket'], $event['target_reference'], $event['to_warehouse_id']);
                 $event['warehouse_id'] = (int)$flow['warehouse_id']; $event['type'] = 'receive'; $event['origin'] = $reference; $event['amount'] = null;

@@ -523,15 +523,12 @@ final class FulfillmentWorkflowTest extends TestCase
 
     public function test_self_delivery_attributes_negative_available_stock_reserved_by_another_order(): void
     {
-        $fixture = $this->selfDeliveryFixture('delivery-other-reservation', '2.00', '1.50');
-        self::assertNotFalse(WarehouseSkuBalanceService::reserve(
-            $fixture['warehouse_id'], $fixture['sku_id'], '1.0000'
-        ));
+        $fixture = $this->selfDeliveryFixture('delivery-other-reservation', '2.00', '1.50', reserveFirst: '1.0000');
         self::assertSame('0.0000', WarehouseSkuBalanceService::available($fixture['warehouse_id'], $fixture['sku_id']));
 
         $delivered = DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'delivery-other-reservation-event',
+            'idempotency_key' => 'delivery-other-reservation-event', 'items' => $fixture['delivery_items'],
         ]);
         self::assertNotFalse($delivered, DeliveryInventoryLogic::getError());
         self::assertSame('0.5000', $delivered['items'][0]['negative_qty']);
@@ -542,6 +539,7 @@ final class FulfillmentWorkflowTest extends TestCase
         $source = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
         self::assertSame('0.5000', (string)$source['negative_qty']);
         self::assertNotFalse(NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$source['id'], 'action' => 'wait_inbound',
             'reason' => '等待其他订单占用库存补回', 'idempotency_key' => 'other-reservation-wait',
         ]), NegativeInventoryLogic::getError());
@@ -550,8 +548,10 @@ final class FulfillmentWorkflowTest extends TestCase
             'supply', 'SUP-OTHER-RESERVATION', '后续入库补平负可用量', $fixture['sku_id']
         ));
         self::assertSame('0.0000', WarehouseSkuBalanceService::available($fixture['warehouse_id'], $fixture['sku_id']));
-        self::assertSame('resolved', (string)Db::name('negative_inventory_attribution')
-            ->where('id', (int)$source['id'])->value('resolution_status'));
+        $after = Db::name('negative_inventory_attribution')->where('id', (int)$source['id'])->find();
+        self::assertSame('0.0000', $after['remaining_qty']);
+        self::assertSame('cost_pending', $after['resolution_status']);
+        self::assertSame('open', Db::name('negative_inventory_todo')->where('attribution_id', $source['id'])->value('status'));
     }
 
     public function test_later_delivery_reservation_release_audits_and_offsets_an_earlier_negative_source(): void
@@ -852,12 +852,13 @@ final class FulfillmentWorkflowTest extends TestCase
         $fixture = $this->selfDeliveryFixture('delivery-auto-offset', '1.00', '1.30');
         $delivery = DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'delivery-auto-offset-event',
+            'idempotency_key' => 'delivery-auto-offset-event', 'items' => $fixture['delivery_items'],
         ]);
         self::assertNotFalse($delivery, DeliveryInventoryLogic::getError());
         $attribution = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
 
         $waiting = NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$attribution['id'], 'action' => 'wait_inbound',
             'reason' => '等待当天采购到货', 'idempotency_key' => 'negative-wait-inbound',
         ]);
@@ -883,11 +884,11 @@ final class FulfillmentWorkflowTest extends TestCase
         $fixture = $this->selfDeliveryFixture('negative-resolution-concurrent', '1.00', '1.20');
         self::assertNotFalse(DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'negative-resolution-source-event',
+            'idempotency_key' => 'negative-resolution-source-event', 'items' => $fixture['delivery_items'],
         ]), DeliveryInventoryLogic::getError());
         $attributionId = (int)Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->value('id');
         $resolution = [
-            'id' => $attributionId, 'action' => 'wait_inbound', 'reason' => '并发选择等待入库',
+            'id' => $attributionId, 'version' => 1, 'action' => 'wait_inbound', 'reason' => '并发选择等待入库',
             'idempotency_key' => 'negative-resolution-concurrent-action',
         ];
         $paths = [];
@@ -903,9 +904,7 @@ final class FulfillmentWorkflowTest extends TestCase
                 file_put_contents($inputPath, json_encode([
                     'tenant_id' => self::TENANT_ID, 'admin_id' => self::ADMIN_ID, 'resolution' => $resolution,
                 ], JSON_UNESCAPED_UNICODE));
-                $command = escapeshellarg(PHP_BINARY) . ' '
-                    . escapeshellarg(dirname(__DIR__) . '/fixtures/negative_inventory_worker.php') . ' '
-                    . escapeshellarg($inputPath) . ' ' . escapeshellarg($outputPath) . ' ' . escapeshellarg($startPath);
+                $command = [PHP_BINARY, dirname(__DIR__) . '/fixtures/negative_inventory_worker.php', $inputPath, $outputPath, $startPath];
                 $processes[] = [proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes), $pipes, $outputPath];
             }
             usleep(100_000);
@@ -944,14 +943,16 @@ final class FulfillmentWorkflowTest extends TestCase
         $fixture = $this->selfDeliveryFixture('negative-inbound-lock-order', '1.00', '1.20');
         self::assertNotFalse(DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'negative-inbound-lock-source-event',
+            'idempotency_key' => 'negative-inbound-lock-source-event', 'items' => $fixture['delivery_items'],
         ]), DeliveryInventoryLogic::getError());
         $source = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
         self::assertNotFalse(NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$source['id'], 'action' => 'wait_inbound',
             'reason' => '并发锁序测试先等待入库', 'idempotency_key' => 'negative-inbound-lock-wait',
         ]), NegativeInventoryLogic::getError());
 
+        $vendorId = Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '并发补录供方']);
         $startPath = tempnam(sys_get_temp_dir(), 'negative-inbound-start-');
         unlink($startPath);
         $paths = [];
@@ -962,7 +963,8 @@ final class FulfillmentWorkflowTest extends TestCase
                     'payload' => [
                         'tenant_id' => self::TENANT_ID, 'admin_id' => self::ADMIN_ID,
                         'resolution' => [
-                            'id' => (int)$source['id'], 'action' => 'record_missing_inbound',
+                            'id' => (int)$source['id'], 'version' => 2, 'action' => 'record_missing_inbound',
+                            'vendor_id' => $vendorId, 'business_date' => date('Y-m-d'),
                             'quantity' => '0.1000', 'amount' => '3.00',
                             'reason' => '并发补录一半遗漏入库',
                             'idempotency_key' => 'negative-inbound-lock-manual',
@@ -989,8 +991,7 @@ final class FulfillmentWorkflowTest extends TestCase
                 $paths[] = $inputPath;
                 $paths[] = $outputPath;
                 file_put_contents($inputPath, json_encode($job['payload'], JSON_UNESCAPED_UNICODE));
-                $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($job['worker']) . ' '
-                    . escapeshellarg($inputPath) . ' ' . escapeshellarg($outputPath) . ' ' . escapeshellarg($startPath);
+                $command = [PHP_BINARY, $job['worker'], $inputPath, $outputPath, $startPath];
                 $processes[] = [proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes), $pipes, $outputPath];
             }
             usleep(100_000);
@@ -1003,11 +1004,19 @@ final class FulfillmentWorkflowTest extends TestCase
                 fclose($pipes[2]);
                 self::assertSame(0, proc_close($process), '锁序并发进程失败：stdout=' . $stdout . '; stderr=' . $stderr);
                 $response = json_decode((string)file_get_contents($processes[$index][2]), true) ?: [];
+                if ($index === 0 && empty($response['result'])) {
+                    self::assertStringContainsString('新的处理记录', $response['error']);
+                    $fresh = NegativeInventoryLogic::todos(['attribution_id' => (int)$source['id']])['lists'][0];
+                    self::assertSame('0.1000', $fresh['remaining_qty']);
+                    $response['result'] = NegativeInventoryLogic::resolve(array_replace($jobs[0]['payload']['resolution'],
+                        ['version' => $fresh['version'], 'idempotency_key' => 'negative-inbound-lock-refreshed']));
+                }
                 self::assertNotEmpty($response['result'], json_encode($response, JSON_UNESCAPED_UNICODE));
             }
             $after = Db::name('negative_inventory_attribution')->where('id', (int)$source['id'])->find();
             self::assertSame('0.0000', (string)$after['remaining_qty']);
-            self::assertSame('resolved', (string)$after['resolution_status']);
+            self::assertSame('cost_pending', $after['resolution_status']);
+            self::assertSame('open', Db::name('negative_inventory_todo')->where('attribution_id', $source['id'])->value('status'));
             self::assertSame('0.0000', WarehouseSkuBalanceService::available($fixture['warehouse_id'], $fixture['sku_id']));
             self::assertSame(1, Db::name('negative_inventory_action')->where('attribution_id', (int)$source['id'])
                 ->where('action_type', 'record_missing_inbound')->count());
@@ -1029,6 +1038,7 @@ final class FulfillmentWorkflowTest extends TestCase
         $attribution = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
 
         $resolved = NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$attribution['id'], 'action' => 'inventory_writeoff',
             'quantity' => '0.2500', 'reason' => '复盘确认是称重与盘点差异',
             'cost_status' => 'pending', 'idempotency_key' => 'negative-writeoff-action',
@@ -1045,6 +1055,7 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame('pending', (string)Db::name('sales_order')->where('id', (int)$attribution['sales_order_id'])->value('cost_status'));
 
         $replayed = NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$attribution['id'], 'action' => 'inventory_writeoff',
             'quantity' => '0.2500', 'reason' => '复盘确认是称重与盘点差异',
             'cost_status' => 'pending', 'idempotency_key' => 'negative-writeoff-action',
@@ -1064,6 +1075,7 @@ final class FulfillmentWorkflowTest extends TestCase
         $attribution = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
 
         $retained = NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$attribution['id'], 'action' => 'retain',
             'reason' => '先保留负数等待采购单据核对', 'idempotency_key' => 'negative-retain-action',
         ]);
@@ -1073,6 +1085,7 @@ final class FulfillmentWorkflowTest extends TestCase
 
         $vendorId = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '补录采购供方']);
         $recorded = NegativeInventoryLogic::resolve([
+            'version' => $retained['version'],
             'id' => (int)$attribution['id'], 'action' => 'record_missing_inbound',
             'vendor_id' => $vendorId, 'business_date' => date('Y-m-d'),
             'quantity' => '0.2000', 'amount' => '6.00', 'reason' => '补录漏记采购入库',
@@ -1504,12 +1517,14 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame('BH-TRANSPORT-LOSS', $todos['lists'][0]['source_document_sn']);
 
         $resolved = NegativeInventoryLogic::resolve([
+            'version' => 1,
             'id' => (int)$todos['lists'][0]['attribution_id'],
             'action' => 'inventory_writeoff',
             'quantity' => '1.0000',
             'amount' => '0.00',
-            'reason' => '确认运输损耗并核销无销售来源负库存',
-            'cost_status' => 'pending',
+            'reason' => '确认运输损耗，供应商免费补给，无销售来源负库存',
+            'zero_cost_confirmed' => 1, 'profit_treatment' => 'include',
+            'cost_status' => 'confirmed',
             'idempotency_key' => 'delivery-loss-negative-writeoff',
         ]);
         self::assertNotFalse($resolved, NegativeInventoryLogic::getError());
@@ -1600,12 +1615,15 @@ final class FulfillmentWorkflowTest extends TestCase
     }
 
     /** @return array{report_id:int,report_item_id:int,delivery_task_id:int,warehouse_id:int,goods_id:int,sku_id:int} */
-    private function selfDeliveryFixture(string $key, string $stock, string $finalWeight, string $deliveryMethod = 'self_delivery'): array
+    private function selfDeliveryFixture(string $key, string $stock, string $finalWeight, string $deliveryMethod = 'self_delivery', string $reserveFirst = '0'): array
     {
         $customerId = $this->createCustomer('自配送客户-' . $key);
         $goodsId = $this->createCustomerReportGoods('自配送商品-' . $key, 'DELIVERY-' . $key, '斤');
         $warehouseId = $this->createCustomerReportWarehouse('自配送仓-' . $key);
         self::assertNotFalse(WarehouseGoodsBalanceService::inbound($warehouseId, $goodsId, $stock));
+        if (bccomp($reserveFirst, '0', 4) > 0) {
+            self::assertNotFalse(WarehouseSkuBalanceService::reserve($warehouseId, $this->customerReportSkuId($goodsId), $reserveFirst));
+        }
         $payload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, $key, '1', '杀好');
         $payload['delivery_arrangement'] = ['delivery_method' => $deliveryMethod];
         $report = CustomerReportLogic::submit($payload);

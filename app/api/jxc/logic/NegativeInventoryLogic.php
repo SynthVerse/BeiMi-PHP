@@ -79,7 +79,7 @@ final class NegativeInventoryLogic extends BaseLogic
     }
 
     /** @return array{lists:array<int,array<string,mixed>>,count:int}|false */
-    public static function todos(array $params = []): array|false
+    public static function todos(array $params = [], array $scope = []): array|false
     {
         self::clearError();
         if (!FinanceAccess::requireOperator()) {
@@ -97,6 +97,7 @@ final class NegativeInventoryLogic extends BaseLogic
             ->leftJoin('sales_order sales', 'sales.id=source.sales_order_id'
                 . ' AND sales.tenant_id=source.tenant_id AND sales.warehouse_id=source.warehouse_id')
             ->leftJoin('customer buyer', 'buyer.id=sales.customer_id AND buyer.tenant_id=source.tenant_id')
+            ->leftJoin('customer payer', 'payer.id=sales.settlement_customer_id AND payer.tenant_id=source.tenant_id AND payer.parent_id=0')
             ->leftJoin('customer_report_item report_line', 'report_line.id=source.report_item_id'
                 . ' AND report_line.tenant_id=source.tenant_id AND report_line.report_id=source.report_id'
                 . ' AND report_line.warehouse_id=source.warehouse_id AND report_line.goods_id=source.goods_id'
@@ -110,6 +111,7 @@ final class NegativeInventoryLogic extends BaseLogic
                 . ' AND delivery_loss.warehouse_id=source.warehouse_id AND delivery_loss.goods_id=source.goods_id'
                 . ' AND delivery_loss.sku_id=source.sku_id')
             ->where('todo.tenant_id', self::tenantId());
+        if ($scope) { $query->where($scope); }
         if ($attributionId > 0) {
             $query->where('todo.attribution_id', $attributionId);
         }
@@ -117,7 +119,7 @@ final class NegativeInventoryLogic extends BaseLogic
             $query->where('todo.status', $status);
         }
         $rows = $query->field('todo.id AS todo_id,todo.status AS todo_status,todo.severity,todo.assignee_scope,'
-            . "source.id AS attribution_id,source.*,IFNULL(sales.order_sn, '') AS order_sn,"
+            . "source.id AS attribution_id,source.*,payer.id AS customer_id,payer.customer_name,IFNULL(sales.order_sn, '') AS order_sn,"
             . "COALESCE(NULLIF(TRIM(report_line.goods_name), ''), goods.name, '') AS goods_name,"
             . "COALESCE(NULLIF(TRIM(report_line.base_unit_name), ''), sku.base_unit_name, '') AS base_unit_name,"
             . "IFNULL(warehouse.name, '') AS warehouse_name,IFNULL(report.sn, '') AS report_sn,"
@@ -233,7 +235,10 @@ final class NegativeInventoryLogic extends BaseLogic
         $treatment = $params['profit_treatment'] ?? ($costStatus === 'pending' ? 'defer' : 'include');
         $amountProvided = isset($params['cost_amount']) || isset($params['amount']);
         $zeroConfirmed = (string)($params['zero_cost_confirmed'] ?? '') === '1';
-        $version = (int)($params['version'] ?? 0);
+        $version = filter_var($params['version'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($version === false || is_bool($params['version'])) {
+            self::setError('请重新读取最新库存差额版本'); return false;
+        }
         $origin = trim((string)($params['cost_origin_key'] ?? ''));
         $vendor = (int)($params['vendor_id'] ?? 0);
         $date = (string)($params['business_date'] ?? '');
@@ -301,14 +306,23 @@ final class NegativeInventoryLogic extends BaseLogic
                     self::setError('负库存已经处理完成，不能追加不同处理');
                     return false;
                 }
+                if ($version !== (int)$source['version']) {
+                    self::setError('这条差额已有新的处理记录，请查看最新数量'); return false;
+                }
+                if (!isset($source['remaining_qty']) || self::nonNegative((string)$source['remaining_qty']) === false) {
+                    self::setError('剩余数量待核实，请重新读取库存差额'); return false;
+                }
+                if ((int)$source['sales_order_id'] > 0 && !self::hasSalesLine($source)) {
+                    self::setError('原销售单或出库行已失效，请重新核对原单'); return false;
+                }
                 $remaining = self::decimal((string)$source['remaining_qty']);
                 if (in_array($action, ['record_missing_inbound', 'inventory_writeoff'], true)
                     && bccomp($quantity, $remaining, self::SCALE) > 0) {
                     self::setError('处理数量不能超过该来源剩余负库存');
                     return false;
                 }
-                if ($version > 0 && $version !== (int)$source['version']) {
-                    self::setError('这条差额已有新的处理记录，请查看最新数量'); return false;
+                if ($action !== 'verify_cost' && bccomp($remaining, '0', 4) === 0) {
+                    self::setError('数量已补平，请核实成本'); return false;
                 }
                 if ($action === 'verify_cost' && (bccomp($remaining, '0', 4) > 0 || $treatment !== 'include')) {
                     self::setError('请先处理剩余库存差额'); return false;
@@ -424,8 +438,26 @@ final class NegativeInventoryLogic extends BaseLogic
         return false;
     }
 
+    private static function hasSalesLine(array $source): bool
+    {
+        $line = (int)$source['source_line_id'];
+        if ($line <= 0) { return false; }
+        $query = Db::name('order_goods')->alias('g')
+            ->join('sales_order o', 'o.id=g.order_id AND o.tenant_id=g.tenant_id')
+            ->where('g.tenant_id', self::tenantId())->where('g.order_id', $source['sales_order_id'])
+            ->where('o.warehouse_id', $source['warehouse_id'])->where('g.order_type', 'sales')
+            ->where('g.goods_id', $source['goods_id'])->where('g.sku_id', $source['sku_id']);
+        if ((int)$source['report_id'] > 0) {
+            $query->where('o.source_id', $source['report_id'])->where('g.source_line_id', $line)
+                ->where('g.source_line_type', 'customer_report_item');
+        } else {
+            $query->where('g.id', $line);
+        }
+        return (bool)$query->field('g.id')->lock(true)->find();
+    }
+
     /**
-     * 普通入库事务完成余额增加后，按来源发生顺序补平选择“等待入库”的负库存。
+     * 普通入库完成余额增加后，按来源发生顺序补平尚未解决的负库存。
      * 这里不再改库存，只追加来源分摊动作。
      *
      * @param array<string,mixed> $movement
@@ -508,6 +540,24 @@ final class NegativeInventoryLogic extends BaseLogic
         );
     }
 
+    public static function offsetCustomerReturn(int $warehouse, array $source, array $movement, int $document, string $sn,
+        string $type = 'finance_customer_return'): void
+    {
+        $targets = [];
+        if ($warehouse === (int)$source['original_warehouse_id']) {
+            foreach ($source['return_lines'] as $part) {
+                $line = $part['source_line_id'];
+                $targets[$line] = bcadd($targets[$line] ?? '0', $part['quantity'], 4);
+            }
+            if (!$targets && $source['cost_line_id']) {
+                $targets[$source['cost_line_id']] = bcsub($movement['after_available_qty'], $movement['before_available_qty'], 4);
+            }
+        }
+        self::allocateHealedAvailabilityWithinTransaction($warehouse, (int)$source['sku_id'], $movement,
+            $document, $type, $sn, ['open', 'waiting_inbound', 'retained'],
+            'customer_return_offset', '客户退货补平', (int)$source['original_sales_order_id'], 0, $document, 0, $targets);
+    }
+
     public static function autoOffsetPurchaseReturnWithinTransaction(int $warehouse, int $sku, array $movement, int $document, int $attribution): void
     {
         // 采购实际退离按负现存量归因；实际运回时只冲回本次真正恢复的负现存量。
@@ -533,7 +583,8 @@ final class NegativeInventoryLogic extends BaseLogic
         int $preferredSalesOrderId = 0,
         int $preferredReportItemId = 0,
         int $businessActionId = 0,
-        int $preferredAttributionId = 0
+        int $preferredAttributionId = 0,
+        array $returnTargets = []
     ): void {
         $beforeNegative = bccomp((string)$movement['before_available_qty'], '0.0000', self::SCALE) < 0
             ? ltrim((string)$movement['before_available_qty'], '-') : '0.0000';
@@ -547,7 +598,10 @@ final class NegativeInventoryLogic extends BaseLogic
             ->where('warehouse_id', $warehouseId)->where('sku_id', $skuId)
             ->whereIn('resolution_status', $eligibleStatuses)->where('remaining_qty', '>', 0)
             ->order(['occurred_time' => 'asc', 'id' => 'asc'])->lock(true)->select()->toArray();
-        if ($preferredSalesOrderId > 0 || $preferredAttributionId > 0) {
+        if ($actionType === 'customer_return_offset') {
+            // 各行只能优先使用本行退回量，全部原行分配后才把余量按全仓 FIFO 抵扣。
+            $healed = self::planReturnOffsets($sources, $healed, $preferredSalesOrderId, $returnTargets);
+        } elseif ($preferredSalesOrderId > 0 || $preferredAttributionId > 0) {
             usort($sources, static function (array $left, array $right) use ($preferredSalesOrderId, $preferredReportItemId, $preferredAttributionId): int {
                 $priority = static function (array $source) use ($preferredSalesOrderId, $preferredReportItemId, $preferredAttributionId): int {
                     if ($preferredAttributionId > 0) { return (int)$source['id'] === $preferredAttributionId ? -1 : 2; }
@@ -568,8 +622,10 @@ final class NegativeInventoryLogic extends BaseLogic
                 break;
             }
             $sourceRemaining = self::decimal((string)$source['remaining_qty']);
-            $allocated = bccomp($sourceRemaining, $remainingHealed, self::SCALE) <= 0
-                ? $sourceRemaining : $remainingHealed;
+            $allocated = $source['return_offset'] ?? (bccomp($sourceRemaining, $remainingHealed, self::SCALE) <= 0
+                ? $sourceRemaining : $remainingHealed);
+            unset($source['return_offset']);
+            if (bccomp($allocated, '0', 4) === 0) { continue; }
             $afterRemaining = bcsub($sourceRemaining, $allocated, self::SCALE);
             $healedAll = bccomp($afterRemaining, '0.0000', self::SCALE) === 0;
             $nextCost = NegativeInventoryCosts::status($source);
@@ -591,6 +647,10 @@ final class NegativeInventoryLogic extends BaseLogic
             $after['resolution_status'] = $afterStatus;
             $after['cost_status'] = $nextCost;
             $after['version'] = (int)$source['version'] + 1;
+            if ($actionType === 'customer_return_offset') {
+                $after['return_document_id'] = $orderId;
+                $after['return_document_type'] = $orderType;
+            }
             $fingerprint = hash('sha256', implode('|', [
                 $actionType, (string)$source['id'], (string)$source['remaining_qty'], $orderType, (string)$orderId, $orderSn,
                 (string)$movement['before_available_qty'], (string)$movement['after_available_qty'], $allocated,
@@ -626,6 +686,31 @@ final class NegativeInventoryLogic extends BaseLogic
             );
             $remainingHealed = bcsub($remainingHealed, $allocated, self::SCALE);
         }
+    }
+
+    private static function planReturnOffsets(array &$sources, string $healed, int $order, array $targets): string
+    {
+        $left = $healed;
+        foreach ($sources as &$source) {
+            $line = (int)$source['source_line_id'];
+            $cap = (int)$source['sales_order_id'] === $order ? ($targets[$line] ?? '0') : '0';
+            $take = bccomp($source['remaining_qty'], $cap, 4) < 0 ? $source['remaining_qty'] : $cap;
+            $source['return_offset'] = bccomp($take, $left, 4) < 0 ? $take : $left;
+            if ((int)$source['sales_order_id'] === $order) {
+                $targets[$line] = bcsub($cap, $source['return_offset'], 4);
+            }
+            $left = bcsub($left, $source['return_offset'], 4);
+        }
+        unset($source);
+        foreach ($sources as &$source) {
+            if (bccomp($left, '0', 4) === 0) { break; }
+            $open = bcsub($source['remaining_qty'], $source['return_offset'], 4);
+            $take = bccomp($open, $left, 4) < 0 ? $open : $left;
+            $source['return_offset'] = bcadd($source['return_offset'], $take, 4);
+            $left = bcsub($left, $take, 4);
+        }
+        unset($source);
+        return bcsub($healed, $left, 4);
     }
 
     /** @return array<string,mixed>|false */

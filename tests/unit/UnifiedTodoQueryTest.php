@@ -7,6 +7,9 @@ namespace tests\unit;
 use app\api\jxc\logic\FulfillmentTaskLogic;
 use app\api\jxc\logic\FinanceInventoryCounts;
 use app\api\jxc\logic\NegativeInventoryLogic;
+use app\api\jxc\logic\NegativeOutboundQuery;
+use app\api\jxc\logic\GoodsOperations;
+use app\api\jxc\logic\WarehouseSkuBalanceService;
 use app\api\jxc\logic\TodoQueryLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
@@ -697,6 +700,149 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame(5001, $result['branches']['task']['count']);
         self::assertCount(100, $result['items']);
         self::assertTrue($result['has_more']);
+    }
+
+    public function test_negative_outbounds_groups_sales_before_paging_and_keeps_all_totals_on_search(): void
+    {
+        $this->runStatements($this->prepareMigration((string)file_get_contents(dirname(__DIR__, 2)
+            . '/database/migrations/20260630_000002_add_sales_return_original_line_to_order_goods.sql')));
+        Db::startTrans();
+        try {
+            $goods = $this->createCustomerReportGoods('草鱼', 'NEGATIVE-BY-CUSTOMER', '斤');
+            $sku = $this->customerReportSkuId($goods);
+            $warehouse = $this->createCustomerReportWarehouse('一号仓');
+            $customer = $this->createCustomer('江畔餐饮');
+            $buyers = [$this->createCustomer('城南水产店'), $this->createCustomer('东街店', $customer),
+                $this->createCustomer('西湖店', $customer), $this->createCustomer('正常出库客户')];
+            $date = '2026-12-13';
+            $scope = ['warehouse_id' => $warehouse, 'sku_id' => $sku, 'business_date' => $date];
+            $base = ['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'warehouse_id' => $warehouse, 'sku_id' => $sku];
+            self::assertNotFalse(WarehouseSkuBalanceService::inbound($warehouse, $sku, '10.0000'));
+            $before = TodoQueryLogic::summary()['branches']['finance']['count'];
+            foreach ([[0, '9.5', '3.5'], [0, '1.2', '0'], [1, '2.8', '2.8'], [2, '2', '2'], [3, '4', null]] as $i => [$buyer, $out, $left]) {
+                $order = (int)Db::name('sales_order')->insertGetId([
+                    'tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse, 'order_sn' => 'CX-700' . $i,
+                    'customer_id' => $buyers[$buyer], 'settlement_customer_id' => in_array($buyer, [1, 2]) ? $customer : $buyers[$buyer],
+                    'customer_name' => ['城南水产店', '东街店', '西湖店', '正常出库客户'][$buyer],
+                    'settlement_status' => 'formal', 'datetimesingle' => strtotime($date),
+                ]);
+                $line = (int)Db::name('order_goods')->insertGetId(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods,
+                    'sku_id' => $sku, 'order_id' => $order, 'order_type' => 'sales', 'base_quantity' => $out]);
+                Db::name('stock_flow')->insert($base + ['order_type' => 'sales', 'order_id' => $order,
+                    'cost_line_id' => $line, 'flow_type' => 2, 'quantity' => $out]);
+                if ($left === null) { continue; }
+                $id = (int)Db::name('negative_inventory_attribution')->insertGetId($base + [
+                    'delivery_item_id' => null, 'sales_order_id' => $order, 'source_type' => 'sale_outbound',
+                    'source_line_id' => $line, 'negative_qty' => $left === '0' ? $out : $left, 'remaining_qty' => $left,
+                    'resolution_status' => $left === '0' ? 'cost_pending' : 'open', 'cost_status' => $i === 3 ? 'confirmed' : 'pending',
+                    'occurred_time' => strtotime($date)]);
+                Db::name('negative_inventory_todo')->insert(['tenant_id' => self::TENANT_ID, 'attribution_id' => $id, 'status' => 'open']);
+            }
+            $all = NegativeOutboundQuery::lists($scope + ['status' => 'all', 'page_size' => 1]);
+            self::assertSame(3, $all['summary']['customer_count']);
+            self::assertSame(5, $all['summary']['outbound_count']);
+            self::assertSame('19.5000', $all['summary']['outbound_qty']);
+            self::assertSame('8.3000', $all['summary']['remaining_qty']);
+            self::assertSame(3, $all['summary']['quantity_count']);
+            self::assertSame(1, $all['summary']['cost_count']);
+            self::assertTrue($all['has_more']);
+            $page2 = NegativeOutboundQuery::lists($scope + ['status' => 'all', 'page_size' => 1, 'cursor' => $all['next_cursor']]);
+            self::assertNotSame($page2['customers'][0]['customer_id'], $all['customers'][0]['customer_id']);
+            $filtered = NegativeOutboundQuery::lists($scope + ['keyword' => '江畔']);
+            self::assertSame($all['summary'], $filtered['summary']);
+            self::assertCount(1, $filtered['customers']);
+            self::assertSame('4.8000', $filtered['customers'][0]['remaining_qty']);
+            self::assertCount(2, $filtered['customers'][0]['rows']);
+            self::assertCount(1, NegativeOutboundQuery::lists($scope + ['keyword' => '7002'])['customers'][0]['rows']);
+            self::assertSame($before + 1, TodoQueryLogic::summary()['branches']['finance']['count']);
+            $cards = $this->financeTodoItemsByPrefix('negative-inventory-group:');
+            self::assertCount(1, $cards);
+            self::assertSame('negative_inventory_group', $cards[0]['target']['type']);
+            self::assertEquals($scope, $cards[0]['target']['params']);
+            self::assertSame(4, $cards[0]['pending_count']);
+            $details = (new GoodsOperations(self::TENANT_ID, true))->summary($goods);
+            self::assertTrue($details['cost_visible']);
+            self::assertFalse((new GoodsOperations(self::TENANT_ID, false))->summary($goods)['cost_visible']);
+            $stock = $details['stock']['rows'][0];
+            self::assertSame('8.3000', $stock['negative_groups'][0]['remaining_qty']);
+            self::assertSame([], $stock['exceptions']);
+            // 最后一笔普通销售曾退 3 斤，改为 1 斤。冲销流水按仓库规格，不再带原销售行号。
+            $return = (int)Db::name('sales_return_order')->insertGetId(['tenant_id' => self::TENANT_ID,
+                'original_sales_order_id' => $order, 'warehouse_id' => $warehouse]);
+            Db::name('order_goods')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'sku_id' => $sku,
+                'order_type' => 'sales-return', 'order_id' => $return, 'original_sales_order_list_id' => $line, 'number' => 1]);
+            foreach ([$line, 0, $line] as $index => $original) {
+                Db::name('stock_flow')->insert($base + ['order_type' => 'sales-return', 'order_id' => $return,
+                    'cost_line_id' => $original, 'flow_type' => $index === 1 ? 2 : 1, 'quantity' => $index === 2 ? 1 : 3]);
+            }
+            $returns = NegativeOutboundQuery::lists($scope + ['status' => 'all', 'keyword' => '正常出库']);
+            self::assertSame('1.0000', $returns['summary']['returned_qty']);
+            self::assertSame('3.0000', $returns['customers'][0]['rows'][0]['net_qty']);
+            $this->useNonOwner(99178853);
+            $this->expectException(\DomainException::class);
+            NegativeOutboundQuery::lists($scope);
+        } finally {
+            Db::rollback();
+        }
+    }
+
+    public function test_negative_outbounds_keeps_multi_group_corrections_on_the_delivery_day_and_returns_once(): void
+    {
+        Db::startTrans();
+        try {
+            $goods = $this->createCustomerReportGoods('草鱼', 'MULTIPLE-DELIVERIES', '斤');
+            $warehouse = $this->createCustomerReportWarehouse('一号仓');
+            $sku = $this->customerReportSkuId($goods);
+            $customer = $this->createCustomer('江畔餐饮');
+            $base = ['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse, 'sku_id' => $sku, 'goods_id' => $goods];
+            $day = '2026-12-13'; $later = '2026-12-15';
+            $report = (int)Db::name('customer_report')->insertGetId($this->todoReportRow('GROUP-DELIVERY', $day));
+            $source = (int)Db::name('customer_report_item')->insertGetId($base + ['report_id' => $report, 'goods_name' => '草鱼',
+                'unit_name' => '斤', 'base_unit_name' => '斤', 'delivery_customer_name' => '东街店']);
+            $order = (int)Db::name('sales_order')->insertGetId(['tenant_id' => self::TENANT_ID, 'warehouse_id' => $warehouse,
+                'customer_id' => $customer, 'customer_name' => '江畔餐饮', 'settlement_customer_id' => $customer,
+                'order_sn' => 'PENDING-DELIVERY', 'datetimesingle' => strtotime($later), 'source_type' => 'customer_report',
+                'source_id' => $report, 'settlement_status' => 'pending']);
+            Db::name('order_goods')->insert(['tenant_id' => self::TENANT_ID, 'goods_id' => $goods, 'sku_id' => $sku,
+                'order_id' => $order, 'order_type' => 'sales', 'source_line_type' => 'customer_report_item', 'source_line_id' => $source]);
+            $event = (int)Db::name('fulfillment_delivery_event')->insertGetId(['tenant_id' => self::TENANT_ID,
+                'report_id' => $report, 'delivered_time' => strtotime("$day 06:46"), 'idempotency_key' => 'GROUP-DELIVERY-EVENT']);
+            $sale = ['sales_order_id' => $order, 'report_id' => $report, 'report_item_id' => $source];
+            foreach ([1, 2] as $group) {
+                $delivery = (int)Db::name('fulfillment_delivery_item')->insertGetId($base + $sale + [
+                    'delivery_event_id' => $event, 'processing_group_id' => $group, 'actual_delivery_weight' => '3.0000']);
+            }
+            foreach (['6.0000', '1.0000'] as $index => $qty) {
+                Db::name('stock_flow')->insert($base + ['order_type' => 'sales_delivery', 'order_id' => $order,
+                    'cost_line_id' => $source, 'flow_type' => 2, 'quantity' => $qty]);
+                $id = (int)Db::name('negative_inventory_attribution')->insertGetId($base + $sale + [
+                    'source_type' => $index ? 'sale_correction' : 'sale_outbound', 'source_line_id' => $source,
+                    'delivery_item_id' => $index ? null : $delivery, 'negative_qty' => '1', 'remaining_qty' => $index ? '1' : '0',
+                    'resolution_status' => $index ? 'open' : 'resolved', 'occurred_time' => strtotime($index ? $later : $day)]);
+                Db::name('negative_inventory_todo')->insert(['tenant_id' => self::TENANT_ID, 'attribution_id' => $id,
+                    'status' => $index ? 'open' : 'closed']);
+            }
+            Db::name('finance_customer_return')->insert(['tenant_id' => self::TENANT_ID, 'document_id' => 994722,
+                'sales_order_id' => $order, 'customer_id' => $customer, 'sku_id' => $sku, 'warehouse_id' => $warehouse,
+                'original_warehouse_id' => $warehouse, 'business_date' => $later, 'quantity' => '1', 'create_time' => time(),
+                'snapshot' => json_encode(['delivery_item_id' => $delivery])]);
+            $scope = ['warehouse_id' => $warehouse, 'sku_id' => $sku];
+            $result = NegativeOutboundQuery::lists($scope + ['business_date' => $day, 'keyword' => '东街店']);
+            self::assertSame(1, $result['summary']['outbound_count']);
+            self::assertSame(1, $result['summary']['pending_count']);
+            self::assertSame(0, $result['summary']['closed_count']);
+            self::assertSame('7.0000', $result['summary']['outbound_qty']);
+            self::assertSame('6.0000', $result['summary']['net_qty']);
+            self::assertSame('1.0000', $result['summary']['remaining_qty']);
+            self::assertCount(2, $result['customers'][0]['rows'][0]['attributions']);
+            self::assertSame($day, $this->financeTodoItemsByPrefix('negative-inventory-group:')[0]['business_date']);
+            self::assertSame(0, NegativeOutboundQuery::lists($scope + ['business_date' => $later])['summary']['outbound_count']);
+            $this->prepareCustomerReportRequestContext(self::OTHER_TENANT_ID);
+            $this->expectException(\DomainException::class);
+            NegativeOutboundQuery::lists($scope + ['business_date' => $day]);
+        } finally {
+            Db::rollback();
+        }
     }
 
     public function test_negative_inventory_todo_uses_open_closed_state_and_disappears_after_processing(): void

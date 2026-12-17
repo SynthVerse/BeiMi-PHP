@@ -24,6 +24,9 @@ final class FinanceCustomerReturnLoss
         $valuationEvent = $source['cost_basis'] === 'sale'
             ? ['type' => 'reclassify', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$source['original_sales_order_id'], (int)($source['cost_line_id'] ?? 0)), 'to_bucket' => 'loss', 'to_reference' => $reference]
             : ['type' => 'excluded_loss', 'origin' => $costEvent, 'amount' => null, 'target_reference' => $reference];
+        if ($source['cost_basis'] === 'sale' && !empty($source['cost_parts'])) {
+            $valuationEvent['return_parts'] = $source['cost_parts'];
+        }
         $cost = new FinanceCostLedger(FinanceAccess::tenant());
         $cost->recordWithinTransaction($valuationEvent + ['reference' => $costEvent, 'warehouse_id' => $costWarehouse,
             'sku_id' => $source['sku_id'], 'quantity' => $quantity, 'document_id' => $document, 'business_date' => $date, 'snapshot' => $snapshot]);

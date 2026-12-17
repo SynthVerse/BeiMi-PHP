@@ -352,7 +352,22 @@ final class TodoFinanceSourceProvider
     {
         if (FinanceAccess::has('inventory.negative.manage')) {
             $result = NegativeInventoryLogic::todos(['status' => 'open']);
-            foreach (($result['lists'] ?? []) as $row) {
+            if ($result === false) { throw new \DomainException(NegativeInventoryLogic::getError()); }
+            TodoQueryBudget::checkpoint(count($result['lists']));
+            [$groups, $single] = NegativeOutboundQuery::groupOpen($result['lists'], FinanceAccess::tenant());
+            foreach ($groups as $key => $group) {
+                $row = $group['first'];
+                unset($group['first']);
+                $params = array_intersect_key($group, array_flip(['warehouse_id', 'sku_id', 'business_date']));
+                $object = implode(' · ', array_filter([$row['goods_name'], $row['specification'], $row['warehouse_name']]));
+                $costOnly = !$group['quantity_count'];
+                $reason = "数量待补 {$group['quantity_count']} 笔 · 只待核成本 {$group['cost_count']} 笔";
+                $buffer->add(self::item('negative-inventory-group:' . $key, 'negative_inventory_todo', (int)$row['todo_id'],
+                    $costOnly ? '核实商品成本' : '处理库存差额', $object, $group['business_date'], null, $reason,
+                    '按客户查看并处理', 'negative_inventory_group', $params,
+                    $costOnly ? null : ['value' => $group['remaining_qty'], 'unit' => $row['base_unit_name']]) + $group);
+            }
+            foreach ($single as $row) {
                 $costOnly = $row['resolution_status'] === 'cost_pending';
                 $object = implode(' · ', array_filter([$row['goods_name'], $row['specification'], $row['warehouse_name']]));
                 $buffer->add(self::item('negative-inventory:' . $row['todo_id'], 'negative_inventory_todo', (int)$row['todo_id'],

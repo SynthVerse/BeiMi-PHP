@@ -13,7 +13,7 @@ final class FinanceCustomerReturns
     {
         return $type === 'customer_return_actual' ? array_intersect_key($input, array_flip(['subject_id', 'original_sales_order_id', 'sku_id', 'warehouse_id', 'actual_date', 'quantity',
             'expected_return_id', 'expected_sales_version', 'expected_cost_event_id', 'received_verified', 'source_reference', 'reason', 'delivery_period', 'disposition', 'resalable_verified',
-            'delivery_item_id', 'quantity_facts', 'actual_return_weight'])) : $input;
+            'delivery_item_id', 'quantity_facts', 'actual_return_weight', 'return_lines'])) : $input;
     }
 
     public static function present(array $document): array
@@ -34,7 +34,7 @@ final class FinanceCustomerReturns
             (new FinanceLedger(FinanceAccess::tenant()))->lockBook(); $selected = null; $choices = [];
             if (!empty($params['original_sales_order_id']) && !empty($params['sku_id']) && $customer) { $selected = self::source(FinanceValue::id($params['original_sales_order_id']), FinanceValue::id($params['sku_id']), $customer, $params['actual_date'] ?? null, $params['delivery_period'] ?? ''); }
             $query = Db::name('order_goods')->alias('g')->join('sales_order o', 'o.tenant_id=g.tenant_id AND o.id=g.order_id')
-                ->where('g.tenant_id', FinanceAccess::tenant())->where('g.order_type', 'sales')->where('o.customer_id', $customer)
+                ->where('g.tenant_id', FinanceAccess::tenant())->where('g.order_type', 'sales')->where('o.settlement_customer_id', $customer)
                 ->field('g.order_id,g.sku_id')->group('g.order_id,g.sku_id')->order('g.order_id desc,g.sku_id');
             if (!empty($params['original_sales_order_id'])) { $query->where('o.id', FinanceValue::id($params['original_sales_order_id'])); }
             $keyword = FinanceValue::text($params['keyword'] ?? '', 60, false);
@@ -58,17 +58,21 @@ final class FinanceCustomerReturns
     {
         $tenant = FinanceAccess::tenant();
         $asOf = $asOf ? FinanceValue::date($asOf) : date('Y-m-d');
-        $order = Db::name('sales_order')->where('tenant_id', $tenant)->where('id', $orderId)->where('customer_id', $customer)->lock(true)->find();
+        $order = Db::name('sales_order')->where('tenant_id', $tenant)->where('id', $orderId)->where('settlement_customer_id', $customer)->lock(true)->find();
         $name = Db::name('customer')->where('tenant_id', $tenant)->where('id', $customer)->where('parent_id', 0)->value('customer_name');
-        $goods = Db::name('order_goods')->where('tenant_id', $tenant)->where('order_id', $orderId)->where('order_type', 'sales')->where('sku_id', $sku)->lock(true)->select()->toArray();
+        $goods = Db::name('order_goods')->where('tenant_id', $tenant)->where('order_id', $orderId)->where('order_type', 'sales')->where('sku_id', $sku)->order('id')->lock(true)->select()->toArray();
         if (!$order || $name === null || !$goods) { throw new \DomainException('请选择本门店主客户的原销售与商品'); }
         $actual = '0'; foreach ($goods as $line) { $actual = bcadd($actual, $line['base_quantity'], 4); }
-        $flowQuantity = '0'; $preCutoff = '0';
+        $flowQuantity = '0'; $preCutoff = '0'; $byLine = [];
         $activation = (string)Db::name('finance_preparation')->where('tenant_id', $tenant)->value('activation_date');
         foreach (Db::name('stock_flow')->where('tenant_id', $tenant)->where('order_id', $orderId)->where('warehouse_id', $order['warehouse_id'])->where('sku_id', $sku)
             ->whereIn('order_type', ['sales', 'sales_delivery', 'sales_delivery_correction'])->order('id')->lock(true)->select()->toArray() as $flow) {
             $date = Db::name('finance_cost_event')->where('tenant_id', $tenant)->where('reference', 'stock:' . $flow['id'])->value('business_date') ?: date('Y-m-d', FinanceStockFactTime::resolve($tenant, $flow, true));
             if ($date > $asOf) { continue; }
+            $lineId = (int)$flow['cost_line_id'];
+            $byLine[$lineId] = (int)$flow['flow_type'] === 2
+                ? bcadd($byLine[$lineId] ?? '0', $flow['quantity'], 4)
+                : bcsub($byLine[$lineId] ?? '0', $flow['quantity'], 4);
             $flowQuantity = (int)$flow['flow_type'] === 2 ? bcadd($flowQuantity, $flow['quantity'], 4) : bcsub($flowQuantity, $flow['quantity'], 4);
             if ($date < $activation) { $preCutoff = (int)$flow['flow_type'] === 2 ? bcadd($preCutoff, $flow['quantity'], 4) : bcsub($preCutoff, $flow['quantity'], 4); }
         }
@@ -80,10 +84,15 @@ final class FinanceCustomerReturns
         $preActual = bccomp($actual, $preCutoff, 4) < 0 ? $actual : $preCutoff;
         $periods = ['pre_cutoff' => ['actual_quantity' => bcadd($preActual, '0', 4), 'returned_quantity' => $legacy['pre_cutoff']],
             'current' => ['actual_quantity' => bcsub($actual, $preActual, 4), 'returned_quantity' => $legacy['current']]];
+        $returnedByLine = [];
         foreach ($records as $record) {
             $latest = (int)$record['id'];
             if (isset($replaced[$record['document_id']])) { continue; }
             $fact = FinanceValue::decode($record['snapshot']); $scope = ($fact['cost_basis'] ?? '') === 'pre_cutoff' ? 'pre_cutoff' : 'current';
+            foreach ($fact['return_lines'] ?? [] as $part) {
+                $id = (int)$part['order_goods_id'];
+                $returnedByLine[$id] = bcadd($returnedByLine[$id] ?? '0', $part['quantity'], 4);
+            }
             $returned = bcadd($returned, $record['quantity'], 4); $latest = (int)$record['id'];
             $periods[$scope]['returned_quantity'] = bcadd($periods[$scope]['returned_quantity'], $record['quantity'], 4);
         }
@@ -92,11 +101,27 @@ final class FinanceCustomerReturns
             $scope = bccomp($preActual, '0', 4) > 0 ? 'pre_cutoff' : 'current'; $periods[$scope]['returned_quantity'] = bcadd($periods[$scope]['returned_quantity'], $legacy['unknown'], 4);
         }
         $unit = Db::name('goods_sku')->where('tenant_id', $tenant)->where('id', $sku)->value('base_unit_name');
+        $groups = FinanceCustomerReturnPricing::groups($orderId, $sku, $customer);
+        $lines = [];
+        if (!$groups) {
+            foreach ($goods as $line) {
+                $id = (int)$line['id'];
+                $sourceLine = $line['source_line_type'] === 'customer_report_item' ? (int)$line['source_line_id'] : $id;
+                $delivered = count($goods) === 1 ? $actual : ($byLine[$sourceLine] ?? '0');
+                $remaining = bcsub($delivered, count($goods) === 1 ? $returned : ($returnedByLine[$id] ?? '0'), 4);
+                if ($sourceLine <= 0 || bccomp($remaining, '0', 4) <= 0) { continue; }
+                $lines[] = ['order_goods_id' => $id, 'source_line_id' => $sourceLine, 'actual_quantity' => $delivered,
+                    'returnable_quantity' => $remaining, 'price' => $line['price'], 'unit' => $unit ?: $line['units'],
+                    'pricing_unit' => $line['pricing_unit_name'] ?: $line['units']];
+            }
+        }
         return self::periodSource(['original_sales_order_id' => $orderId, 'order_sn' => $order['order_sn'], 'subject_id' => $customer, 'subject_name' => $name,
+            'delivery_customer_name' => $order['customer_name'],
             'activation_date' => $activation, 'delivery_periods' => $periods, 'unassigned_legacy_return' => $mixed ? $legacy['unknown'] : '0.0000',
             'total_actual_quantity' => bcadd($actual, '0', 4), 'total_returned_quantity' => bcadd($returned, '0', 4), 'total_returnable_quantity' => bcsub($actual, $returned, 4),
             'sku_id' => $sku, 'goods_id' => (int)$goods[0]['goods_id'], 'goods_name' => $goods[0]['name'], 'sku_name' => $goods[0]['sku_name'], 'base_unit_name' => $unit ?: $goods[0]['units'],
-            'delivery_groups' => FinanceCustomerReturnPricing::groups($orderId, $sku, $customer),
+            'delivery_groups' => $groups, 'return_line_options' => $lines,
+            'has_line_cost' => !isset($byLine[0]),
             'original_warehouse_id' => (int)$order['warehouse_id'], 'original_warehouse_name' => Db::name('warehouse')->where('tenant_id', $tenant)->where('id', $order['warehouse_id'])->value('name'),
             'sales_date' => date('Y-m-d', (int)$order['datetimesingle']), 'as_of' => $asOf, 'actual_quantity' => bcadd($actual, '0', 4), 'returned_quantity' => bcadd($returned, '0', 4), 'returnable_quantity' => bcsub($actual, $returned, 4),
             'expected_return_id' => $latest, 'expected_sales_version' => (int)$order['settlement_version'],
@@ -115,6 +140,38 @@ final class FinanceCustomerReturns
             $source['returnable_quantity'] = bcsub($source['actual_quantity'], $source['returned_quantity'], 4);
         }
         return $source;
+    }
+
+    /** 只信任已加锁的原销售及可退上限。多行不根据行序或价格倒推归属。 */
+    private static function selectedLines(array $source, array $input, string $quantity): array
+    {
+        if ($source['delivery_groups']) {
+            if (!empty($input['return_lines'])) { throw new \DomainException('请按实际交付子组验收'); }
+            return [];
+        }
+        $available = array_column($source['return_line_options'], null, 'order_goods_id');
+        $requested = $input['return_lines'] ?? [];
+        if ($requested === [] && count($available) === 1) {
+            $requested = [['order_goods_id' => array_key_first($available), 'quantity' => $quantity]];
+        }
+        if (!$requested || !is_array($requested) || !array_is_list($requested) || count($requested) > count($available)) {
+            throw new \DomainException('请选择原销售明细并填写各行退回数量');
+        }
+        $sum = '0'; $parts = [];
+        foreach ($requested as $part) {
+            $id = FinanceValue::id($part['order_goods_id'] ?? null);
+            if (!isset($available[$id]) || isset($parts[$id])) { throw new \DomainException('原销售行无效或重复，请重新选择'); }
+            $row = $available[$id];
+            $amount = FinancePurchaseSettlement::quantity($part['quantity'] ?? null);
+            if (bccomp($amount, '0', 4) <= 0 || bccomp($amount, $row['returnable_quantity'], 4) > 0) {
+                throw new \DomainException('本行实际退回量须大于零且不能超过原行可退数量');
+            }
+            $sum = bcadd($sum, $amount, 4);
+            $parts[$id] = $row + ['quantity' => $amount];
+        }
+        if (bccomp($sum, $quantity, 4) !== 0) { throw new \DomainException('各行退回合计与本次退回数量不一致'); }
+        ksort($parts);
+        return array_values($parts);
     }
 
     private static function legacyReturns(int $order, int $sku): array
@@ -145,7 +202,7 @@ final class FinanceCustomerReturns
             $actual = (string)Db::name('order_goods')->where('tenant_id', FinanceAccess::tenant())->where('order_id', $order['id'])->where('order_type', 'sales')->where('sku_id', $sku)->sum('base_quantity');
             if (bccomp(bcadd($actual, $delta, 4), $returned, 4) < 0) { throw new \DomainException('原销售实重不能低于已实际退回数量，请先核对退货及关联实物更正'); }
             if (bccomp($returned, '0', 4) > 0 && bccomp($delta, '0', 4) < 0) {
-                $source = self::source((int)$order['id'], (int)$sku, (int)$order['customer_id']); $periods = $source['delivery_periods'];
+                $source = self::source((int)$order['id'], (int)$sku, (int)$order['settlement_customer_id']); $periods = $source['delivery_periods'];
                 $current = bcadd($periods['current']['actual_quantity'], $delta, 4);
                 foreach (['current' => $current, 'pre_cutoff' => bcadd($periods['pre_cutoff']['actual_quantity'], bccomp($current, '0', 4) < 0 ? $current : '0', 4)] as $period => $remaining) {
                     if (bccomp($periods[$period]['returned_quantity'], '0', 4) > 0 && bccomp($remaining, $periods[$period]['returned_quantity'], 4) < 0) { throw new \DomainException('实重更正不能低于所选交付期间已实际退回的数量'); }
@@ -176,10 +233,21 @@ final class FinanceCustomerReturns
         $cost = new FinanceCostLedger(FinanceAccess::tenant());
         $disposition = self::disposition($input);
         $quantityFacts = FinanceCustomerReturnPricing::facts($source, $input, $quantity);
+        $source['return_lines'] = self::selectedLines($source, $input, $quantity);
         $deliveryItem = (int)($quantityFacts['delivery_item_id'] ?? 0);
         $source['cost_line_id'] = $deliveryItem ? (int)Db::name('fulfillment_delivery_item')->where('tenant_id', FinanceAccess::tenant())
             ->where('id', $deliveryItem)->where('sales_order_id', $source['original_sales_order_id'])->where('sku_id', $source['sku_id'])->value('report_item_id') : 0;
-        unset($source['delivery_groups']);
+        if ($source['return_lines'] && $source['has_line_cost']) {
+            if (count($source['return_lines']) === 1) {
+                $source['cost_line_id'] = $source['return_lines'][0]['source_line_id'];
+            } else {
+                foreach ($source['return_lines'] as $line) {
+                    $source['cost_parts'][] = ['quantity' => $line['quantity'], 'target_reference' =>
+                        NegativeInventoryCosts::lineReference('sales_order', $source['original_sales_order_id'], $line['source_line_id'])];
+                }
+            }
+        }
+        unset($source['delivery_groups'], $source['has_line_cost']);
         $flow = 0;
         $valuation = ['pending' => true, 'known_cost' => '0.000000', 'allocations' => []];
         if ($disposition === 'resalable') {

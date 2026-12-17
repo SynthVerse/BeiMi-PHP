@@ -7,6 +7,9 @@ namespace tests\unit;
 use app\api\jxc\logic\FinanceBusinessLogic;
 use app\api\jxc\logic\FinanceLedger;
 use app\api\jxc\logic\FinanceSetupLogic;
+use app\api\jxc\logic\NegativeInventoryLogic;
+use app\api\jxc\logic\NegativeOutboundQuery;
+use app\api\jxc\logic\WarehouseSkuBalanceService;
 use app\api\jxc\logic\SalesSettlementLogic;
 use PHPUnit\Framework\TestCase;
 use think\facade\Config;
@@ -21,6 +24,69 @@ final class FinanceBusinessWorkflowTest extends TestCase
     private int $accountId;
     private int $customerId;
     private string $receivable;
+
+    public function test_negative_outbounds_follow_three_customer_workflow_without_reposting_stock(): void
+    {
+        $this->activate();
+        $warehouse = $this->createCustomerReportWarehouse('一号仓');
+        $goods = $this->createCustomerReportGoods('草鱼', 'BUSY-DAY-FISH', '斤');
+        $sku = $this->customerReportSkuId($goods);
+        $scope = ['warehouse_id' => $warehouse, 'sku_id' => $sku, 'business_date' => date('Y-m-d')];
+        $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '水产供货商']);
+        $inbound = FinanceBusinessLogic::action('record', $this->command(0) + ['type' => 'purchase_arrival', 'payload' => [
+            'subject_id' => $vendor, 'warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'),
+            'source_reference' => '供应商送货单 BUSY-001', 'reason' => '过磅确认采购进价',
+            'lines' => [['sku_id' => $sku, 'actual_quantity' => '15.5', 'reported_quantity' => '15.5', 'agreed_price' => '6']],
+        ]]);
+        self::assertNotFalse($inbound, FinanceBusinessLogic::getError());
+        self::assertNotFalse(WarehouseSkuBalanceService::reserve($warehouse, $sku, '5.5000'));
+        $city = $this->createCustomer('城南水产店');
+        $restaurant = $this->createCustomer('江畔餐饮');
+        $east = $this->createCustomer('东街店', $restaurant);
+        $west = $this->createCustomer('西湖店', $restaurant);
+        foreach ([[$this->customerId, '4'], [$city, '9.5'], [$west, '2'], [$city, '1.2'], [$east, '2.8']] as $i => [$buyer, $qty]) {
+            $sale = \app\api\jxc\logic\SalesOrderLogic::publish(['customer_id' => $buyer, 'warehouse_id' => $warehouse,
+                'idempotent_key' => 'busy-sale-' . $i, 'goods' => [['goods_id' => $goods, 'sku_id' => $sku, 'number' => $qty, 'price' => '10']]]);
+            self::assertNotFalse($sale, \app\api\jxc\logic\SalesOrderLogic::getError());
+        }
+        $adjust = static function (array $issue): void {
+            $result = NegativeInventoryLogic::resolve(['action' => 'inventory_writeoff', 'id' => $issue['attribution_id'],
+                'quantity' => $issue['remaining_qty'], 'version' => $issue['version'], 'profit_treatment' => 'defer',
+                'idempotency_key' => 'busy-adjust-' . $issue['attribution_id'], 'reason' => '盘点确认，成本待核']);
+            self::assertNotFalse($result, NegativeInventoryLogic::getError());
+        };
+        $cityRows = NegativeOutboundQuery::lists($scope + ['keyword' => '城南'])['customers'][0]['rows'];
+        $adjust($cityRows[1]['attributions'][0]);
+        $before = NegativeOutboundQuery::lists($scope);
+        self::assertSame(3, $before['summary']['customer_count']);
+        self::assertSame(5, $before['summary']['outbound_count']);
+        self::assertSame('19.5000', $before['summary']['outbound_qty']);
+        self::assertSame('8.3000', $before['summary']['remaining_qty']);
+        self::assertSame(3, $before['summary']['quantity_count']);
+        self::assertSame(1, $before['summary']['cost_count']);
+        $stores = array_column($before['customers'], null, 'customer_id')[$restaurant];
+        self::assertSame('4.8000', $stores['remaining_qty']);
+        $rows = array_column($stores['rows'], null, 'delivery_customer_name');
+        self::assertSame('confirmed', $rows['西湖店']['attributions'][0]['cost_status']);
+        $adjust($rows['东街店']['attributions'][0]);
+        $after = NegativeOutboundQuery::lists($scope + ['keyword' => '东街店']);
+        self::assertSame('5.5000', $after['summary']['remaining_qty']);
+        self::assertSame(2, $after['summary']['quantity_count']);
+        self::assertSame(2, $after['summary']['cost_count']);
+        $issue = $after['customers'][0]['rows'][0]['attributions'][0];
+        self::assertSame('0.0000', $issue['remaining_qty']);
+        $physical = WarehouseSkuBalanceService::onHand($warehouse, $sku);
+        $request = ['action' => 'verify_cost', 'id' => $issue['attribution_id'], 'version' => $issue['version'],
+            'idempotency_key' => 'busy-east-cost', 'profit_treatment' => 'include', 'cost_amount' => '16.80', 'reason' => '已复核本笔凭证'];
+        self::assertNotFalse(NegativeInventoryLogic::resolve($request), NegativeInventoryLogic::getError());
+        self::assertNotFalse(NegativeInventoryLogic::resolve($request), NegativeInventoryLogic::getError());
+        $verified = NegativeOutboundQuery::lists($scope);
+        self::assertSame(3, $verified['summary']['pending_count']);
+        self::assertSame(1, $verified['summary']['closed_count']);
+        self::assertSame('5.5000', $verified['summary']['remaining_qty']);
+        self::assertSame('2.0000', array_column($verified['customers'], null, 'customer_id')[$restaurant]['remaining_qty']);
+        self::assertSame($physical, WarehouseSkuBalanceService::onHand($warehouse, $sku));
+    }
 
     protected function setUp(): void
     {
@@ -182,6 +248,87 @@ final class FinanceBusinessWorkflowTest extends TestCase
         }
     }
 
+    public function test_sales_return_before_finance_requires_exact_lines_and_offsets_them_first(): void
+    {
+        $buyer = $this->createCustomer('销售退货客户');
+        $warehouse = $this->createCustomerReportWarehouse('原单退货仓');
+        $goods = $this->createCustomerReportGoods('草鱼', 'NEG-ORIGINAL-RETURN', '斤');
+        $sku = $this->customerReportSkuId($goods);
+        $base = ['customer_id' => $buyer, 'warehouse_id' => $warehouse];
+        $line = ['goods_id' => $goods, 'sku_id' => $sku, 'price' => '10'];
+        $sale = \app\api\jxc\logic\SalesOrderLogic::publish($base + ['idempotent_key' => 'return-negative-direct',
+            'goods' => [$line + ['number' => '3'], $line + ['number' => '4']]]);
+        self::assertNotFalse($sale, \app\api\jxc\logic\SalesOrderLogic::getError());
+        $ids = Db::name('order_goods')->where('tenant_id', self::TENANT_ID)->where('order_type', 'sales')
+            ->where('order_id', $sale['id'])->order('id')->column('id');
+        $entry = $base + ['idempotent_key' => 'return-negative-actual', 'original_order_id' => $sale['id']];
+        $part = ['goods_id' => $goods, 'sku_id' => $sku, 'return_num' => 2, 'price' => 0];
+        $logic = \app\api\jxc\logic\SalesReturnOrderLogic::class;
+        self::assertFalse($logic::publish($entry + ['goods' => [$part]]));
+        $entry['goods'] = [$part + ['original_sales_order_list_id' => $ids[1]]];
+        $result = $logic::publish($entry);
+        self::assertNotFalse($result, $logic::getError());
+        self::assertSame($result['id'], $logic::publish($entry)['id']);
+        self::assertSame(['3.0000', '2.0000'], Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)
+            ->where('sales_order_id', $sale['id'])->order('source_line_id')->column('remaining_qty'));
+    }
+
+    public function test_sale_return_selects_matching_lines_before_offsetting_older_shortages(): void
+    {
+        $this->activate();
+        $warehouse = $this->createCustomerReportWarehouse('原仓');
+        $goods = $this->createCustomerReportGoods('草鱼', 'NEG-RETURN', '斤');
+        $sku = $this->customerReportSkuId($goods);
+        $store = $this->createCustomer('原单收货分店', $this->customerId);
+        $publish = function (string $key, array $quantities) use ($warehouse, $goods, $sku, $store) {
+            $sale = \app\api\jxc\logic\SalesOrderLogic::publish(['customer_id' => $store, 'warehouse_id' => $warehouse,
+                'idempotent_key' => $key, 'goods' => array_map(static fn ($number) =>
+                    ['goods_id' => $goods, 'sku_id' => $sku, 'number' => $number, 'price' => '10'], $quantities)]);
+            self::assertNotFalse($sale, \app\api\jxc\logic\SalesOrderLogic::getError());
+            return (int)$sale['id'];
+        };
+        $first = $publish('early-negative-order', ['3.5']);
+        $second = $publish('second-negative-order', ['5', '8']);
+        $issue = NegativeInventoryLogic::todos(['status' => 'open'])['lists'][0];
+        self::assertSame($this->customerId, (int)$issue['customer_id']);
+        self::assertSame('原单收货分店', $issue['delivery_customer_name']);
+        $query = ['type' => 'customer_return_actual', 'subject_id' => $this->customerId, 'original_sales_order_id' => $second, 'sku_id' => $sku];
+        $source = FinanceBusinessLogic::options($query)['selected_sale'];
+        self::assertArrayNotHasKey('return_lines', $source);
+        self::assertSame(['5.0000','8.0000'], array_column($source['return_line_options'], 'returnable_quantity'));
+        [$a, $b] = array_column($source['return_line_options'], 'order_goods_id');
+        $input = array_intersect_key($source, array_flip(['subject_id', 'original_sales_order_id', 'sku_id', 'expected_return_id', 'expected_sales_version', 'expected_cost_event_id', 'delivery_period']))
+            + ['warehouse_id' => $warehouse, 'actual_date' => date('Y-m-d'), 'quantity' => '7', 'received_verified' => 1, 'disposition' => 'resalable', 'resalable_verified' => 1, 'reason' => '验收可售'];
+        $record = fn ($input) => $this->command(0) + ['type' => 'customer_return_actual', 'payload' => $input];
+        self::assertFalse(FinanceBusinessLogic::action('record', $record($input)));
+        $input['return_lines'] = [['order_goods_id' => $a, 'quantity' => '6'], ['order_goods_id' => $b, 'quantity' => '1']];
+        self::assertFalse(FinanceBusinessLogic::action('record', $record($input)));
+        $input['return_lines'] = [['order_goods_id' => $a, 'quantity' => '1'], ['order_goods_id' => $b, 'quantity' => '6']];
+        $command = $record($input);
+        $result = FinanceBusinessLogic::action('record', $command);
+        self::assertNotFalse($result, FinanceBusinessLogic::getError());
+        self::assertSame($result['id'], FinanceBusinessLogic::action('record', $command)['id']);
+        self::assertSame(['4.0000', '2.0000'], array_column(FinanceBusinessLogic::options($query)['selected_sale']['return_line_options'], 'returnable_quantity'));
+        $left = fn ($id) => Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)
+            ->where('sales_order_id', $id)->order('source_line_id')->column('remaining_qty');
+        self::assertSame(['3.5000'], $left($first));
+        self::assertSame(['4.0000','2.0000'], $left($second));
+        $cost = new \app\api\jxc\logic\FinanceCostLedger(self::TENANT_ID);
+        $lineCost = fn ($line) => $cost->destination($warehouse, $sku, 'sale', "sales_order:$second:line:$line");
+        self::assertSame('4.000000000000', $lineCost($a)['quantity']);
+        self::assertSame('2.000000000000', $lineCost($b)['quantity']);
+        $fresh = FinanceBusinessLogic::options($query)['selected_sale'];
+        $damaged = array_replace($input, array_intersect_key($fresh, $input), [
+            'disposition' => 'loss', 'quantity' => '3', 'reason' => '腐坏报损',
+            'return_lines' => [['order_goods_id' => $a, 'quantity' => '2'], ['order_goods_id' => $b, 'quantity' => '1']],
+        ]);
+        self::assertNotFalse(FinanceBusinessLogic::action('record', $record($damaged)), FinanceBusinessLogic::getError());
+        self::assertSame(['4.0000','2.0000'], $left($second));
+        self::assertSame('2.000000000000', $lineCost($a)['quantity']);
+        self::assertSame('1.000000000000', $lineCost($b)['quantity']);
+        self::assertSame('-9.5000', \app\api\jxc\logic\WarehouseSkuBalanceService::onHand($warehouse, $sku));
+    }
+
     public function test_deferred_sale_cost_is_verified_without_another_stock_movement(): void
     {
         $this->activate();
@@ -195,7 +342,13 @@ final class FinanceBusinessWorkflowTest extends TestCase
         self::assertSame('8.3000', $source['remaining_qty']);
         $writeoff = ['id' => $source['id'], 'version' => 1, 'idempotency_key' => 'adjust-quantity', 'action' => 'inventory_writeoff',
             'quantity' => '8.3', 'profit_treatment' => 'defer', 'reason' => '盘点确认数量，进价待核'];
+        $missing = $writeoff;
+        unset($missing['version']);
+        self::assertFalse(\app\api\jxc\logic\NegativeInventoryLogic::resolve($missing));
         $pending = \app\api\jxc\logic\NegativeInventoryLogic::resolve($writeoff);
+        self::assertFalse(\app\api\jxc\logic\NegativeInventoryLogic::resolve(array_replace($writeoff,
+            ['action' => 'retain', 'idempotency_key' => 'stale-retain'])));
+        self::assertStringContainsString('新的处理记录', \app\api\jxc\logic\NegativeInventoryLogic::getError());
         self::assertNotFalse($pending, \app\api\jxc\logic\NegativeInventoryLogic::getError());
         self::assertSame('cost_pending', $pending['resolution_status']);
         self::assertSame('0.0000', $pending['remaining_qty']);

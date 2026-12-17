@@ -619,7 +619,8 @@ class SalesReturnOrderLogic extends BaseLogic
         $originalByGoodsSku = [];
         foreach ($originalRows as $row) {
             $originalById[(int)$row['id']] = $row;
-            $originalByGoodsSku[self::goodsSkuSalesReturnKey($row)] = $row;
+            $key = self::goodsSkuSalesReturnKey($row);
+            $originalByGoodsSku[$key] = array_key_exists($key, $originalByGoodsSku) ? null : $row;
         }
 
         $returnedRows = self::returnedSalesRows($originalOrderId, $ignoreReturnOrderId, true);
@@ -639,13 +640,12 @@ class SalesReturnOrderLogic extends BaseLogic
                 self::failWithCode('商品明细缺少商品ID', 'RETURN_ITEMS_EMPTY');
                 return false;
             }
-            $origin = $originLineId > 0
-                ? ($originalById[$originLineId] ?? null)
-                : ($originalByGoodsSku[self::goodsSkuSalesReturnKey([
-                    'goods_id' => $goodsId,
-                    'sku_id' => $skuId,
-                    'batch_id' => $batchId,
-                ])] ?? null);
+            $key = self::goodsSkuSalesReturnKey(['goods_id' => $goodsId, 'sku_id' => $skuId, 'batch_id' => $batchId]);
+            if ($originLineId <= 0 && array_key_exists($key, $originalByGoodsSku) && $originalByGoodsSku[$key] === null) {
+                self::failWithCode('同一规格有多条销售明细，请选择原行', 'RETURN_ORIGINAL_REQUIRED');
+                return false;
+            }
+            $origin = $originLineId > 0 ? ($originalById[$originLineId] ?? null) : ($originalByGoodsSku[$key] ?? null);
             if (!$origin) {
                 self::failWithCode('退货商品不属于原销售单', 'RETURN_ORIGINAL_NOT_FOUND');
                 return false;
