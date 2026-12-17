@@ -90,6 +90,19 @@ final class FinancePeriodChecklist
     private static function costItems(array &$items, string $cutoff): void
     {
         $tenant = FinanceAccess::tenant();
+        $negativeRows = NegativeInventoryCosts::pendingThrough($cutoff);
+        $covered = [];
+        $goods = $negativeRows ? Db::name('goods')->where('tenant_id', $tenant)->whereIn('id', array_column($negativeRows, 'goods_id'))->column('name', 'id') : [];
+        $warehouses = $negativeRows ? Db::name('warehouse')->where('tenant_id', $tenant)->whereIn('id', array_column($negativeRows, 'warehouse_id'))->column('name', 'id') : [];
+        foreach ($negativeRows as $row) {
+            foreach (NegativeInventoryCosts::destinations($row) as $destination) {
+                $covered[$row['warehouse_id'] . ':' . $row['sku_id'] . ':' . $destination] = true;
+            }
+            $label = implode(' · ', array_filter([$goods[$row['goods_id']] ?? '', $warehouses[$row['warehouse_id']] ?? '']));
+            $items[] = self::item('cost_pending', 'negative:' . $row['id'], ($label ? $label . ' · ' : '') . '库存差额成本待核实', 'blocking',
+                ['attribution_id' => (int)$row['id'], 'warehouse_id' => (int)$row['warehouse_id'], 'sku_id' => (int)$row['sku_id'],
+                    'route' => '/sub-tasks/todo/inventory?attribution_id=' . $row['id']]);
+        }
         $unknown = Db::name('finance_cost_origin')->alias('o')->join('finance_cost_effect e', 'e.tenant_id=o.tenant_id AND e.origin_key=o.origin_key')
             ->where('o.tenant_id', $tenant)->whereNull('o.current_amount')->where('e.business_date', '<=', $cutoff)->where('e.posting_month', '<=', substr($cutoff, 0, 7))
             ->distinct(true)->field('o.origin_key,o.sku_id,o.snapshot')->select()->toArray();
@@ -115,7 +128,8 @@ final class FinancePeriodChecklist
             if (isset($snapshot['to_reference'])) { $references[(int)$event['sku_id'] . ':' . $snapshot['to_reference']] = true; }
         }
         foreach (Db::name('finance_cost_shortage')->where('tenant_id', $tenant)->where('quantity', '>', 0)->select()->toArray() as $shortage) {
-            if (!isset($references[(int)$shortage['sku_id'] . ':' . $shortage['reference']])) { continue; }
+            if (!isset($references[(int)$shortage['sku_id'] . ':' . $shortage['reference']])
+                || isset($covered[$shortage['warehouse_id'] . ':' . $shortage['sku_id'] . ':' . $shortage['reference']])) { continue; }
             $items[] = self::item('cost_pending', 'shortage:' . $shortage['id'], '负库存来源及成本仍待核实', 'blocking', ['warehouse_id' => (int)$shortage['warehouse_id'], 'sku_id' => (int)$shortage['sku_id'], 'quantity' => $shortage['quantity'], 'source_reference' => $shortage['reference'], 'route' => '/sub-finance/inventory/cost']);
         }
     }

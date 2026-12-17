@@ -76,17 +76,11 @@ final class FulfillmentTaskLogic extends BaseLogic
             self::setError(CustomerReportOverviewLogic::getError());
             return false;
         }
-        $negativeTodos = [];
-        if (FinanceAccess::owner()) {
-            $negativeResult = NegativeInventoryLogic::todos(['status' => 'open']);
-            $negativeTodos = $negativeResult === false ? [] : $negativeResult['lists'];
-        }
         return [
             'batch' => ['delivery_date' => $deliveryDate, 'customer_count' => $overview['summary']['customer_count']],
             'reports' => $overview['reports'],
             'printer' => ['name' => 'XP-N160II', 'paper_width_mm' => 80, 'transport' => 'bluetooth'],
-            'exception_count' => count($negativeTodos), 'negative_inventory_todos' => array_slice($negativeTodos, 0, 20),
-            'negative_inventory_count' => count($negativeTodos),
+            'exception_count' => 0,
         ];
     }
 

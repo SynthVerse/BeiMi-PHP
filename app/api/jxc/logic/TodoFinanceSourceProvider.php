@@ -33,7 +33,7 @@ final class TodoFinanceSourceProvider
             'S17' => self::unclaimedFunds($buffer),
             'S18' => self::fundReconciliations($buffer),
             'S19' => self::statementDisputes($buffer),
-            'S20' => self::activation($buffer),
+            'S20' => self::historyPayments($buffer),
             'S21' => self::periods($buffer),
             'S22' => self::printRecovery($buffer),
             default => null,
@@ -351,12 +351,16 @@ final class TodoFinanceSourceProvider
     private static function inventoryExceptions(TodoItemBuffer $buffer): void
     {
         if (FinanceAccess::has('inventory.negative.manage')) {
-            self::chunks('negative_inventory_todo', static fn($query) => $query->where('status', 'open'),
-                static function (array $row) use ($buffer): void {
-                    $buffer->add(self::item('negative-inventory:' . $row['id'], 'negative_inventory_todo', (int)$row['id'],
-                        '负库存异常待处理', '负库存来源 #' . $row['attribution_id'], self::dateFromTime((int)$row['create_time']),
-                        null, (string)$row['status'], '处理负库存', 'negative_inventory', ['attribution_id' => (int)$row['attribution_id']]));
-                });
+            $result = NegativeInventoryLogic::todos(['status' => 'open']);
+            foreach (($result['lists'] ?? []) as $row) {
+                $costOnly = $row['resolution_status'] === 'cost_pending';
+                $object = implode(' · ', array_filter([$row['goods_name'], $row['specification'], $row['warehouse_name']]));
+                $buffer->add(self::item('negative-inventory:' . $row['todo_id'], 'negative_inventory_todo', (int)$row['todo_id'],
+                    $costOnly ? '核实商品成本' : '处理库存差额', $object, self::dateFromTime((int)$row['occurred_time']), null,
+                    implode(' · ', array_filter([$row['delivery_customer_name'], $row['source_label'], $row['source_document_sn']])),
+                    $costOnly ? '核实成本' : '处理差额', 'negative_inventory', ['attribution_id' => (int)$row['attribution_id']],
+                    $costOnly ? null : ['value' => $row['remaining_qty'], 'unit' => $row['base_unit_name']]));
+            }
         }
         if (!self::any(['finance.inventory.prepare', 'finance.inventory.confirm'])) { return; }
         self::chunks('finance_inventory_loss', static fn($query) => $query, static function (array $row) use ($buffer): void {
@@ -364,17 +368,22 @@ final class TodoFinanceSourceProvider
                 ->where('incident_document_id', (int)$row['document_id'])->sum('quantity');
             $remaining = bcsub((string)$row['quantity'], $resolved ?: '0', 4);
             if (bccomp($remaining, '0', 4) <= 0) { return; }
+            $snapshot = FinanceValue::decode((string)$row['snapshot']);
+            $object = implode(' · ', array_filter([$snapshot['goods_name'] ?? '', $snapshot['sku_name'] ?? '', $snapshot['warehouse_name'] ?? '']));
             $buffer->add(self::item('inventory-loss-doc:' . $row['document_id'], 'finance_inventory_loss', (int)$row['id'],
-                '库存损耗待核实', (string)$row['source_reference'], (string)$row['business_date'], null,
-                '损耗数量尚未完全处置', '核实损耗', 'inventory_loss', ['document_id' => (int)$row['document_id']],
-                ['value' => $remaining, 'unit' => '数量']));
+                '库存损耗待核实', $object ?: '历史损耗商品', (string)$row['business_date'], null,
+                implode(' · ', array_filter([(string)$row['source_reference'], $snapshot['reason'] ?? '损耗数量尚未完全处置'])), '核实损耗', 'inventory_loss', ['document_id' => (int)$row['document_id']],
+                ['value' => $remaining, 'unit' => $snapshot['base_unit_name'] ?? '单位待核实']));
         });
         self::unknownCosts($buffer);
     }
 
     private static function unknownCosts(TodoItemBuffer $buffer): void
     {
-        self::chunks('finance_cost_origin', static fn($query) => $query->whereNull('current_amount'),
+        self::chunks('finance_cost_origin', static fn($query) => $query->whereNull('origin.current_amount')
+            ->leftJoin('goods_sku sku', 'sku.tenant_id=origin.tenant_id AND sku.id=origin.sku_id')
+            ->leftJoin('goods goods', 'goods.tenant_id=sku.tenant_id AND goods.id=sku.goods_id')
+            ->field('origin.*,sku.sku_name,goods.name AS goods_name'),
             static function (array $row) use ($buffer): void {
                 $originKey = (string)$row['origin_key'];
                 if (FinanceInventoryCountCorrections::cancelledGainOrigin($originKey)) { return; }
@@ -384,6 +393,16 @@ final class TodoFinanceSourceProvider
                 if (($source['cost_basis_pending'] ?? null) === 'pre_cutoff_sales_return' && (int)($source['stock_flow_id'] ?? 0) > 0) {
                     $target = 'cost_pending';
                     $params['stock_flow_id'] = (int)$source['stock_flow_id'];
+                } elseif (preg_match('/^opening:(\d+)$/D', $originKey, $match)) {
+                    $record = Db::name('finance_opening_source')->where(['tenant_id' => FinanceAccess::tenant(), 'id' => (int)$match[1],
+                        'category' => 'inventory'])->find();
+                    $basis = FinanceValue::decode($record['source_snapshot'] ?? '{}');
+                    $item = $basis['subject_snapshot'] ?? [];
+                    if (!empty($basis['history_record_id']) && !empty($item['goods_id']) && !empty($item['warehouse_id'])) {
+                        $target = 'finance_history';
+                        $params = ['category' => 'inventory', 'subject_id' => (int)$item['goods_id'], 'sku_id' => (int)$row['sku_id'],
+                            'warehouse_id' => (int)$item['warehouse_id'], 'source_id' => (int)$match[1], 'mode' => 'cost'];
+                    }
                 } elseif (preg_match('/^inventory-count-gain:(\d+):/', $originKey, $match)) {
                     $target = 'inventory_count_review'; $params = ['document_id' => (int)$match[1]];
                 } elseif (preg_match('/^purchase-arrival:(\d+)$/D', $originKey, $match)) {
@@ -392,10 +411,13 @@ final class TodoFinanceSourceProvider
                     if ($arrival) { $target = 'purchase_settlement'; $params = ['arrival_line_id' => (int)$arrival['id'], 'vendor_id' => (int)$arrival['vendor_id']]; }
                 }
                 if ($target === '') { return; }
+                $object = implode(' · ', array_filter([$source['goods_name'] ?? $row['goods_name'] ?? '', $source['sku_name'] ?? $row['sku_name'] ?? '', $source['warehouse_name'] ?? '']));
+                $sourceLabel = ['purchase_settlement' => '采购到货', 'inventory_count_review' => '盘点盘盈',
+                    'cost_pending' => '销售退货入库', 'finance_history' => '已有存货'][$target];
                 $buffer->add(self::item('cost-pending:' . $row['origin_key'], 'finance_cost_origin', (int)$row['id'],
-                    '来源成本待核实', 'SKU #' . $row['sku_id'], null, null,
-                    '正式库存来源尚无可用成本依据', '核实来源成本', $target, $params));
-            });
+                    '来源成本待核实', $object ?: '历史商品（规格编号 ' . $row['sku_id'] . '）', $source['actual_date'] ?? null, null,
+                    implode(' · ', array_filter([$sourceLabel, $source['source_reference'] ?? '', '成本待补充'])), '核实来源成本', $target, $params));
+            }, 'origin');
     }
 
     private static function recurringExpenses(TodoItemBuffer $buffer): void
@@ -516,16 +538,21 @@ final class TodoFinanceSourceProvider
         }
     }
 
-    private static function activation(TodoItemBuffer $buffer): void
+    private static function historyPayments(TodoItemBuffer $buffer): void
     {
-        if (!FinanceAccess::owner() && !FinanceAccess::has('finance.opening.prepare')) { return; }
-        $book = Db::name('finance_opening_book')->where('tenant_id', FinanceAccess::tenant())->find();
-        if ($book && (string)$book['status'] === 'active') { return; }
-        $status = (string)($book['status'] ?? 'draft');
-        $operating = FinanceIntegration::bookOperating($book);
-        $buffer->add(self::item('finance-activation:' . FinanceAccess::tenant(), 'finance_opening_book', FinanceAccess::tenant(),
-            $operating ? '旧账起点待核对' : '财务账套尚未启用', '当前门店记账准备', null, null, '当前阶段：' . $status,
-            $operating ? '继续核对' : '继续财务启用', 'finance_activation', ['status' => $status]));
+        if (!FinanceAccess::owner()) { return; }
+        $ledger = new FinanceLedger(FinanceAccess::tenant());
+        self::chunks('finance_source', static fn($query) => $query->where('category', FinanceHistoryPayment::CATEGORY),
+            static function (array $row) use ($buffer, $ledger): void {
+                $source = $ledger->source('n:' . $row['id']);
+                $category = $source['snapshot']['history_category'] ?? '';
+                if (!in_array($category, ['payable', 'expense_payable'], true) || bccomp($source['balance'], '0', 2) <= 0) { return; }
+                $buffer->add(self::item('history-payment:' . $source['reference'], 'finance_source', (int)$row['id'],
+                    '已付旧款待关联', $source['subject_name'], $source['business_date'], null,
+                    '款项已支付，补录旧欠款后可关联这笔付款', '关联旧欠款', 'finance_history',
+                    ['category' => $category, 'subject_id' => $source['subject_id']],
+                    ['value' => $source['balance'], 'unit' => '元']));
+            });
     }
 
     private static function periods(TodoItemBuffer $buffer): void
@@ -639,12 +666,15 @@ final class TodoFinanceSourceProvider
     }
 
     /** @param callable(object):object $scope @param callable(array):void $consume */
-    private static function chunks(string $table, callable $scope, callable $consume): void
+    private static function chunks(string $table, callable $scope, callable $consume, string $alias = ''): void
     {
         $last = 0;
         do {
-            $query = Db::name($table)->where('tenant_id', FinanceAccess::tenant())->where('id', '>', $last);
-            $rows = $scope($query)->order('id')->limit(500)->select()->toArray();
+            $query = Db::name($table);
+            if ($alias !== '') { $query->alias($alias); }
+            $prefix = $alias === '' ? '' : $alias . '.';
+            $query->where($prefix . 'tenant_id', FinanceAccess::tenant())->where($prefix . 'id', '>', $last);
+            $rows = $scope($query)->order($prefix . 'id')->limit(500)->select()->toArray();
             foreach (TodoQueryBudget::candidates($rows) as $row) { $last = (int)$row['id']; $consume($row); }
         } while (count($rows) === 500);
     }

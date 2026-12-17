@@ -91,6 +91,7 @@ final class FinancePayments
                 if (bccomp(FinanceValue::money($line['amount'] ?? null), $available, 2) > 0) { throw FinanceBusinessException::classified('本次付款超过无争议可付金额，请先核实争议并完成正式调整', 'FINANCE_SOURCE_CONFLICT', [['field' => 'allocations', 'source' => $source['reference'], 'message' => '本次付款超过该来源无争议可付金额']]); }
             }
         }
+        $pendingHistory = $type === 'supplier_payment' ? FinanceHistoryPayment::capture($data) : null;
         $total = $this->ledger->allocate((int)$document['id'], $lines, $policy['sources'], $subjectId, $date, $month);
         $advance = $unallocated = '0.00';
         if ($type === 'receipt') {
@@ -98,9 +99,14 @@ final class FinancePayments
             $unallocatedInput = $data['unallocated_amount'] ?? '0';
             $unallocated = FinanceValue::money($unallocatedInput === '' ? '0' : $unallocatedInput, true);
             if (bccomp(bcadd(bcadd($total,$unallocated,2), $advance, 2), $amount, 2) !== 0) { throw new \DomainException('到账须等于所选欠款核销合计加明确转入的预收金额及已知客户待分配还款'); }
-        } elseif (bccomp($total, $amount, 2) !== 0) { throw new \DomainException('本次金额必须等于所选来源的处理合计，不能超付或转为预付款'); }
+        } elseif (bccomp(bcadd($total, $pendingHistory['amount'] ?? '0', 2), $amount, 2) !== 0) { throw new \DomainException('本次金额必须等于所选来源合计及明确待关联的旧款，不能超付或转为预付款'); }
         $money = (new FinanceMoney($this->tenantId, $this->ledger))->record((int)$document['id'], $type, $data, $policy['direction'], $date, $amount, $month, $originalTransaction);
         $created = [];
+        if ($pendingHistory !== null) {
+            $created[] = $this->ledger->createSource((int)$document['id'], FinanceHistoryPayment::CATEGORY, $subjectId, $pendingHistory['amount'], $date, null,
+                ['subject_name' => $subject['name'], 'history_category' => $pendingHistory['category'], 'reason' => $reason,
+                    'transaction_id' => $money['transaction_id']]);
+        }
         $unallocatedSource = null;
         if (bccomp($unallocated, '0', 2) > 0) {
             $unallocatedSource = $this->ledger->createSource((int)$document['id'], 'unallocated_repayment', $subjectId, $unallocated, $date, null,

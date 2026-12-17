@@ -121,11 +121,7 @@ class TenantController extends BaseAdminController
             DB::startTrans();
             // 验证参数
             // 创建租户基本信息
-            $expiredTime = empty($params['expired_time']) ? time() : strtotime((string)$params['expired_time']);
-            if (false === $expiredTime) {
-                throw new \Exception('有效期格式错误');
-            }
-            $params['expired_time'] = $expiredTime;
+            $params['expired_time'] = \app\platformapi\logic\tenant\TenantExpiry::afterLastDay((string)$params['expired_time']);
             $tenant = TenantLogic::add($params);
             // 判断用户是否采用分表模式
             if (isset($params['tactics']) && $params['tactics'] == '1') {

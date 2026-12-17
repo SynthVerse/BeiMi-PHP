@@ -16,13 +16,14 @@ class CustomerLogic extends BaseLogic
 {
     public static function add(array $params): array|false
     {
-        if (!array_key_exists('idempotency_key', $params)) { return self::createRecord($params); }
+        if (!array_key_exists('idempotency_key', $params) && empty($params['history_records'])) { return self::createRecord($params); }
         self::clearError();
         try {
             return MasterCreationReceipt::run('customer', $params, static function () use ($params): array {
+                $history = MasterCreationHistory::lock($params);
                 $result = self::createRecord($params);
                 if ($result === false) { throw new \DomainException(self::getError()); }
-                return $result;
+                return MasterCreationHistory::save('receivable', $result, $history, $params['idempotency_key']);
             });
         } catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
     }
@@ -61,7 +62,7 @@ class CustomerLogic extends BaseLogic
 
         Db::startTrans();
         try {
-            $customer = Customer::create($saveData);
+            $customer = Customer::create($saveData + ['tenant_id' => $tenantId]);
             if ($parent) {
                 self::refreshChildrenCount((int)$parent->id);
             }

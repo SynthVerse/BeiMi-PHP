@@ -55,15 +55,15 @@ final class FinanceReports
     private static function profit(string $month, string $cutoff): array
     {
         $entries = Db::name('finance_entry')->where('tenant_id', FinanceAccess::tenant())->where('posting_month', $month)
-            ->whereIn('metric', ['revenue', 'expense', 'loss', 'recovery_income'])->order('id')->select()->toArray();
+            ->where('business_date', '<=', $cutoff)->whereIn('metric', ['revenue', 'expense', 'loss', 'recovery_income'])->order('id')->select()->toArray();
         foreach ($entries as &$entry) { $entry['details'] = FinanceValue::decode($entry['details']); } unset($entry);
         $effects = Db::name('finance_cost_effect')->where('tenant_id', FinanceAccess::tenant())->where('posting_month', $month)
-            ->whereIn('bucket', ['sale', 'loss'])->order('id')->select()->toArray();
+            ->where('business_date', '<=', $cutoff)->whereIn('bucket', ['sale', 'loss'])->order('id')->select()->toArray();
         $totals = ['revenue' => '0.00', 'expense' => '0.00', 'loss' => '0.00', 'recovery_income' => '0.00'];
         foreach ($entries as $entry) { $totals[$entry['metric']] = bcadd($totals[$entry['metric']], $entry['amount'], 2); }
         $cost = ['sale' => '0.000000', 'loss' => '0.000000'];
         foreach ($effects as $effect) { $cost[$effect['bucket']] = bcadd($cost[$effect['bucket']], $effect['value_delta'], 6); }
-        $pending = self::pendingCost($month, $effects);
+        $pending = self::pendingCost($month, $effects, $cutoff);
         $salesCost = self::money($cost['sale']); $loss = bcadd($totals['loss'], self::money($cost['loss']), 2);
         $gross = bcsub($totals['revenue'], $salesCost, 2);
         $profit = bcadd(bcsub(bcsub($gross, $totals['expense'], 2), $loss, 2), $totals['recovery_income'], 2);
@@ -75,7 +75,7 @@ final class FinanceReports
             'prior_period_cost_effects' => array_values(array_filter($effects, static fn(array $row): bool => substr($row['business_date'], 0, 7) < $month))];
     }
 
-    private static function pendingCost(string $month, array $periodEffects): array
+    private static function pendingCost(string $month, array $periodEffects, ?string $cutoff = null): array
     {
         $pending = ['sale' => false, 'loss' => false]; $affected = [];
         foreach ($periodEffects as $row) { $affected[FinanceValue::json([$row['origin_key'], $row['warehouse_id'], $row['sku_id'], $row['bucket'], $row['reference']])] = true; }
@@ -85,6 +85,10 @@ final class FinanceReports
         foreach ($rows as $row) {
             $key = FinanceValue::json([$row['origin_key'], $row['warehouse_id'], $row['sku_id'], $row['bucket'], $row['reference']]);
             if (isset($affected[$key]) && bccomp($row['quantity'], '0', 12) !== 0) { $pending[$row['bucket']] = true; }
+        }
+        foreach (NegativeInventoryCosts::pendingThrough($cutoff ?? min(date('Y-m-d'), date('Y-m-t', strtotime($month . '-01')))) as $row) {
+            if (date('Y-m', (int)$row['occurred_time']) !== $month) { continue; }
+            foreach (NegativeInventoryCosts::profitBuckets($row) as $bucket) { $pending[$bucket] = true; }
         }
         return $pending;
     }
@@ -152,16 +156,18 @@ final class FinanceReports
             if (isset($expected[$key])) { $expected[$key] = bcsub($expected[$key], $return['quantity'], 12); }
         }
 
+        if (Db::name('negative_inventory_attribution')->where('tenant_id', $tenant)->whereIn('sales_order_id', $orders)
+            ->where('profit_treatment', 'defer')->where('cost_status', 'pending')->find()) { return null; }
         $references = array_map(static fn($id) => 'sales_order:' . $id, $orders);
         $effects = Db::name('finance_cost_effect')->alias('e')
             ->leftJoin('finance_cost_origin o', 'o.tenant_id=e.tenant_id AND o.origin_key=e.origin_key')
-            ->where('e.tenant_id', $tenant)->where('e.bucket', 'sale')->whereIn('e.reference', $references)
+            ->where('e.tenant_id', $tenant)->where('e.bucket', 'sale')->whereRaw('SUBSTRING_INDEX(e.reference, ?, 1) IN (' . implode(',', array_fill(0, count($references), '?')) . ')', array_merge([':line:'], $references))
             ->field('e.reference,e.warehouse_id,e.sku_id,o.current_amount,SUM(e.quantity_delta) AS quantity,SUM(e.value_delta) AS amount')
             ->group('e.reference,e.warehouse_id,e.sku_id,e.origin_key,o.current_amount')->select()->toArray();
         $cost = '0.000000';
         $quantities = [];
         foreach ($effects as $effect) {
-            $key = $effect['reference'] . ':' . $effect['warehouse_id'] . ':' . $effect['sku_id'];
+            $key = explode(':line:', $effect['reference'], 2)[0] . ':' . $effect['warehouse_id'] . ':' . $effect['sku_id'];
             if (!isset($expected[$key])) { continue; }
             if ($effect['current_amount'] === null && bccomp($effect['quantity'], '0', 12) !== 0) { return null; }
             $quantities[$key] = bcadd($quantities[$key] ?? '0', $effect['quantity'], 12);
@@ -387,7 +393,18 @@ final class FinanceReports
         $skus = array_column(Db::name('goods_sku')->where('tenant_id', $tenant)->field('id,goods_id,sku_name,base_unit_name')->select()->toArray(), null, 'id');
         $goods = Db::name('goods')->where('tenant_id', $tenant)->column('name', 'id');
         $positions = [];
-        foreach ($shares as $share) {
+        foreach ($shares as $sourceKey => $share) {
+            $sku = $skus[$share['sku_id']] ?? [];
+            $originType = explode(':', $share['origin_key'], 2)[0];
+            $shares[$sourceKey] += [
+                'goods_name' => $goods[$sku['goods_id'] ?? 0] ?? '原商品', 'sku_name' => $sku['sku_name'] ?? '', 'base_unit_name' => $sku['base_unit_name'] ?? '',
+                'warehouse_name' => $warehouses[$share['warehouse_id']] ?? '原仓库',
+                'source_label' => match ($originType) {
+                    'opening' => '期初库存', 'purchase-arrival' => '采购到货', 'inventory-count-gain' => '盘点盘盈',
+                    'stock' => '库存入库', default => '库存成本来源',
+                },
+                'cost_pending' => $originType !== 'opening' && ($origins[$share['origin_key']] ?? null) === null,
+            ];
             if (bccomp($share['quantity'], '0', 12) === 0 && bccomp($share['value'], '0', 6) === 0) { continue; }
             $key = $share['warehouse_id'] . ':' . $share['sku_id']; $sku = $skus[$share['sku_id']] ?? [];
             $positions[$key] ??= ['warehouse_id' => $share['warehouse_id'], 'warehouse_name' => $warehouses[$share['warehouse_id']] ?? '原仓库', 'sku_id' => $share['sku_id'], 'goods_name' => $goods[$sku['goods_id'] ?? 0] ?? '原商品', 'sku_name' => $sku['sku_name'] ?? '', 'base_unit_name' => $sku['base_unit_name'] ?? '', 'quantity' => '0', 'known_cost' => '0', 'cost_pending' => false];

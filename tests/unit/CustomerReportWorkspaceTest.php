@@ -94,6 +94,37 @@ final class CustomerReportWorkspaceTest extends TestCase
             'sales' => ['document_version' => $report['sales_document']['version'] ?? 0, 'lines' => [['report_item_id' => $report['items'][0]['id'], 'quantity_mode' => 'actual', 'reference_price_unit_id' => $fixture['unit'], 'reference_price' => '20', 'price_unit_id' => $fixture['unit'], 'settlement_quantity' => '10', 'price' => '20']], 'rounding_amount' => '0']];
     }
 
+    public function test_workspace_delivery_posts_above_threshold_and_missing_purchase_resolves_the_difference(): void
+    {
+        $f = $this->fixture();
+        $params = $this->payload($f);
+        $params['intent'] = 'save_and_deliver';
+        $params['quantities']['groups'][0]['net_weight_input']['value'] = '108.3';
+        $params['sales']['lines'][0] = ['report_item_id' => $f['report']['items'][0]['id'], 'price_unit_id' => $f['unit'], 'price' => '15'];
+        Db::name('negative_inventory_setting')->where('tenant_id', self::TENANT_ID)->delete();
+        Db::name('negative_inventory_setting')->insert(['tenant_id' => self::TENANT_ID, 'quantity_threshold' => '1', 'amount_threshold' => '1']);
+        $saved = CustomerReportLogic::saveWorkspace($params);
+        self::assertNotFalse($saved, CustomerReportLogic::getError());
+        self::assertNotFalse(CustomerReportLogic::saveWorkspace($params), CustomerReportLogic::getError());
+        self::assertSame('-8.3000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        $source = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->where('report_id', $f['report']['id'])->find();
+        self::assertSame('8.3000', $source['remaining_qty']);
+        $vendor = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '漏记到货供方']);
+        $record = ['id' => $source['id'], 'version' => $source['version'], 'idempotency_key' => 'real-missing-inbound',
+            'action' => 'record_missing_inbound', 'quantity' => '8.3', 'amount' => '50.00', 'profit_treatment' => 'defer',
+            'vendor_id' => $vendor, 'business_date' => date('Y-m-d'), 'reason' => '核对送货单后补记，利润待核'];
+        $pending = \app\api\jxc\logic\NegativeInventoryLogic::resolve($record);
+        self::assertNotFalse($pending, \app\api\jxc\logic\NegativeInventoryLogic::getError());
+        self::assertSame('cost_pending', $pending['resolution_status']);
+        self::assertNotFalse(\app\api\jxc\logic\NegativeInventoryLogic::resolve($record));
+        self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        $arrivals = Db::name('finance_purchase_arrival_line')->where('tenant_id', self::TENANT_ID)->where('vendor_id', $vendor)->select()->toArray();
+        self::assertCount(1, $arrivals);
+        self::assertSame('50.00', $arrivals[0]['estimated_amount']);
+        self::assertSame(date('Y-m-d'), $arrivals[0]['business_date']);
+        self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->where('document_id', $arrivals[0]['document_id'])->count());
+    }
+
     public function test_save_and_deliver_posts_once_and_replays_without_duplicate_stock(): void
     {
         $f = $this->fixture();

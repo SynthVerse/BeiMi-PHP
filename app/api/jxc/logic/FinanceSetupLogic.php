@@ -20,6 +20,9 @@ final class FinanceSetupLogic extends BaseLogic
             return false;
         }
         $owner = self::isOwner();
+        if ($owner) {
+            FinanceIntegration::enableExistingEmptyStore(self::tenantId());
+        }
         try { $projection = FinanceWorkbench::read($params); }
         catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
         $book = Db::name('finance_opening_book')->where('tenant_id', self::tenantId())->find();
@@ -39,6 +42,7 @@ final class FinanceSetupLogic extends BaseLogic
             'capabilities' => [
                 'close_month' => $owner,
                 'manage_accounts' => $owner,
+                'confirm_history' => $owner,
                 'confirm_opening' => $owner,
                 'prepare_opening' => $owner,
                 'view_settlement' => $owner,
@@ -61,11 +65,7 @@ final class FinanceSetupLogic extends BaseLogic
         self::clearError();
         if (self::tenantId() <= 0 || self::operatorId() <= 0) { self::setError('请先登录并选择门店'); return false; }
         try {
-            return Db::transaction(static function (): array {
-                Db::name('finance_preparation')->duplicate(['tenant_id'])->insert(['tenant_id' => self::tenantId()]);
-                self::preparationRow(true);
-                return self::guideResult((new FinanceOpeningService(self::tenantId(), self::actor()))->snapshot());
-            });
+            return Db::transaction(static fn(): array => self::guideResult((new FinanceOpeningService(self::tenantId(), self::actor()))->snapshot()));
         } catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
     }
 

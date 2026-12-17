@@ -22,7 +22,7 @@ final class FinanceCustomerReturnLoss
             'customer_return_loss_recognized' => true,
             'confirmed_by' => FinanceAccess::actor(), 'confirmed_at' => time()];
         $valuationEvent = $source['cost_basis'] === 'sale'
-            ? ['type' => 'reclassify', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . $source['original_sales_order_id'], 'to_bucket' => 'loss', 'to_reference' => $reference]
+            ? ['type' => 'reclassify', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$source['original_sales_order_id'], (int)($source['cost_line_id'] ?? 0)), 'to_bucket' => 'loss', 'to_reference' => $reference]
             : ['type' => 'excluded_loss', 'origin' => $costEvent, 'amount' => null, 'target_reference' => $reference];
         $cost = new FinanceCostLedger(FinanceAccess::tenant());
         $cost->recordWithinTransaction($valuationEvent + ['reference' => $costEvent, 'warehouse_id' => $costWarehouse,

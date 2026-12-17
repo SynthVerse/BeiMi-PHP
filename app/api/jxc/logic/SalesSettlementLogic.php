@@ -413,40 +413,6 @@ final class SalesSettlementLogic extends BaseLogic
                         throw new \RuntimeException('sales_settlement_action_insert_failed');
                     }
 
-                    if ($snapshot['differences'] !== []) {
-                        self::markPendingReview($order);
-                        $todoId = (int)Db::name('sales_weight_difference_todo')->insertGetId([
-                            'tenant_id' => self::tenantId(),
-                            'order_id' => (int)$order['id'],
-                            'settlement_action_id' => $actionId,
-                            'target_version' => $currentVersion + 1,
-                            'differences_json' => self::json($snapshot['differences']),
-                            'assignee_scope' => 'highest_privilege',
-                            'status' => 'open',
-                            'decision' => '',
-                            'resolution_reason' => '',
-                            'reviewer_id' => 0,
-                            'resolved_time' => 0,
-                            'create_time' => $now,
-                            'update_time' => $now,
-                        ]);
-                        if ($todoId <= 0) {
-                            throw new \RuntimeException('sales_weight_difference_todo_insert_failed');
-                        }
-                        $result = self::pendingResult($order, $snapshot, $actionId, $todoId);
-                        self::finishAction($actionId, 'pending_weight_review', $result);
-                        AuditService::logWithinTransaction(
-                            AuditService::MODULE_SALES_ORDER,
-                            'weight_difference_pending',
-                            (int)$order['id'],
-                            (string)$order['order_sn'],
-                            ['settlement_version' => $currentVersion],
-                            ['target_version' => $currentVersion + 1, 'differences' => $snapshot['differences']],
-                            '非零计费重量差进入最高权限待办'
-                        );
-                        return $result;
-                    }
-
                     $result = self::formalize($order, $snapshot, $actionId);
                     self::finishAction($actionId, 'formal', $result);
                     return $result;
@@ -823,7 +789,6 @@ final class SalesSettlementLogic extends BaseLogic
         ] <=> [
             (int)$right['sku_id'], (int)$right['goods_id'], (int)$right['order_goods_id'],
         ]);
-        $negativeRows = [];
         $costPending = false;
         $now = time();
         foreach ($corrections as $line) {
@@ -839,7 +804,7 @@ final class SalesSettlementLogic extends BaseLogic
                     '0.0000',
                     (int)$order['id'],
                     (string)$order['order_sn'],
-                    0
+                    0, (int)$line['source_line_id']
                 );
                 if ($movement === false) {
                     throw new \RuntimeException('sales_delivery_correction_outbound_failed');
@@ -848,7 +813,7 @@ final class SalesSettlementLogic extends BaseLogic
                 if (bccomp($negativeQty, '0.0000', self::QUANTITY_SCALE) > 0) {
                     $unitCost = self::money((string)(Db::name('goods')->where('tenant_id', self::tenantId())
                         ->where('id', (int)$line['goods_id'])->value('cost') ?? '0'));
-                    $costStatus = bccomp($unitCost, '0.00', self::MONEY_SCALE) > 0 ? 'confirmed' : 'pending';
+                    $costStatus = NegativeInventoryCosts::issueStatus((int)$order['warehouse_id'], (int)$line['sku_id'], (int)$order['id'], 0, 'sale_correction', (int)$line['source_line_id']);
                     $attributionId = (int)Db::name('negative_inventory_attribution')->insertGetId([
                         'tenant_id' => self::tenantId(),
                         'delivery_event_id' => 0,
@@ -862,7 +827,8 @@ final class SalesSettlementLogic extends BaseLogic
                         'negative_qty' => $negativeQty,
                         'negative_amount' => bcmul($negativeQty, $unitCost, self::MONEY_SCALE),
                         'remaining_qty' => $negativeQty,
-                        'source_type' => 'sale_correction',
+                        'source_type' => 'sale_correction', 'source_line_id' => (int)$line['source_line_id'],
+                        'before_available_qty' => $movement['before_available_qty'], 'outbound_qty' => $quantity,
                         'reason' => '销售单实际交付重量录入更正',
                         'threshold_explanation' => $snapshot['inventory_exception_reason'],
                         'threshold_confirmed' => $snapshot['inventory_second_confirmed'] ? 1 : 0,
@@ -884,7 +850,6 @@ final class SalesSettlementLogic extends BaseLogic
                     ]) !== 1) {
                         throw new \RuntimeException('sales_delivery_correction_negative_todo_failed');
                     }
-                    $negativeRows[] = ['id' => $attributionId, 'qty' => $negativeQty, 'unit_cost' => $unitCost];
                     if ($costStatus === 'pending') {
                         $costPending = true;
                         SalesOrderLogic::markCostPendingWithinTransaction((int)$order['id']);
@@ -929,28 +894,6 @@ final class SalesSettlementLogic extends BaseLogic
             }
         }
 
-        if ($negativeRows !== []) {
-            $setting = Db::name('negative_inventory_setting')->where('tenant_id', self::tenantId())->lock(true)->find();
-            $quantityThreshold = self::quantity((string)($setting['quantity_threshold'] ?? '999999999.0000'));
-            $amountThreshold = self::money((string)($setting['amount_threshold'] ?? '999999999.00'));
-            $totalQty = '0.0000';
-            $totalAmount = '0.00';
-            foreach ($negativeRows as $negative) {
-                $remaining = self::quantity((string)Db::name('negative_inventory_attribution')
-                    ->where('tenant_id', self::tenantId())->where('id', (int)$negative['id'])->value('remaining_qty'));
-                if (bccomp($remaining, '0.0000', self::QUANTITY_SCALE) <= 0) {
-                    continue;
-                }
-                $totalQty = bcadd($totalQty, $remaining, self::QUANTITY_SCALE);
-                $totalAmount = bcadd($totalAmount, bcmul($remaining, (string)$negative['unit_cost'], self::MONEY_SCALE), self::MONEY_SCALE);
-            }
-            if ((bccomp($totalQty, $quantityThreshold, self::QUANTITY_SCALE) > 0
-                    || bccomp($totalAmount, $amountThreshold, self::MONEY_SCALE) > 0)
-                && ($snapshot['inventory_exception_reason'] === '' || !$snapshot['inventory_second_confirmed'])) {
-                self::setError('实际交付重量更正造成的负库存超过阈值，必须填写说明并二次确认');
-                throw new \RuntimeException('sales_delivery_correction_threshold_confirmation_required');
-            }
-        }
         return $costPending;
     }
 
@@ -1079,8 +1022,8 @@ final class SalesSettlementLogic extends BaseLogic
             ->value('rounding_confirm_threshold');
         $threshold = $threshold === null ? '999999.99' : self::money((string)$threshold);
         if (!$precision && bccomp($rounding, $threshold, self::MONEY_SCALE) > 0
-            && ($request['rounding_reason'] === '' || !$request['second_confirmed'])) {
-            self::setError('抹零超过阈值，必须填写原因并二次确认');
+            && $request['rounding_reason'] === '') {
+            self::setError('请填写本次抹零的原因');
             return false;
         }
         $orderMoney = bcsub($goodsAmount, $rounding, self::MONEY_SCALE);

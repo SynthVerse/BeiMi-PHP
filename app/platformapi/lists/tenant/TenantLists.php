@@ -63,7 +63,8 @@ class TenantLists extends BaseAdminDataLists implements ListsExcelInterface
                 $item['domain'] = $item['default_domain'];
             }
 
-            $item['expired_time'] = date("Y-m-d",$item['expired_time']);
+            $item['expires_at'] = (int)$item['expired_time'];
+            $item['expired_time'] = \app\platformapi\logic\tenant\TenantExpiry::lastDay($item['expires_at']);
             $item['users_count'] = (int)($userCounts[(int)$item['id']] ?? 0);
             return $item;
         }, $lists);

@@ -130,8 +130,27 @@ class FileController extends BaseAdminController
      */
     public function delCate()
     {
-        $params = (new FileValidate())->post()->goCheck('id');
-        FileLogic::delCate($params);
-        return $this->success('删除成功', [], 1, 1);
+        $validator = (new FileValidate())->post();
+        $body = $this->request->post(false);
+        if (array_key_exists('id', $body)) {
+            return $this->fail('请刷新页面后重新预览删除范围');
+        }
+
+        // 读取原始 JSON 类型，避免请求过滤把布尔值转换成文件夹编号。
+        $folderId = $body['folder_id'] ?? null;
+        if (!is_int($folderId) && !is_string($folderId)) {
+            return $this->fail('请选择要处理的素材文件夹');
+        }
+        $params = $validator->goCheck('delCate');
+        try {
+            $result = FileLogic::delCate([
+                'id' => (int)$params['folder_id'],
+                'mode' => $params['mode'],
+                'version' => $params['version'] ?? '',
+            ]);
+        } catch (\DomainException $exception) {
+            return $this->fail($exception->getMessage());
+        }
+        return $params['mode'] === 'preview' ? $this->data($result) : $this->success('删除成功', [], 1, 1);
     }
 }

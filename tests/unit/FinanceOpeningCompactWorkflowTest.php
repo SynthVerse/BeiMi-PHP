@@ -127,9 +127,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
             ['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
         self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
-        $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
-        self::assertNotFalse($pending,FinanceSetupLogic::getError());
-        $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));
+        $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$review['opening']['version']));
         self::assertNotFalse($active,FinanceSetupLogic::getError());
         self::assertSame('active',$active['status']);
         self::assertCount(2,$active['retired_preparation_records']);
@@ -164,9 +162,7 @@ final class FinanceOpeningCompactWorkflowTest extends TestCase
         $review=FinanceSetupLogic::saveGuideCard($this->command((int)$guide['opening']['version'])+['categories'=>['inventory','payment','receipt','recovery'],'choice'=>'none']);
         self::assertNotFalse($review,FinanceSetupLogic::getError());
         self::assertSame(['completed'=>5,'total'=>5,'pending'=>0],$review['progress']);
-        $pending=FinanceSetupLogic::openingAction('submit',$this->command((int)$review['opening']['version']));
-        self::assertNotFalse($pending,FinanceSetupLogic::getError());
-        $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$pending['version']));
+        $active=FinanceSetupLogic::openingAction('confirm',$this->command((int)$review['opening']['version']));
         self::assertNotFalse($active,FinanceSetupLogic::getError());
         self::assertSame('active',$active['status']);
         self::assertSame(0,Db::name('finance_money_transaction')->where('tenant_id',self::TENANT_ID)->count());

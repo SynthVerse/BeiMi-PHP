@@ -9,7 +9,7 @@ use think\facade\Db;
 /** 直接销售单开单时已收金额保存在原单，赊销部分通过与原单绑定的应收来源办理后续收款。 */
 final class FinanceDirectSaleReceivable
 {
-    public static function sync(int $orderId, ?array $before, ?array $after): void
+    public static function sync(int $orderId, ?array $before, ?array $after, array $payment = []): void
     {
         $unchanged = $before && $after;
         foreach (['customer_id','order_sn','datetimesingle','order_arrears_money','order_pay_money'] as $key) {
@@ -25,7 +25,6 @@ final class FinanceDirectSaleReceivable
                 ->where('subject_id', (int)$before['settlement_customer_id'])->where('order_bill_origin_id', $orderId)
                 ->whereRaw("JSON_UNQUOTE(JSON_EXTRACT(snapshot,'$.direct_sale_id'))=?", [(string)$orderId])->order('id', 'desc')->lock(true)->find();
         }
-        if (!$previous && bccomp((string)$amount, '0', 2) === 0) { return; }
 
         $ledger->lockBook();
         $businessDate = date('Y-m-d', (int)($after['datetimesingle'] ?? $before['datetimesingle']));
@@ -39,6 +38,14 @@ final class FinanceDirectSaleReceivable
             'payload' => FinanceValue::json($snapshot), 'confirmed_result' => '{}', 'created_by' => $actor, 'last_modified_by' => $actor,
             'confirmed_by' => $actor, 'confirmed_at' => $now, 'create_time' => $now, 'update_time' => $now]);
 
+        $subject = (int)$order['settlement_customer_id'];
+        $ledger->add($document, 'revenue', $subject, bcsub((string)($after['order_money'] ?? '0'), (string)($before['order_money'] ?? '0'), 2),
+            $businessDate, $month, 'direct_sale', '', null, $snapshot);
+        if (!$before && $after && bccomp((string)$after['order_pay_money'], '0', 2) > 0) {
+            FinanceAccess::require('finance.receipt.confirm');
+            (new FinanceMoney($tenant, $ledger))->record($document, 'receipt', $payment, 'in', $businessDate,
+                (string)$after['order_pay_money'], $month);
+        }
         if ($previous) {
             $reference = 'n:' . $previous['id'];
             $position = $ledger->source($reference);

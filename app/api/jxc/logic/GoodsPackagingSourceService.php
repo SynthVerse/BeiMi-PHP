@@ -108,7 +108,28 @@ final class GoodsPackagingSourceService
             ->update(['last_stock_flow_id' => self::latestFlow((int)$item['warehouse_id'], (int)$item['sku_id'])]);
     }
 
-    public static function sources(int $warehouse, int $sku): array { return self::peers($warehouse, $sku); }
+    public static function sources(int $warehouse, int $sku): array
+    {
+        $sources = Db::name('goods_packaging_source')->alias('s')
+            ->leftJoin('stock_flow f', 'f.tenant_id=s.tenant_id AND f.id=s.stock_flow_id')
+            ->leftJoin('goods_unit p', 'p.tenant_id=s.tenant_id AND p.id=s.package_unit_id')
+            ->leftJoin('goods_unit b', 'b.tenant_id=s.tenant_id AND b.id=s.base_unit_id')
+            ->where('s.tenant_id', (int)request()->tenantId)->where('s.warehouse_id', $warehouse)->where('s.sku_id', $sku)
+            ->where('s.status', 'verified')->where('s.remaining_package_quantity', '>', 0)
+            ->field('s.*,f.order_sn,p.name AS package_unit_name,b.name AS base_unit_name')->order('s.id')->select()->toArray();
+        foreach ($sources as &$source) {
+            $rule = json_decode($source['rule_snapshot'], true, 512, JSON_THROW_ON_ERROR);
+            $package = $source['package_unit_name'] ?: '包装';
+            $base = $source['base_unit_name'] ?: '库存单位';
+            $source['label'] = implode(' · ', array_filter([
+                $rule['receipt_context']['business_date'] ?? '', $source['order_sn'],
+                '每' . $package . ' ' . (float)$rule['ratio'] . $base,
+                '剩余 ' . (float)$source['remaining_package_quantity'] . $package,
+            ]));
+        }
+        unset($source);
+        return $sources;
+    }
     private static function peers(int $warehouse, int $sku): array
     {
         return Db::name('goods_packaging_source')->where('tenant_id', (int)request()->tenantId)->where('warehouse_id', $warehouse)->where('sku_id', $sku)->order('id')->lock(true)->select()->toArray();

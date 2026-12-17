@@ -93,7 +93,7 @@ class SalesReturnOrderLogic extends BaseLogic
                     $built['order']['order_sn'],
                     '销售退货入库-' . (string)$row['name'],
                     (int)($row['sku_id'] ?? 0),
-                    (int)($row['batch_id'] ?? 0)
+                    (int)($row['batch_id'] ?? 0), (int)($row['original_sales_order_list_id'] ?? 0)
                 );
                 if (!$stockOk) {
                     self::throwFailure('库存入库失败', 'RETURN_STOCK_FAILED');
@@ -231,7 +231,7 @@ class SalesReturnOrderLogic extends BaseLogic
                     $order->order_sn,
                     '销售退货入库-' . (string)$row['name'],
                     (int)($row['sku_id'] ?? 0),
-                    (int)($row['batch_id'] ?? 0)
+                    (int)($row['batch_id'] ?? 0), (int)($row['original_sales_order_list_id'] ?? 0)
                 );
                 if (!$stockOk) {
                     self::throwFailure('库存入库失败', 'RETURN_STOCK_FAILED');

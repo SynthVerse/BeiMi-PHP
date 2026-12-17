@@ -5,8 +5,10 @@ namespace app\api\jxc\controller;
 use app\api\jxc\lists\GoodsArchivedLists;
 use app\api\jxc\lists\GoodsCategoryLists;
 use app\api\jxc\lists\GoodsLists;
+use app\api\jxc\logic\FinanceAccess;
 use app\api\jxc\logic\GoodsCategoryLogic;
 use app\api\jxc\logic\GoodsLogic;
+use app\api\jxc\logic\GoodsOperations;
 use app\api\jxc\logic\GoodsDimensionLogic;
 use app\api\jxc\logic\GoodsSkuLogic;
 use app\api\jxc\logic\GoodsSpecificationLogic;
@@ -68,6 +70,39 @@ class GoodsController extends BaseJxcController
     {
         $params = (new GoodsValidate())->goCheck('detail');
         return $this->data(GoodsLogic::detail($params));
+    }
+
+    public function operations()
+    {
+        try {
+            return $this->data($this->goodsOperations()->summary(
+                $this->request->get('id/d', 0),
+                $this->request->get('warehouse_id/d', 0)
+            ));
+        } catch (\DomainException $error) {
+            return $this->fail($error->getMessage());
+        }
+    }
+
+    public function operationRecords()
+    {
+        try {
+            return $this->data($this->goodsOperations()->records(
+                $this->request->get('id/d', 0),
+                $this->request->get('warehouse_id/d', 0),
+                $this->request->get('kind/s', ''),
+                $this->request->get('page/d', 1),
+                $this->request->get('page_size/d', 5),
+                $this->request->get('sku_id/d', 0)
+            ));
+        } catch (\DomainException $error) {
+            return $this->fail($error->getMessage());
+        }
+    }
+
+    private function goodsOperations(): GoodsOperations
+    {
+        return new GoodsOperations($this->tenantId, FinanceAccess::owner());
     }
 
     public function categories()

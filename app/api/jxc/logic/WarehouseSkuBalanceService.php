@@ -119,12 +119,15 @@ class WarehouseSkuBalanceService
         return $quantity === false ? false : self::change($warehouseId, $skuId, '0.0000', '-' . $quantity);
     }
 
-    public static function releaseWithinTransaction(int $warehouseId, int $skuId, string $quantity)
+    public static function releaseWithinTransaction(int $warehouseId, int $skuId, string $quantity, bool $deliveryRelease = false)
     {
         $quantity = self::normalizeQuantity($quantity);
-        return $quantity === false
-            ? false
-            : self::changeWithinTransaction($warehouseId, $skuId, '0.0000', '-' . $quantity);
+        if ($quantity === false) { return false; }
+        $movement = self::changeWithinTransaction($warehouseId, $skuId, '0.0000', '-' . $quantity);
+        if ($movement !== false && !$deliveryRelease) {
+            NegativeInventoryLogic::autoOffsetWithinTransaction($warehouseId, $skuId, $movement, 0, 'release', '释放预留');
+        }
+        return $movement;
     }
 
     public static function consumeReserved(int $warehouseId, int $skuId, string $quantity)

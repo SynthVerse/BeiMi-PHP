@@ -176,6 +176,9 @@ final class FinanceCustomerReturns
         $cost = new FinanceCostLedger(FinanceAccess::tenant());
         $disposition = self::disposition($input);
         $quantityFacts = FinanceCustomerReturnPricing::facts($source, $input, $quantity);
+        $deliveryItem = (int)($quantityFacts['delivery_item_id'] ?? 0);
+        $source['cost_line_id'] = $deliveryItem ? (int)Db::name('fulfillment_delivery_item')->where('tenant_id', FinanceAccess::tenant())
+            ->where('id', $deliveryItem)->where('sales_order_id', $source['original_sales_order_id'])->where('sku_id', $source['sku_id'])->value('report_item_id') : 0;
         unset($source['delivery_groups']);
         $flow = 0;
         $valuation = ['pending' => true, 'known_cost' => '0.000000', 'allocations' => []];

@@ -28,7 +28,7 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
             ->toArray();
 
         $userIds = array_column($lists, 'id');
-        $storeMap = $this->getCreatedStoreMap($userIds, $lists);
+        $storeMap = $this->getAssociatedStoreMap($userIds);
         $authMap = $userIds
             ? Db::name('user_auth')
                 ->whereIn('user_id', $userIds)
@@ -38,17 +38,20 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
 
         return array_map(function ($item) use ($storeMap, $authMap) {
             $userId = (int)$item['id'];
-            $store = $storeMap[$userId] ?? [];
+            $stores = array_values($storeMap[$userId] ?? []);
+            $store = $stores[0] ?? [];
             $hasStore = !empty($store);
             $isDefaultNickname = $this->isDefaultNickname((string)($item['nickname'] ?? ''), (string)($item['sn'] ?? ''));
 
             $item['display_nickname'] = $isDefaultNickname ? '未授权昵称' : (string)($item['nickname'] ?? '');
             $item['nickname_is_default'] = $isDefaultNickname;
             $item['has_store'] = $hasStore;
-            $item['store_status'] = $hasStore ? 'created' : 'not_created';
-            $item['store_status_text'] = $hasStore ? '已创建' : '未创建';
+            $item['store_status'] = $hasStore ? 'associated' : 'unassociated';
+            $item['store_status_text'] = $hasStore ? '已关联' : '未关联';
             $item['store_id'] = $hasStore ? (int)$store['id'] : 0;
-            $item['tenant_name'] = $hasStore ? (string)$store['name'] : '';
+            $item['associated_stores'] = $stores;
+            $item['tenant_sn'] = $hasStore ? (string)$store['sn'] : '';
+            $item['tenant_name'] = implode('、', array_column($stores, 'name'));
             $item['openid_masked'] = $this->maskOpenid((string)($authMap[$userId] ?? ''));
             return $item;
         }, $lists);
@@ -72,7 +75,7 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
             'account' => '账号',
             'mobile' => '手机号码',
             'channel' => '注册来源',
-            'store_status_text' => '店铺状态',
+            'store_status_text' => '店铺关联状态',
             'store_id' => '店铺ID',
             'tenant_name' => '关联店铺',
             'create_time' => '注册时间',
@@ -92,11 +95,11 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
         if (isset($params['has_store']) && $params['has_store'] !== '') {
             if ((int)$params['has_store'] === 1) {
                 $query->whereIn('id', function ($query) {
-                    $this->buildCreatedStoreUserSubQuery($query);
+                    $this->buildAssociatedStoreUserSubQuery($query);
                 });
             } else {
                 $query->whereNotIn('id', function ($query) {
-                    $this->buildCreatedStoreUserSubQuery($query);
+                    $this->buildAssociatedStoreUserSubQuery($query);
                 });
             }
         }
@@ -104,7 +107,7 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
         return $query;
     }
 
-    private function buildCreatedStoreUserSubQuery($query): void
+    private function buildAssociatedStoreUserSubQuery($query): void
     {
         $query->name('tenant_member')
             ->alias('m')
@@ -118,7 +121,7 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
             ->field('m.user_id');
     }
 
-    private function getCreatedStoreMap(array $userIds, array $lists): array
+    private function getAssociatedStoreMap(array $userIds): array
     {
         if (empty($userIds)) {
             return [];
@@ -134,48 +137,16 @@ class UserLists extends BaseAdminDataLists implements ListsExcelInterface
             ->where('t.disable', 0)
             ->whereNull('t.delete_time')
             ->whereRaw('(`t`.`notes` IS NULL OR `t`.`notes` <> ?)', [self::AUTO_PROVISION_NOTE])
-            ->field('m.user_id,t.id,t.name')
+            ->field('m.user_id,t.id,t.sn,t.name')
             ->order('m.id desc')
             ->select()
             ->toArray();
 
         foreach ($rows as $row) {
             $userId = (int)$row['user_id'];
-            if (!isset($storeMap[$userId])) {
-                $storeMap[$userId] = [
-                    'id' => (int)$row['id'],
-                    'name' => (string)$row['name'],
-                ];
-            }
-        }
-
-        $fallbackTenantIds = [];
-        foreach ($lists as $item) {
-            $userId = (int)$item['id'];
-            $tenantId = (int)($item['tenant_id'] ?? 0);
-            if ($tenantId > 0 && !isset($storeMap[$userId])) {
-                $fallbackTenantIds[$tenantId] = $tenantId;
-            }
-        }
-
-        if (!empty($fallbackTenantIds)) {
-            $tenantMap = Db::name('tenant')
-                ->whereIn('id', array_values($fallbackTenantIds))
-                ->where('disable', 0)
-                ->whereNull('delete_time')
-                ->whereRaw('(`notes` IS NULL OR `notes` <> ?)', [self::AUTO_PROVISION_NOTE])
-                ->column('name', 'id');
-
-            foreach ($lists as $item) {
-                $userId = (int)$item['id'];
-                $tenantId = (int)($item['tenant_id'] ?? 0);
-                if ($tenantId > 0 && !isset($storeMap[$userId]) && isset($tenantMap[$tenantId])) {
-                    $storeMap[$userId] = [
-                        'id' => $tenantId,
-                        'name' => (string)$tenantMap[$tenantId],
-                    ];
-                }
-            }
+            $storeMap[$userId][(int)$row['id']] = [
+                'id' => (int)$row['id'], 'sn' => (string)$row['sn'], 'name' => (string)$row['name'],
+            ];
         }
 
         return $storeMap;

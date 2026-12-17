@@ -191,6 +191,7 @@ class SalesOrderLogic extends BaseLogic
         $tenantId = (int)(request()->tenantId ?? 0);
         if ($tenantId <= 0) { self::setError('租户无效'); return false; }
         $idempotentKey = trim((string)($params['idempotent_key'] ?? ''));
+        $fingerprint = $idempotentKey === '' ? '' : hash('sha256', FinanceValue::json($params));
         if ($ownsTransaction) {
             Db::startTrans();
         }
@@ -209,6 +210,7 @@ class SalesOrderLogic extends BaseLogic
                     ->where('idempotent_key', $idempotentKey)
                     ->find();
                 if ($existing) {
+                    if ($existing->request_fingerprint !== $fingerprint) { throw new BusinessException('相同提交编号对应的销售内容已变化，请核对原单'); }
                     if ($ownsTransaction) {
                         Db::commit();
                     }
@@ -223,13 +225,14 @@ class SalesOrderLogic extends BaseLogic
                 throw new BusinessException(self::getError());
             }
             $now = time();
+            $built['order']['request_fingerprint'] = $fingerprint;
             $built['order']['create_time'] = $now;
             $built['order']['update_time'] = $now;
             $orderId = (int)Db::name('sales_order')->insertGetId($built['order']);
             if ($orderId <= 0) {
                 throw new BusinessException('销售单创建失败');
             }
-            self::replaceGoods($orderId, $built['goods']);
+            $built['goods'] = self::replaceGoods($orderId, $built['goods']);
 
             // === 库存出库 ===
             usort($built['goods'], static fn(array $left, array $right): int =>
@@ -249,7 +252,7 @@ class SalesOrderLogic extends BaseLogic
                         (int)($row['sku_id'] ?? 0),
                         (int)($row['batch_id'] ?? 0)
                     )
-                    : StockService::outbound(
+                    : StockService::outboundDirectSale(
                         (int)$built['order']['warehouse_id'],
                         (int)$row['goods_id'],
                         $quantity,
@@ -258,14 +261,14 @@ class SalesOrderLogic extends BaseLogic
                         $built['order']['order_sn'],
                         '',
                         (int)($row['sku_id'] ?? 0),
-                        (int)($row['batch_id'] ?? 0)
+                        (int)($row['batch_id'] ?? 0), (int)$row['id'], date('Y-m-d', (int)$built['order']['datetimesingle'])
                     );
                 if (!$issued) { throw new BusinessException('库存处理失败'); }
             }
 
             $arrearsMoney = (string)$built['order']['order_arrears_money'];
             if ($financeActive && !self::isCustomerReportSource($built['order'])) {
-                FinanceDirectSaleReceivable::sync($orderId, null, $built['order']);
+                FinanceDirectSaleReceivable::sync($orderId, null, $built['order'], $params);
             } elseif (!$financeActive && bccomp($arrearsMoney, '0', 2) > 0) {
                 if (!FinanceService::addReceivable(
                     (int)$built['order']['customer_id'],
@@ -372,14 +375,14 @@ class SalesOrderLogic extends BaseLogic
             if (!FinanceService::rollbackReceivable((int)$order->id, 'sales')) { throw new BusinessException('应收回滚失败'); }
 
             $order->save($built['order']);
-            self::replaceGoods((int)$order->id, $built['goods']);
+            $built['goods'] = self::replaceGoods((int)$order->id, $built['goods']);
 
             // === 重新出库 ===
             usort($built['goods'], static fn(array $left, array $right): int =>
                 [(int)$left['sku_id'], (int)$left['goods_id']] <=> [(int)$right['sku_id'], (int)$right['goods_id']]
             );
             foreach ($built['goods'] as $row) {
-                if (!StockService::outbound(
+                if (!StockService::outboundDirectSale(
                     (int)$built['order']['warehouse_id'],
                     (int)$row['goods_id'],
                     (string)($row['base_quantity'] ?? $row['number']),
@@ -388,7 +391,7 @@ class SalesOrderLogic extends BaseLogic
                     $order->order_sn,
                     '',
                     (int)($row['sku_id'] ?? 0),
-                    (int)($row['batch_id'] ?? 0)
+                    (int)($row['batch_id'] ?? 0), (int)$row['id'], date('Y-m-d', (int)$built['order']['datetimesingle'])
                 )) { throw new BusinessException('库存处理失败'); }
             }
 
@@ -513,8 +516,11 @@ class SalesOrderLogic extends BaseLogic
         if ($customer->isEmpty() || (int)$customer->is_disabled === 1) {
             throw new \DomainException('客户不存在或已停用');
         }
+        $active = FinanceIntegration::active();
+        $accounts = $active && FinanceAccess::has('finance.receipt.confirm')
+            ? Db::name('finance_account')->where('tenant_id', $tenant)->where('is_enabled', 1)->order('id')->field('id,name')->select()->toArray() : [];
         return [
-            'tenant_id' => $tenant,
+            'tenant_id' => $tenant, 'finance_active' => $active, 'receipt_accounts' => $accounts,
             'precision_rules' => FinanceSalesPrecision::rules((int)($customer->parent_id ?: $customer->id)),
             'can_override_precision' => FinanceAccess::has('finance.sales.precision_override'),
         ];
@@ -809,19 +815,20 @@ class SalesOrderLogic extends BaseLogic
         return $rows;
     }
 
-    protected static function replaceGoods(int $orderId, array $rows): void
+    protected static function replaceGoods(int $orderId, array $rows): array
     {
         OrderGoods::where('order_id', $orderId)
             ->where('order_type', self::ORDER_TYPE)
             ->where('tenant_id', (int)(request()->tenantId ?? 0))
             ->delete();
 
-        foreach ($rows as $row) {
+        foreach ($rows as $index => $row) {
             $row['order_id'] = $orderId;
             $row['create_time'] = time();
             $row['update_time'] = $row['create_time'];
-            Db::name('order_goods')->insert($row);
+            $rows[$index]['id'] = (int)Db::name('order_goods')->insertGetId($row);
         }
+        return $rows;
     }
 
     protected static function resolveWarehouse(mixed $warehouseId): ?Warehouse

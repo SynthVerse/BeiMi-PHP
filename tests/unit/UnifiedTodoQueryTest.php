@@ -274,8 +274,10 @@ final class UnifiedTodoQueryTest extends TestCase
         self::assertSame([], array_values(array_filter($hidden['items'], static fn(array $item): bool => ($item['source']['code'] ?? '') === 'S25')));
         $this->prepareCustomerReportRequestContext();
         $pending = \app\api\jxc\logic\FinanceBusinessLogic::action('submit', ['id' => $draft['id'], 'expected_version' => $draft['version'], 'expected_tenant_id' => self::TENANT_ID, 'idempotency_key' => 'continue-handoff-submit-01']);
-        self::assertNotFalse($pending, \app\api\jxc\logic\FinanceBusinessLogic::getError());
-        self::assertSame(0, $pending['resume_requested']);
+        self::assertFalse($pending, '旧版命令不能将当前草稿变为待确认');
+        // 已经在旧客户端提交的资料，仍由有权限的经办人完成。
+        Db::name('finance_document')->where('tenant_id', self::TENANT_ID)->where('id', $draft['id'])
+            ->update(['status' => 'pending', 'resume_requested' => 0, 'version' => (int)$draft['version'] + 1]);
         $items = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100])['items'];
         self::assertSame([], array_values(array_filter($items, static fn(array $item): bool => ($item['source']['code'] ?? '') === 'S25')));
         self::assertCount(1, array_values(array_filter($items, static fn(array $item): bool => ($item['source']['code'] ?? '') === 'S05' && $item['target']['params']['id'] === $draft['id'])));
@@ -699,26 +701,40 @@ final class UnifiedTodoQueryTest extends TestCase
 
     public function test_negative_inventory_todo_uses_open_closed_state_and_disappears_after_processing(): void
     {
-        $openAttribution = 980001;
-        $closedAttribution = 980002;
-        foreach ([[$openAttribution, 'open'], [$closedAttribution, 'closed']] as [$attributionId, $status]) {
-            Db::name('negative_inventory_todo')->insert([
-                'tenant_id' => self::TENANT_ID, 'attribution_id' => $attributionId, 'status' => $status,
-                'severity' => 'red', 'assignee_scope' => 'highest_privilege', 'resolved_by' => 0,
-                'resolved_time' => 0, 'create_time' => time(), 'update_time' => time(),
-            ]);
+        Db::startTrans();
+        try {
+            $goodsId = $this->createCustomerReportGoods('待处理差额商品', 'NEGATIVE-TODO-LIFECYCLE', '斤');
+            $warehouseId = $this->createCustomerReportWarehouse('待处理差额仓库');
+            $skuId = $this->customerReportSkuId($goodsId);
+            $attributionIds = [];
+            $todoIds = [];
+            foreach (['open', 'closed'] as $status) {
+                $attributionIds[$status] = (int)Db::name('negative_inventory_attribution')->insertGetId([
+                    'tenant_id' => self::TENANT_ID, 'goods_id' => $goodsId, 'sku_id' => $skuId,
+                    'warehouse_id' => $warehouseId, 'delivery_item_id' => null, 'negative_qty' => '1.0000',
+                    'remaining_qty' => $status === 'open' ? '1.0000' : '0.0000',
+                    'resolution_status' => $status === 'open' ? 'open' : 'resolved', 'occurred_time' => time(),
+                ]);
+                $todoIds[$status] = (int)Db::name('negative_inventory_todo')->insertGetId([
+                    'tenant_id' => self::TENANT_ID, 'attribution_id' => $attributionIds[$status], 'status' => $status,
+                    'severity' => 'red', 'assignee_scope' => 'highest_privilege', 'resolved_by' => 0,
+                    'resolved_time' => 0, 'create_time' => time(), 'update_time' => time(),
+                ]);
+            }
+
+            $before = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
+            self::assertNotFalse($before, TodoQueryLogic::getError());
+            self::assertContains('negative-inventory:' . $todoIds['open'], array_column($before['items'], 'key'));
+            self::assertNotContains('negative-inventory:' . $todoIds['closed'], array_column($before['items'], 'key'));
+
+            Db::name('negative_inventory_todo')->where('tenant_id', self::TENANT_ID)
+                ->where('attribution_id', $attributionIds['open'])->update(['status' => 'closed', 'resolved_by' => self::ADMIN_ID, 'resolved_time' => time()]);
+            $after = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
+            self::assertNotFalse($after, TodoQueryLogic::getError());
+            self::assertSame([], array_values(array_filter($after['items'], static fn(array $item): bool => $item['kind'] === 'negative_inventory_todo')));
+        } finally {
+            Db::rollback();
         }
-
-        $before = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
-        self::assertNotFalse($before, TodoQueryLogic::getError());
-        self::assertContains('negative-inventory:' . Db::name('negative_inventory_todo')->where('attribution_id', $openAttribution)->value('id'), array_column($before['items'], 'key'));
-        self::assertNotContains('negative-inventory:' . Db::name('negative_inventory_todo')->where('attribution_id', $closedAttribution)->value('id'), array_column($before['items'], 'key'));
-
-        Db::name('negative_inventory_todo')->where('tenant_id', self::TENANT_ID)
-            ->where('attribution_id', $openAttribution)->update(['status' => 'closed', 'resolved_by' => self::ADMIN_ID, 'resolved_time' => time()]);
-        $after = TodoQueryLogic::lists(['branch' => 'finance', 'page_size' => 100]);
-        self::assertNotFalse($after, TodoQueryLogic::getError());
-        self::assertSame([], array_values(array_filter($after['items'], static fn(array $item): bool => $item['kind'] === 'negative_inventory_todo')));
     }
 
     public function test_pending_inventory_count_uses_result_document_and_is_deduplicated_across_sources_and_pages(): void

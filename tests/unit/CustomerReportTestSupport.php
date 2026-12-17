@@ -305,6 +305,7 @@ SQL;
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260818_000002_fulfillment_paper_control.sql')));
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260818_000003_self_delivery_negative_inventory.sql')));
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20261215_000001_negative_inventory_source_type.sql')));
+        $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20261216_000003_negative_inventory_cost_review.sql')));
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260819_000001_line_vehicle_trip.sql')));
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260819_000002_delivery_variants.sql')));
         $this->runStatements($this->prepareMigration((string)file_get_contents($root . '/database/migrations/20260819_000003_sales_settlement_versions.sql')));
@@ -384,15 +385,16 @@ SQL;
 
     protected function createCustomerReportGoods(string $name, string $code, string $unit = '件'): int
     {
+        $unitId = $this->createCustomerReportUnit($unit);
         $goodsId = (int)Db::name('goods')->insertGetId([
             'tenant_id' => self::TENANT_ID, 'name' => $name,
             'normalized_name' => GoodsAliasService::normalize($name),
             'product_code' => $code . '-' . uniqid(),
-            'units' => $unit, 'unit_id' => 0, 'price' => '1.00', 'cost' => '1.00', 'stock' => '0.0000',
+            'units' => $unit, 'unit_id' => $unitId, 'price' => '1.00', 'cost' => '1.00', 'stock' => '0.0000',
             'category_id' => 0, 'is_disabled' => 0, 'is_archived' => 0,
             'create_time' => time(), 'update_time' => time(),
         ]);
-        GoodsBaseSkuService::ensure(self::TENANT_ID, $goodsId, $name, 0, $unit);
+        GoodsBaseSkuService::ensure(self::TENANT_ID, $goodsId, $name, $unitId, $unit);
         return $goodsId;
     }
 
@@ -471,8 +473,8 @@ SQL;
             'items' => [[
                 'goods_id' => $goodsId,
                 'warehouse_id' => $warehouseId,
-                'unit_id' => 0,
-                'unit_name' => '件',
+                'unit_id' => (int)Db::name('goods')->where('tenant_id', self::TENANT_ID)->where('id', $goodsId)->value('unit_id'),
+                'unit_name' => (string)Db::name('goods')->where('tenant_id', self::TENANT_ID)->where('id', $goodsId)->value('units'),
                 'order_qty' => $quantity,
                 'piece_weight_confirmed' => 1,
                 'piece_weight_min' => '1.00',
@@ -519,6 +521,7 @@ SQL;
             ->order('id')->select()->toArray();
         self::assertCount(count($itemWeights), $groups, '测试夹具中每条明细必须保留一个加工分组');
         $weighted = CustomerReportLogic::saveProcessingWeights([
+            'idempotency_key' => 'weight-test-' . uniqid(),
             'id' => (int)$report['id'],
             'version' => (int)Db::name('customer_report')->where('tenant_id', self::TENANT_ID)->where('id', (int)$report['id'])->value('version'),
             'groups' => array_map(static fn(array $group): array => [

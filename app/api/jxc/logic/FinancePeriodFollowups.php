@@ -116,6 +116,11 @@ final class FinancePeriodFollowups
                 $partial = !$resolved && bccomp($remaining, $details['remaining_quantity'] ?? $details['quantity'], 4) < 0;
                 $evidence = self::records('finance_inventory_loss_resolution', 'incident_document_id', $incident);
             }
+        } elseif ($item['category'] === 'cost_pending' && str_starts_with($item['reference'], 'negative:')) {
+            $row = Db::name('negative_inventory_attribution')->where('tenant_id', $tenant)->where('id', (int)$details['attribution_id'])->find();
+            $resolved = $row && $row['cost_status'] === 'confirmed';
+            if ($resolved) { $evidence = Db::name('negative_inventory_action')->where('tenant_id', $tenant)->where('attribution_id', $row['id'])
+                ->order('id', 'desc')->limit(1)->select()->toArray(); }
         } elseif ($item['category'] === 'cost_pending' && str_starts_with($item['reference'], 'shortage:')) {
             $references = self::costReferences($details); $scope = ['tenant_id' => $tenant, 'warehouse_id' => $details['warehouse_id'], 'sku_id' => $details['sku_id']];
             $remaining = (string)Db::name('finance_cost_shortage')->where($scope)->whereIn('reference', $references)->sum('quantity');

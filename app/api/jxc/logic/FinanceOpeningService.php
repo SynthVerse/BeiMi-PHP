@@ -28,6 +28,12 @@ final class FinanceOpeningService
         $book = $this->book();
         if ($book['status'] === 'active') {
             $snapshot = FinanceOpeningContract::snapshot(json_decode($book['confirmed_snapshot'], true, 512, JSON_THROW_ON_ERROR), false);
+            if (!isset($snapshot['status'])) {
+                $activation = Db::name('finance_preparation')->where('tenant_id', $this->tenantId)->value('activation_date');
+                $snapshot += ['status' => 'active', 'tenant_id' => $this->tenantId, 'version' => (int)$book['version'],
+                    'activation_date' => $activation, 'activation_available' => true, 'confirmed_at' => (int)$book['confirmed_at']];
+                $snapshot['guide'] = FinanceValue::decode($book['reviews'])['_guide'] ?? [];
+            }
             // 当前来源关系属于派生投影，不能重写已确认的历史事实。
             $snapshot['items'] = $this->withSourceBindings($snapshot['items']);
             $snapshot['editor_drafts'] = $this->withEditorSourceBindings($snapshot['editor_drafts'] ?? []);
@@ -312,30 +318,21 @@ final class FinanceOpeningService
                 $book['reviews'] = self::json($reviews);
                 break;
             case 'submit':
-                if (($before['guide']['mode'] ?? '') === 'carryover') { $this->requireGuideReady($before); }
-                $this->requireReady($before);
-                $book['status'] = 'pending';
-                $book['submitted_hash'] = $this->basisHash($before);
-                if (($before['guide']['mode'] ?? '') === 'carryover' && !$operating) {
-                    $reviews = json_decode($book['reviews'], true, 512, JSON_THROW_ON_ERROR);
-                    $reviews['_guide']['submitted_business_basis'] = (new FinanceOpeningGuide($this->tenantId))->businessBasis();
-                    $book['reviews'] = self::json($reviews);
-                }
-                break;
+                throw new \DomainException('请由店主在期初汇总中保存并启用记账');
             case 'reopen':
                 if ($book['status'] !== 'pending') { throw new \DomainException('只有待确认资料可以退回草稿'); }
                 $book['status'] = 'draft'; $book['submitted_hash'] = '';
                 break;
             case 'confirm':
-                if ($book['status'] !== 'pending') { throw new \DomainException('请先提交期初资料，再确认启用'); }
+                if (!in_array($book['status'], ['draft', 'pending'], true)) { throw new \DomainException('当前记账起点已启用'); }
                 $this->requireReady($before);
                 if (!$before['activation_available']) { throw new \DomainException('该门店尚未完成财务链路与迁移验收，暂不能正式启用'); }
-                if (!hash_equals($book['submitted_hash'], $this->basisHash($before))) {
+                if ($book['status'] === 'pending' && !hash_equals($book['submitted_hash'], $this->basisHash($before))) {
                     throw new \DomainException('待确认的日期、账户或来源已变化，请退回草稿重新核对提交');
                 }
                 if (($before['guide']['mode'] ?? '') === 'carryover') {
                     $this->requireGuideReady($before);
-                    if (!$operating && !hash_equals((string)($before['guide']['submitted_business_basis'] ?? ''), (new FinanceOpeningGuide($this->tenantId))->businessBasis())) { throw new \DomainException('准备期间经营资料已变化，请退回草稿重新核对后再启用'); }
+                    if ($book['status'] === 'pending' && !$operating && !hash_equals((string)($before['guide']['submitted_business_basis'] ?? ''), (new FinanceOpeningGuide($this->tenantId))->businessBasis())) { throw new \DomainException('准备期间经营资料已变化，请退回草稿重新核对后再启用'); }
                 }
                 foreach ($before['items'] as &$item) {
                     if ($operating && Db::name('finance_opening_source')->where(['tenant_id'=>$this->tenantId,'opening_item_id'=>$item['id']])->count()) { continue; }

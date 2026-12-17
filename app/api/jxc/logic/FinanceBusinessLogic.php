@@ -125,13 +125,16 @@ final class FinanceBusinessLogic extends BaseLogic
                     if ($result['type'] === 'sales_batch' && $result['status'] === 'confirmed' && FinanceAccess::has('settlement.view')) { $result['output'] = FinanceSalesOutput::document(['id' => $result['id']]) + ['offline_generation_allowed' => true]; }
                     return $result;
                 }
+                if (in_array($action, ['prepare', 'submit'], true)) {
+                    throw FinanceBusinessException::classified('请使用新版页面保存草稿或直接登记本笔业务', 'FINANCE_ACTION_FORBIDDEN');
+                }
                 $document = $id ? Db::name('finance_document')->where('tenant_id', $tenantId)->where('id', $id)->find() : null;
                 if ($id && !$document) { throw new \DomainException('单据不存在或不属于当前门店'); }
                 $type = $document['type'] ?? FinanceValue::text($params['type'] ?? '', 40);
                 FinanceDocumentPolicy::authorize($type, in_array($action, ['confirm', 'record', 'correct', 'reverse_duplicate', 'reverse'], true));
                 if ($action === 'reminder_off' || ($action === 'save' && !empty($params['continue_later']))) { FinanceAccess::require(FinanceDocumentPolicy::TYPES[$type]['prepare']); }
                 if ($document && (int)$document['version'] !== $version) { throw FinanceBusinessException::classified('草稿已被修改，请核对最新版本', 'FINANCE_VERSION_CONFLICT'); }
-                if (!$document && ($version !== 0 || !in_array($action, ['save', 'prepare', 'record'], true))) { throw new \DomainException('请先保存有效草稿'); }
+                if (!$document && ($version !== 0 || !in_array($action, ['save', 'record'], true))) { throw new \DomainException('请先保存有效草稿'); }
                 $original = in_array($action, ['correct', 'reverse_duplicate', 'reverse'], true) ? $document : null;
                 if ($original && $original['status'] !== 'confirmed') { throw new \DomainException('仅已确认记录可关联更正'); }
                 if ($original && $action === 'correct' && isset($params['payload']['replacement_type'])) {
@@ -139,7 +142,7 @@ final class FinanceBusinessLogic extends BaseLogic
                 }
                 if ($document && $document['status'] === 'confirmed' && !$original) { throw new \DomainException('已确认单据不可覆盖或删除，请使用关联更正'); }
                 if ($original) { $document = null; }
-                if (in_array($action, ['save', 'prepare', 'record', 'correct', 'reverse_duplicate', 'reverse'], true)) {
+                if (in_array($action, ['save', 'record', 'correct', 'reverse_duplicate', 'reverse'], true)) {
                     if ($document && $document['status'] !== 'draft') { throw new \DomainException('请先退回草稿再修改'); }
                     $payload = in_array($action, ['reverse_duplicate', 'reverse'], true) ? FinanceValue::decode($original['payload']) : ($params['payload'] ?? null);
                     if (is_array($payload)) { $payload = FinanceCustomerReturnRefunds::input($type, FinanceCustomerReturns::input($type, FinanceInventoryCounts::input($type, $payload))); }
@@ -152,20 +155,22 @@ final class FinanceBusinessLogic extends BaseLogic
                 } elseif ($action === 'reminder_off') {
                     if ($document['status'] !== 'draft') { throw new \DomainException('仅可撤销草稿的继续填写提醒，不能隐藏待确认业务'); }
                     $document['resume_requested'] = 0;
-                } elseif ($action === 'submit') {
-                    if ($document['status'] !== 'draft') { throw new \DomainException('只有草稿可以提交'); }
-                    if ($type === 'purchase_return_actual') { self::requirePendingReturnSource($type, $action, FinanceValue::decode($document['payload'])); }
-                    $document['status'] = 'pending';
                 } elseif ($action === 'reopen') {
                     if ($document['status'] !== 'pending') { throw new \DomainException('只有待确认单据可以退回草稿'); }
                     $document['status'] = 'draft';
                 }
                 if (in_array($action, ['record', 'confirm', 'correct'], true)) { FinanceBusinessValidation::validate($type, $action, FinanceValue::decode($document['payload']), $tenantId); }
+                $postsToLedger = in_array($action, ['confirm', 'record', 'correct', 'reverse_duplicate', 'reverse'], true);
+                if ($postsToLedger) {
+                    $ledger = new FinanceLedger($tenantId);
+                    $ledger->lockBook();
+                } elseif (!$id && $action === 'save') {
+                    FinanceIntegration::lockOperatingBook($tenantId);
+                }
                 if (!$id || $original) { $document['id'] = (int)Db::name('finance_document')->insertGetId($document + ['version' => 1, 'last_modified_by' => FinanceValue::json(FinanceAccess::actor()), 'update_time' => time()]); }
                 FinanceInventoryCounts::prepare($document, $action);
-                if (in_array($action, ['confirm', 'record', 'correct', 'reverse_duplicate', 'reverse'], true)) {
+                if ($postsToLedger) {
                     if ($document['status'] !== 'pending') { throw new \DomainException('请先提交草稿再确认'); }
-                    $ledger = new FinanceLedger($tenantId); $ledger->lockBook();
                     $affectedCustomers = [];
                     foreach ([$document, $original] as $affected) {
                         if (!$affected || (FinanceDocumentPolicy::TYPES[$affected['type']]['subject'] ?? '') !== 'customer') { continue; }

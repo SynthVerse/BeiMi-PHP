@@ -39,17 +39,25 @@ class TenantRecycleLists extends BaseAdminDataLists implements ListsExcelInterfa
             ->toArray();
 
         $userCounts = $this->getUserCounts(array_column($lists, 'id'));
+        $accounts = $lists ? Db::name('tenant_admin')->whereIn('tenant_id', array_column($lists, 'id'))
+            ->whereNull('delete_time')->field('tenant_id, COUNT(*) AS total, SUM(CASE WHEN disable_before_recycle = 0 THEN 1 ELSE 0 END) AS enabled')
+            ->group('tenant_id')->select()->toArray() : [];
+        $accountCounts = array_column($accounts, null, 'tenant_id');
         $domain = TenantLists::getRootDmain(request()->domain());
 
-        return array_map(function ($item) use ($domain, $userCounts) {
+        return array_map(function ($item) use ($domain, $userCounts, $accountCounts) {
             $httpPrefix = TenantLists::checkHttp() ? 'https://' : 'http://';
             $item['default_domain'] = $httpPrefix . $item['sn'] . '.' . $domain . '/admin/';
             $item['domain'] = (int)$item['domain_alias_enable'] === 0 && !empty($item['domain_alias'])
                 ? $httpPrefix . $item['domain_alias'] . '/admin/'
                 : $item['default_domain'];
-            $item['expired_time'] = empty($item['expired_time']) ? '-' : date('Y-m-d', (int)$item['expired_time']);
+            $item['expires_at'] = (int)$item['expired_time'];
+            $item['expired_time'] = \app\platformapi\logic\tenant\TenantExpiry::lastDay($item['expires_at']);
             $item['delete_time'] = empty($item['delete_time']) ? '-' : date('Y-m-d H:i:s', (int)$item['delete_time']);
             $item['users_count'] = (int)($userCounts[(int)$item['id']] ?? 0);
+            $counts = $accountCounts[$item['id']] ?? [];
+            $item['restore_admin_count'] = (int)($counts['enabled'] ?? 0);
+            $item['disabled_admin_count'] = (int)($counts['total'] ?? 0) - $item['restore_admin_count'];
             return $item;
         }, $lists);
     }

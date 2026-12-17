@@ -27,7 +27,7 @@ final class TodoSourceRegistry
             'S17' => self::source('待认领到账与资金事实核实', 'unclaimed_funds', '已核实资金仍有未认领余额', '余额归零', '当前可用认领类型的准备权限', 'unclaimed_fund:{source}', '实际到账日', 'unclaimed_fund'),
             'S18' => self::source('在途资金核对', 'fund_reconciliations', '已到核对月份且在途资金尚未核实', '最新核对结论正常', '门店最高权限', 'transit-reconcile:{identity}:{month}', '核对月份末', 'transit_reconciliation'),
             'S19' => self::source('开放的对账异议', 'statement_disputes', '异议开放且账内事实未核实', '异议解决', '客户应收或供应商应付查看权限', 'statement-dispute:{kind}:{id}', '异议发生日期', 'statement_dispute'),
-            'S20' => self::source('财务启用整体流程', 'finance_activation', '处于可推进的准备/待确认阶段', '账套正式启用', 'finance.opening.prepare 或最高权限', 'finance-activation:{tenant}', '启用日期', 'finance_activation'),
+            'S20' => self::source('已付旧款待关联', 'finance_history_payments', '真实旧款支付仍有尚未匹配的金额', '关联同一供应商的旧欠款后余额归零', '本店店主', 'history-payment:{source}', '实际付款日', 'finance_history'),
             'S21' => self::source('月结步骤与历史遗留', 'finance_periods', '首个可处理未结月份或历史遗留未结案', '月结完成或遗留证据结案', '门店最高权限', 'finance-period 或实时来源规范键', '月份末/原月份', 'finance_period'),
             'S22' => self::source('持久化打印结果恢复核实', 'print_recovery', '服务端持久化打印尝试仍待核实', '回执核实完成', 'settlement.view 或 settlement.bill', 'finance-print:{id}', '打印发生日期', 'print_recovery'),
             'S23' => self::source('其他人工待处理来源审计', 'coverage_audit', '满足 R07 但未登记的候选', '完成控制器、状态与页面提示全量核查并登记结论', '按新增来源实际动作权限', 'coverage-audit:{candidate}', '按新增来源规则', '先登记再接入', '审计控制项本身不产生运行时待办'),

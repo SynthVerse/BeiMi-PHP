@@ -24,11 +24,12 @@ class StockService
         string $orderSn,
         string $remark = '',
         int $skuId = 0,
-        int $batchId = 0
+        int $batchId = 0,
+        int $returnLine = 0
     ): bool {
         for ($attempt = 0; $attempt < 3; $attempt++) {
             try {
-                return Db::transaction(static function () use ($warehouseId, $goodsId, $quantity, $orderId, $orderType, $orderSn, $remark, $skuId, $batchId) {
+                return Db::transaction(static function () use ($warehouseId, $goodsId, $quantity, $orderId, $orderType, $orderSn, $remark, $skuId, $batchId, $returnLine) {
                     FinanceIntegration::lock();
                     $movement = WarehouseSkuBalanceService::inboundWithinTransaction($warehouseId, $skuId, $quantity);
                     if ($movement === false) {
@@ -58,7 +59,7 @@ class StockService
                         'flow_type' => StockFlow::FLOW_IN,
                         'quantity' => $quantity,
                         'remark' => $remark ?: '入库-' . $orderType,
-                    ], $movement);
+                    ], $movement, ['cost_line_id' => $returnLine]);
 
                     NegativeInventoryLogic::autoOffsetWithinTransaction(
                         $warehouseId,
@@ -109,7 +110,7 @@ class StockService
 
     /** 财务到货入口；调用方持有财务单据事务，不在这里另开事务。 */
     public static function inboundFinancePurchaseWithinTransaction(int $warehouseId, int $goodsId, int $skuId, string $quantity,
-        int $documentId, int $arrivalLineId, string $date, ?string $amount, array $basis): int
+        int $documentId, int $arrivalLineId, string $date, ?string $amount, array $basis, ?array $negative = null): int
     {
         FinanceIntegration::lock();
         $movement = WarehouseSkuBalanceService::inboundWithinTransaction($warehouseId, $skuId, $quantity);
@@ -118,8 +119,8 @@ class StockService
         $flow = self::writeFlow(['warehouse_id' => $warehouseId, 'goods_id' => $goodsId, 'sku_id' => $skuId, 'batch_id' => 0,
             'order_id' => $documentId, 'order_type' => 'finance_purchase_arrival', 'order_sn' => $sn, 'flow_type' => StockFlow::FLOW_IN,
             'quantity' => $quantity, 'remark' => '采购实际到货'], $movement,
-            ['origin' => 'purchase-arrival:' . $arrivalLineId, 'business_date' => $date, 'document_id' => $documentId, 'amount' => $amount, 'cost_basis' => $basis]);
-        NegativeInventoryLogic::autoOffsetWithinTransaction($warehouseId, $skuId, $movement, $documentId, 'finance_purchase_arrival', $sn);
+            ['origin' => 'purchase-arrival:' . $arrivalLineId, 'business_date' => $date, 'document_id' => $documentId, 'amount' => $amount, 'cost_basis' => $basis, 'negative_destination' => $negative['destination'] ?? null]);
+        if ($negative === null) { NegativeInventoryLogic::autoOffsetWithinTransaction($warehouseId, $skuId, $movement, $documentId, 'finance_purchase_arrival', $sn); }
         return $flow;
     }
 
@@ -230,7 +231,7 @@ class StockService
             'flow_type' => StockFlow::FLOW_IN,
             'quantity' => $quantity,
             'remark' => '销售单实际交付重量录入更正-减少实重',
-        ], $movement);
+        ], $movement, ['cost_line_id' => $sourceLineId]);
         NegativeInventoryLogic::autoOffsetDeliveryCorrectionWithinTransaction(
             $warehouseId,
             $skuId,
@@ -246,6 +247,18 @@ class StockService
     /**
      * 出库操作。仓库可用量不足时拒绝，不能再写出负库存。
      */
+    public static function outboundDirectSale(int $warehouse, int $goods, string $quantity, int $order,
+        string $type, string $sn, string $remark, int $sku, int $batch, int $line, string $date): bool
+    {
+        $movement = WarehouseSkuBalanceService::deliverAttributedWithinTransaction($warehouse, $sku, $quantity, '0');
+        if ($movement === false) { return false; }
+        self::writeFlow(['warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'batch_id' => $batch,
+            'order_id' => $order, 'order_type' => $type, 'order_sn' => $sn, 'flow_type' => StockFlow::FLOW_OUT,
+            'quantity' => $quantity, 'remark' => $remark ?: '销售出库'], $movement, ['business_date' => $date, 'cost_line_id' => $line]);
+        NegativeInventoryLogic::directSale($warehouse, $goods, $sku, $movement, $date, $order, $line);
+        return true;
+    }
+
     public static function outbound(
         int $warehouseId,
         int $goodsId,
@@ -345,7 +358,8 @@ class StockService
         string $reservationQuantity,
         int $salesOrderId,
         string $salesOrderSn,
-        int $deliveryEventId
+        int $deliveryEventId,
+        int $costLine = 0
     ): array|false {
         FinanceIntegration::lock();
         $movement = WarehouseSkuBalanceService::deliverAttributedWithinTransaction(
@@ -368,7 +382,7 @@ class StockService
             'flow_type' => StockFlow::FLOW_OUT,
             'quantity' => $actualQuantity,
             'remark' => '实际交付出库-事件' . $deliveryEventId,
-        ], $movement, ['delivery_event_id' => $deliveryEventId]);
+        ], $movement, ['delivery_event_id' => $deliveryEventId, 'cost_line_id' => $costLine]);
         NegativeInventoryLogic::autoOffsetDeliveryReleaseWithinTransaction(
             $warehouseId,
             $skuId,
@@ -387,7 +401,8 @@ class StockService
         int $skuId,
         string $lossQuantity,
         string $reservationQuantity,
-        int $deliveryEventId
+        int $deliveryEventId,
+        int $costLine = 0
     ): array|false {
         FinanceIntegration::lock();
         $movement = WarehouseSkuBalanceService::deliverAttributedWithinTransaction(
@@ -410,7 +425,7 @@ class StockService
             'flow_type' => StockFlow::FLOW_OUT,
             'quantity' => $lossQuantity,
             'remark' => '运输损耗出库-交付事件' . $deliveryEventId,
-        ], $movement, ['delivery_event_id' => $deliveryEventId]);
+        ], $movement, ['delivery_event_id' => $deliveryEventId, 'cost_line_id' => $costLine]);
         NegativeInventoryLogic::autoOffsetDeliveryReleaseWithinTransaction(
             $warehouseId,
             $skuId,
@@ -431,7 +446,7 @@ class StockService
         string $salesOrderSn,
         int $deliveryEventId
     ): array|false {
-        $movement = WarehouseSkuBalanceService::releaseWithinTransaction($warehouseId, $skuId, $quantity);
+        $movement = WarehouseSkuBalanceService::releaseWithinTransaction($warehouseId, $skuId, $quantity, true);
         if ($movement === false) {
             return false;
         }
@@ -455,7 +470,8 @@ class StockService
         int $attributionId,
         string $actionType,
         string $reason,
-        ?string $confirmedAmount = null
+        ?string $confirmedAmount = null,
+        string|array|null $destination = null
     ): array|false {
         FinanceIntegration::lock();
         $movement = WarehouseSkuBalanceService::inboundWithinTransaction($warehouseId, $skuId, $quantity);
@@ -473,7 +489,24 @@ class StockService
             'flow_type' => StockFlow::FLOW_IN,
             'quantity' => $quantity,
             'remark' => $actionType . '-' . $reason,
-        ], $movement, ['amount' => $confirmedAmount, 'cost_basis' => $actionType . '：' . $reason]);
+        ], $movement, ['negative_destination' => $destination, 'amount' => $confirmedAmount, 'cost_basis' => $actionType . '：' . $reason]);
+        return $movement;
+    }
+
+    /** 更正使用前实物，成本由历史来源统一重放。 */
+    public static function historyInventoryWithinTransaction(int $warehouse, int $goods, int $sku, string $delta, int $record, string $remark): array
+    {
+        $increase = bccomp($delta, '0', 4) > 0;
+        $quantity = ltrim($delta, '-');
+        $movement = $increase ? WarehouseSkuBalanceService::inboundWithinTransaction($warehouse, $sku, $quantity)
+            : WarehouseSkuBalanceService::outboundWithinTransaction($warehouse, $sku, $quantity);
+        if ($movement === false) {
+            throw new \DomainException('库存已变化，无法按这次数量更正，请重新核对');
+        }
+        self::writeFlow(['warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku, 'batch_id' => 0,
+            'order_id' => $record, 'order_type' => FinanceHistoryStock::FLOW, 'order_sn' => 'HIS-' . $record,
+            'flow_type' => $increase ? StockFlow::FLOW_IN : StockFlow::FLOW_OUT, 'quantity' => $quantity,
+            'remark' => mb_substr($remark, 0, 255)], $movement);
         return $movement;
     }
 
@@ -517,6 +550,7 @@ class StockService
                     'remark' => $remark ?: '调拨入库-' . $orderType,
                 ], $movements['inbound'], ['paired_transfer' => true]);
                 FinanceStockCosts::transferWithinTransaction($outboundFlow, $inboundFlow, $fromWarehouseId, $toWarehouseId, $skuId, $quantity);
+                NegativeInventoryLogic::autoOffsetWithinTransaction($toWarehouseId, $skuId, $movements['inbound'], $orderId, $orderType, $orderSn);
                 return true;
             });
         } catch (\Throwable) {
@@ -649,6 +683,9 @@ class StockService
         }
         $row = array_merge([
             'tenant_id' => (int)(request()->tenantId ?? 0),
+            'cost_line_id' => (int)($costContext['cost_line_id'] ?? 0),
+            'cost_basis_snapshot' => in_array($attributes['order_type'], ['negative_inventory_resolution', 'finance_purchase_arrival'], true)
+                ? FinanceValue::json(array_intersect_key($costContext, array_flip(['amount', 'business_date', 'origin', 'negative_destination']))) : null,
             'before_stock' => $movement['before_on_hand_qty'],
             'after_stock' => $movement['after_on_hand_qty'],
             'admin_id' => (int)(request()->adminId ?? 0),

@@ -43,14 +43,14 @@ final class FinanceCostAllocation
         return ['state' => $state, 'pending' => $amount === null];
     }
 
-    public static function receive(array $state, string $origin, int $warehouse, int $sku, string $quantity, ?string $amount): array
+    public static function receive(array $state, string $origin, int $warehouse, int $sku, string $quantity, ?string $amount, string|array|null $destination = null): array
     {
         $quantity = self::quantity($quantity); self::dimension($warehouse, $sku); FinanceValue::text($origin, 160);
         if (str_starts_with($origin, 'pending-return:')) { throw new \DomainException('待补成本占位不能作为独立采购来源入库'); }
         if (isset($state['origins'][$origin])) { throw new \DomainException('成本来源已经存在，不能重复入库计价'); }
         $amount = $amount === null ? null : FinanceValue::money($amount, true);
         $state['origins'][$origin] = ['quantity' => $quantity, 'amount' => $amount, 'sku_id' => $sku];
-        $offsets = self::receiveShare($state, $origin, $warehouse, $sku, $quantity, bcadd($amount ?? '0', '0', 6));
+        $offsets = self::receiveShare($state, $origin, $warehouse, $sku, $quantity, bcadd($amount ?? '0', '0', 6), $destination);
         return ['state' => $state, 'offsets' => $offsets, 'pending' => $amount === null];
     }
 
@@ -70,25 +70,24 @@ final class FinanceCostAllocation
     public static function reclassify(array $state, int $warehouse, int $sku, string $quantity, string $fromBucket, string $fromReference, string $toBucket, string $toReference): array
     {
         self::dimension($warehouse, $sku); $quantity = self::quantity($quantity);
-        $customerReturn = $fromBucket === 'sale' && in_array($toBucket, ['pending', 'loss'], true) && preg_match('/^sales_order:[1-9][0-9]*$/D', $fromReference) && preg_match('/^inventory-loss:[1-9][0-9]*$/D', $toReference);
-        $returnCorrection = $fromBucket === 'pending' && $toBucket === 'sale' && preg_match('/^inventory-loss:[1-9][0-9]*$/D', $fromReference) && preg_match('/^sales_order:[1-9][0-9]*$/D', $toReference);
+        $customerReturn = $fromBucket === 'sale' && in_array($toBucket, ['pending', 'loss'], true) && preg_match('/^sales_order:[1-9][0-9]*(?::line:[1-9][0-9]*)?$/D', $fromReference) && preg_match('/^inventory-loss:[1-9][0-9]*$/D', $toReference);
+        $returnCorrection = $fromBucket === 'pending' && $toBucket === 'sale' && preg_match('/^inventory-loss:[1-9][0-9]*$/D', $fromReference) && preg_match('/^sales_order:[1-9][0-9]*(?::line:[1-9][0-9]*)?$/D', $toReference);
         if (!$customerReturn && !$returnCorrection && (!in_array($fromBucket, ['return', 'pending'], true) || $toBucket !== 'loss')) { throw new \DomainException('成本去向只允许原销售退货待核、关联更正或已核实门店损失'); }
         FinanceValue::text($fromReference, 160); FinanceValue::text($toReference, 160);
         $weights = []; $total = '0.000000000000';
         foreach ($state['positions'] as $key => $row) {
-            if ($row['warehouse_id'] === $warehouse && $row['sku_id'] === $sku && $row['bucket'] === $fromBucket && $row['reference'] === $fromReference && bccomp($row['quantity'], '0', 12) > 0) {
+            if ($row['warehouse_id'] === $warehouse && $row['sku_id'] === $sku && $row['bucket'] === $fromBucket && self::matchesReference($row['reference'], $fromReference) && bccomp($row['quantity'], '0', 12) > 0) {
                 $weights[$key] = $row['quantity']; $total = bcadd($total, $row['quantity'], 12);
             }
         }
-        $shortageKey = FinanceValue::json([$warehouse, $sku, $fromBucket, $fromReference]); $shortage = $state['shortages'][$shortageKey]['quantity'] ?? '0';
+        [$shortages, $shortage] = self::sourceShortages($state, $warehouse, $sku, $fromBucket, $fromReference);
         if (bccomp($shortage, '0', 12) > 0) { $weights['shortage'] = $shortage; $total = bcadd($total, $shortage, 12); }
         if (bccomp($quantity, $total, 12) > 0) { throw new \DomainException('处理数量超过原来源剩余成本去向'); }
         $parts = self::quantityShares($quantity, $weights, $total); $cost = '0.000000'; $pending = false;
         foreach ($parts as $key => $take) {
             if (bccomp($take, '0', 12) === 0) { continue; }
             if ($key === 'shortage') {
-                $pending = true; $state['shortages'][$shortageKey]['quantity'] = bcsub($shortage, $take, 12);
-                if (bccomp($state['shortages'][$shortageKey]['quantity'], '0', 12) === 0) { unset($state['shortages'][$shortageKey]); }
+                $pending = true; self::consumeShortages($state, $shortages, $shortage, $take);
                 $target = FinanceValue::json([$warehouse, $sku, $toBucket, $toReference]);
                 $state['shortages'][$target] = ['warehouse_id' => $warehouse, 'sku_id' => $sku, 'bucket' => $toBucket, 'reference' => $toReference,
                     'quantity' => bcadd($state['shortages'][$target]['quantity'] ?? '0', $take, 12)];
@@ -110,18 +109,16 @@ final class FinanceCostAllocation
         if (!in_array($bucket, ['sale', 'loss', 'return', 'pending'], true)) { throw new \DomainException('请指定需要还原的原始成本去向'); }
         $weights = []; $total = '0.000000000000';
         foreach ($state['positions'] as $key => $position) {
-            if ($position['warehouse_id'] === $warehouse && $position['sku_id'] === $sku && $position['bucket'] === $bucket && $position['reference'] === $reference && bccomp($position['quantity'], '0', 12) > 0) {
+            if ($position['warehouse_id'] === $warehouse && $position['sku_id'] === $sku && $position['bucket'] === $bucket && self::matchesReference($position['reference'], $reference) && bccomp($position['quantity'], '0', 12) > 0) {
                 $weights[$key] = $position['quantity']; $total = bcadd($total, $position['quantity'], 12);
             }
         }
-        $shortageKey = FinanceValue::json([$warehouse, $sku, $bucket, $reference]);
-        $unpriced = $state['shortages'][$shortageKey]['quantity'] ?? '0';
+        [$shortages, $unpriced] = self::sourceShortages($state, $warehouse, $sku, $bucket, $reference);
         if (bccomp($unpriced, '0', 12) > 0) { $weights['shortage'] = $unpriced; $total = bcadd($total, $unpriced, 12); }
         if (bccomp($quantity, $total, 12) > 0) { throw new \DomainException('退回数量超过原去向尚可还原的数量'); }
         $parts = self::quantityShares($quantity, $weights, $total); $unpricedReturn = $parts['shortage'] ?? '0'; unset($parts['shortage']);
         if (bccomp($unpricedReturn, '0', 12) > 0) {
-            $state['shortages'][$shortageKey]['quantity'] = bcsub($unpriced, $unpricedReturn, 12);
-            if (bccomp($state['shortages'][$shortageKey]['quantity'], '0', 12) === 0) { unset($state['shortages'][$shortageKey]); }
+            self::consumeShortages($state, $shortages, $unpriced, $unpricedReturn);
         }
         $cost = '0.000000'; $pending = bccomp($unpricedReturn, '0', 12) > 0; $movements = []; $offsets = [];
         if ($toWarehouse !== $warehouse && bccomp($unpricedReturn, '0', 12) > 0) {
@@ -219,6 +216,33 @@ final class FinanceCostAllocation
             'unit_cost' => $pending || bccomp($quantity, '0', 12) <= 0 ? null : bcdiv($value, $quantity, 12)];
     }
 
+    /** 未指定商品行的原单查询汇总其明细，已指定的退货和调整严格按该行还原。 */
+    public static function matchesReference(string $actual, string $requested): bool
+    {
+        return $actual === $requested || str_starts_with($actual, $requested . ':line:');
+    }
+
+    public static function sourceShortages(array $state, int $warehouse, int $sku, string $bucket, string $reference): array
+    {
+        $quantities = []; $total = '0';
+        foreach ($state['shortages'] as $key => $row) {
+            if ($row['warehouse_id'] === $warehouse && $row['sku_id'] === $sku && $row['bucket'] === $bucket
+                && self::matchesReference($row['reference'], $reference)) {
+                $quantities[$key] = $row['quantity']; $total = bcadd($total, $row['quantity'], 12);
+            }
+        }
+        return [$quantities, $total];
+    }
+
+    private static function consumeShortages(array &$state, array $quantities, string $total, string $take): void
+    {
+        foreach (self::quantityShares($take, $quantities, $total) as $key => $quantity) {
+            $left = bcsub($state['shortages'][$key]['quantity'], $quantity, 12);
+            if (bccomp($left, '0', 12) === 0) { unset($state['shortages'][$key]); }
+            else { $state['shortages'][$key]['quantity'] = $left; }
+        }
+    }
+
     private static function put(array &$state, string $origin, int $warehouse, int $sku, string $bucket, string $reference, string $quantity, string $value): void
     {
         $key = FinanceValue::json([$origin, $warehouse, $sku, $bucket, $reference]); $old = $state['positions'][$key] ?? ['quantity' => '0', 'value' => '0'];
@@ -227,10 +251,11 @@ final class FinanceCostAllocation
     }
 
     /** 入库、调入及实物退回共用一处补缺与尾差规则。 */
-    private static function receiveShare(array &$state, string $origin, int $warehouse, int $sku, string $quantity, string $value): array
+    private static function receiveShare(array &$state, string $origin, int $warehouse, int $sku, string $quantity, string $value, string|array|null $destination = null): array
     {
         $remaining = $quantity; $offsets = []; $unknown = $state['origins'][$origin]['amount'] === null;
         foreach ($state['shortages'] as $key => $shortage) {
+            if ($destination !== null && !in_array($shortage['reference'], (array)$destination, true)) { continue; }
             if ($shortage['warehouse_id'] !== $warehouse || $shortage['sku_id'] !== $sku || bccomp($remaining, '0', 12) <= 0) { continue; }
             $take = self::minimum($remaining, $shortage['quantity']); $part = self::takeValue($value, $take, $remaining);
             if ($shortage['bucket'] === 'funding') {

@@ -42,7 +42,7 @@ final class FinancePurchaseArrivals
         return ['sources' => [], 'has_more' => false, 'warehouses' => $warehouses, 'sku_choices' => $rows, 'sku_has_more' => $more];
     }
 
-    public static function confirm(FinanceLedger $ledger, array $document, array $data): array
+    public static function confirm(FinanceLedger $ledger, array $document, array $data, ?array $negative = null): array
     {
         $tenant = FinanceAccess::tenant();
         $vendorId = FinanceValue::id($data['subject_id'] ?? null);
@@ -52,7 +52,7 @@ final class FinancePurchaseArrivals
         if (!$vendor || !$warehouse) { throw new \DomainException('请选择本门店有效供应商与实际收货仓库'); }
         $date = FinanceValue::date($data['actual_date'] ?? null);
         if ($date > date('Y-m-d')) { throw new \DomainException('实际到货日期不能晚于今天'); }
-        $month = $ledger->postingMonth($date);
+        $month = $negative !== null && !FinanceIntegration::active() ? '' : $ledger->postingMonth($date);
         $source = FinanceValue::text($data['source_reference'] ?? null, 160);
         $reason = FinanceValue::text($data['reason'] ?? null, 1000);
         $input = $data['lines'] ?? null;
@@ -82,6 +82,13 @@ final class FinancePurchaseArrivals
             $last = Db::name('finance_purchase_price')->where('tenant_id', $tenant)->where('vendor_id', $vendorId)->where('sku_id', $skuId)
                 ->where('business_date', '<=', $date)->order('id', 'desc')->lock(true)->find();
             $estimate = FinancePurchaseEstimate::line($item, $last ? ['price' => (string)$last['price'], 'reference' => 'purchase-settlement:' . $last['document_id']] : null);
+            if ($negative !== null) {
+                $estimate['estimated_amount'] = $negative['amount'];
+                $estimate['price_basis'] = 'supplier_amount';
+                $estimate['estimated_price'] = null;
+                $estimate['price_reference'] = $source;
+                $estimate['cost_pending'] = false;
+            }
             $snapshot = $estimate + ['sku_id' => $skuId, 'goods_id' => (int)$sku['goods_id'], 'goods_name' => $goods['name'], 'category_id' => (int)$goods['category_id'],
                 'difference_rule' => FinancePurchaseRuleBook::threshold($vendorId, $skuId, (int)$goods['category_id']),
                 'sku_name' => $sku['sku_name'], 'base_unit_name' => $sku['base_unit_name'],
@@ -92,7 +99,7 @@ final class FinancePurchaseArrivals
                 'business_date' => $date, 'actual_quantity' => $estimate['actual_quantity'], 'estimated_amount' => $estimate['estimated_amount'],
                 'snapshot' => FinanceValue::json($snapshot), 'create_time' => time()]);
             $flowId = StockService::inboundFinancePurchaseWithinTransaction($warehouseId, (int)$sku['goods_id'], $skuId, $estimate['actual_quantity'],
-                (int)$document['id'], $id, $date, $estimate['estimated_amount'], $snapshot);
+                (int)$document['id'], $id, $date, $estimate['estimated_amount'], $snapshot, $negative);
             ReportDeliverySources::received(['warehouse_id' => $warehouseId, 'sku_id' => $skuId,
                 'arrival_id' => (int)$document['id'], 'arrival_line_id' => $id, 'source_sn' => 'FIN-ARR-' . $document['id'],
                 'supplier_name' => (string)$vendor['supplier_name'], 'arrival_date' => $date], $estimate['actual_quantity'],

@@ -423,7 +423,7 @@ final class SalesSettlementWorkflowTest extends TestCase
         self::assertSame(1, Db::name('receivable_flow')->where('order_id', $fixture['order_id'])->count());
     }
 
-    public function test_nonzero_billing_weight_difference_stays_pending_until_highest_authority_resolves_it(): void
+    public function test_owner_records_billing_weight_difference_in_one_submission(): void
     {
         $fixture = $this->pendingOrderFixture('2.0000');
         $pending = SalesSettlementLogic::submit(
@@ -431,34 +431,9 @@ final class SalesSettlementWorkflowTest extends TestCase
         );
 
         self::assertNotFalse($pending, SalesSettlementLogic::getError());
-        self::assertSame('pending_weight_review', $pending['settlement_status']);
-        self::assertSame(0, $pending['version']);
-        self::assertFalse($pending['can_print']);
-        self::assertSame(0, Db::name('sales_order_version')->where('order_id', $fixture['order_id'])->count());
-        self::assertSame(0, Db::name('receivable_flow')->where('order_id', $fixture['order_id'])->count());
-        $todo = Db::name('sales_weight_difference_todo')->where('order_id', $fixture['order_id'])->find();
-        self::assertNotEmpty($todo);
-        self::assertSame('highest_privilege', $todo['assignee_scope']);
-        self::assertSame('open', $todo['status']);
-        $todos = SalesSettlementLogic::weightDifferenceTodos(['status' => 'open']);
-        self::assertNotFalse($todos, SalesSettlementLogic::getError());
-        self::assertCount(1, $todos['lists']);
-        self::assertSame('0.1000', $todos['lists'][0]['differences'][0]['billing_weight_difference']);
-        $detail = SalesSettlementLogic::detail(['id' => $fixture['order_id']]);
-        self::assertNotFalse($detail, SalesSettlementLogic::getError());
-        self::assertFalse($detail['can_print']);
-
-        $resolved = SalesSettlementLogic::resolveWeightDifference([
-            'id' => (int)$todo['id'],
-            'decision' => 'approve',
-            'reason' => '核对纸票与客户计费约定，确认按2.1斤计费',
-            'idempotency_key' => 'settlement-weight-review-resolve',
-        ]);
-        self::assertNotFalse($resolved, SalesSettlementLogic::getError());
-        self::assertSame('formal', $resolved['settlement_status']);
-        self::assertSame(1, $resolved['version']);
-        self::assertSame('21.00', $resolved['order_money']);
-        self::assertSame('closed', (string)Db::name('sales_weight_difference_todo')->where('id', (int)$todo['id'])->value('status'));
+        self::assertSame('formal', $pending['settlement_status']);
+        self::assertSame('21.00', $pending['order_money']);
+        self::assertSame(0, Db::name('sales_weight_difference_todo')->where('order_id', $fixture['order_id'])->count());
         self::assertSame(1, Db::name('sales_order_version')->where('order_id', $fixture['order_id'])->count());
         self::assertSame(1, Db::name('receivable_flow')->where('order_id', $fixture['order_id'])->count());
         self::assertSame(0, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)->count());
@@ -488,7 +463,7 @@ final class SalesSettlementWorkflowTest extends TestCase
         self::assertSame('抹零金额必须小于商品合计且不能把正常销售单减至零元', SalesSettlementLogic::getError());
     }
 
-    public function test_rounding_threshold_requires_reason_and_second_confirmation(): void
+    public function test_rounding_threshold_requires_reason_in_original_submission(): void
     {
         Db::name('sales_settlement_setting')->insert([
             'tenant_id' => self::TENANT_ID,
@@ -499,10 +474,9 @@ final class SalesSettlementWorkflowTest extends TestCase
         $fixture = $this->pendingOrderFixture('2.0000');
         $payload = $this->settlementPayload($fixture, 'settlement-rounding-threshold', '2.0000', '10.00', '6.00');
         self::assertFalse(SalesSettlementLogic::submit($payload));
-        self::assertSame('抹零超过阈值，必须填写原因并二次确认', SalesSettlementLogic::getError());
+        self::assertSame('请填写本次抹零的原因', SalesSettlementLogic::getError());
 
         $payload['rounding_reason'] = '客户长期合作，本单经店长确认抹零';
-        $payload['second_confirmed'] = 1;
         $result = SalesSettlementLogic::submit($payload);
         self::assertNotFalse($result, SalesSettlementLogic::getError());
         self::assertSame('14.00', $result['order_money']);
@@ -794,7 +768,7 @@ final class SalesSettlementWorkflowTest extends TestCase
         self::assertSame(2, Db::name('receivable_flow')->where('order_id', $fixture['order_id'])->count());
     }
 
-    public function test_v2_actual_delivery_increase_uses_negative_inventory_threshold_and_rolls_back_before_confirmation(): void
+    public function test_v2_actual_delivery_increase_records_difference_without_extra_confirmation(): void
     {
         $fixture = $this->pendingOrderFixture('2.0000');
         self::assertNotFalse(SalesSettlementLogic::submit($this->settlementPayload(
@@ -812,15 +786,6 @@ final class SalesSettlementWorkflowTest extends TestCase
         $v2['expected_version'] = 1;
         $v2['edit_reason'] = '录入更正：纸票实际交付为2.5斤';
         $v2['lines'][0]['actual_delivery_weight'] = '2.5000';
-        self::assertFalse(SalesSettlementLogic::submit($v2));
-        self::assertSame('实际交付重量更正造成的负库存超过阈值，必须填写说明并二次确认', SalesSettlementLogic::getError());
-        self::assertSame(1, (int)Db::name('sales_order')->where('id', $fixture['order_id'])->value('settlement_version'));
-        self::assertSame(0, Db::name('sales_delivery_correction')->where('order_id', $fixture['order_id'])->count());
-        self::assertSame(0, Db::name('negative_inventory_attribution')->where('sales_order_id', $fixture['order_id'])->count());
-        self::assertSame(0, Db::name('stock_flow')->where('order_id', $fixture['order_id'])->count());
-
-        $v2['inventory_exception_reason'] = '复核纸票和装车记录，确认原实重少录0.5斤';
-        $v2['inventory_second_confirmed'] = 1;
         $result = SalesSettlementLogic::submit($v2);
         self::assertNotFalse($result, SalesSettlementLogic::getError());
         self::assertSame(2, $result['version']);

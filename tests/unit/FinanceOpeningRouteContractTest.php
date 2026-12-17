@@ -6,6 +6,18 @@ use PHPUnit\Framework\TestCase;
 
 final class FinanceOpeningRouteContractTest extends TestCase
 {
+    public function test_history_routes_replace_removed_preparation_commands(): void
+    {
+        $routes = (string)file_get_contents(dirname(__DIR__, 2) . '/app/api/route/jxc.php');
+        foreach (['list', 'preview', 'confirm', 'payment-sources', 'payment-allocate'] as $route) {
+            self::assertStringContainsString("'finance/history/{$route}'", $routes);
+        }
+        foreach (['finance/preparation', 'finance/preparation/save', 'finance/opening/start', 'finance/opening/operate',
+            'finance/opening/item/save', 'finance/opening/customer/confirm', 'finance/opening/confirm'] as $route) {
+            self::assertStringNotContainsString("'{$route}'", $routes);
+        }
+    }
+
     public function test_opening_subjects_route_precedes_the_non_exact_opening_route(): void
     {
         $root = dirname(__DIR__, 2);

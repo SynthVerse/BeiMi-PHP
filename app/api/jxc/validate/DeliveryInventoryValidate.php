@@ -21,10 +21,16 @@ final class DeliveryInventoryValidate extends BaseValidate
         'exception_reason' => 'max:500',
         'second_confirmed' => 'in:0,1',
         'idempotency_key' => 'require|max:96',
-        'action' => 'require|in:wait_inbound,record_missing_inbound,inventory_writeoff,retain',
+        'action' => 'require|in:wait_inbound,record_missing_inbound,inventory_writeoff,retain,verify_cost',
         'quantity' => 'max:20',
         'amount' => 'max:20',
         'reason' => 'max:500',
+        'cost_amount' => 'max:20',
+        'zero_cost_confirmed' => 'in:0,1',
+        'profit_treatment' => 'in:include,defer',
+        'cost_origin_key' => 'max:160',
+        'vendor_id' => 'integer|gt:0',
+        'business_date' => 'dateFormat:Y-m-d',
         'cost_status' => 'in:confirmed,pending',
         'status' => 'in:open,closed,all',
         'attribution_id' => 'integer|gt:0',
@@ -47,7 +53,7 @@ final class DeliveryInventoryValidate extends BaseValidate
     public function sceneNegativeTodos() { return $this->only(['status', 'attribution_id', 'include_actions']); }
     public function sceneResolveNegative()
     {
-        return $this->only(['id', 'action', 'quantity', 'amount', 'reason', 'cost_status', 'idempotency_key'])
+        return $this->only(['id', 'action', 'quantity', 'amount', 'cost_amount', 'reason', 'cost_status', 'version', 'profit_treatment', 'zero_cost_confirmed', 'cost_origin_key', 'vendor_id', 'business_date', 'idempotency_key'])
             ->append('id', 'require');
     }
 }

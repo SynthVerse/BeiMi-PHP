@@ -30,7 +30,10 @@ class FileValidate extends BaseValidate
         'ids'  => 'require|array',
         'type' => 'require|in:10,20,30',
         'pid'  => 'require|number',
-        'name' => 'require|max:20'
+        'name' => 'require|max:20',
+        'folder_id' => 'require|regex:/\A[1-9][0-9]{0,9}\z/|elt:4294967295',
+        'mode' => ['require', 'regex' => '/\A(?:preview|confirm)\z/'],
+        'version' => 'requireIf:mode,confirm|regex:/\A[a-f0-9]{64}\z/',
     ];
 
     protected $message = [
@@ -41,6 +44,13 @@ class FileValidate extends BaseValidate
         'pid.require'  => '缺少pid参数',
         'name.require' => '请填写分组名称',
         'name.max' => '分组名称长度须为20字符内',
+        'folder_id.require' => '请选择要处理的素材文件夹',
+        'folder_id.regex' => '素材文件夹编号格式错误',
+        'folder_id.elt' => '素材文件夹编号格式错误',
+        'mode.require' => '请选择预览或确认删除',
+        'mode.regex' => '请选择预览或确认删除',
+        'version.requireIf' => '请先预览删除范围',
+        'version.regex' => '删除范围无效，请重新预览',
     ];
 
 
@@ -53,6 +63,11 @@ class FileValidate extends BaseValidate
     public function sceneId()
     {
         return $this->only(['id']);
+    }
+
+    public function sceneDelCate()
+    {
+        return $this->only(['folder_id', 'mode', 'version']);
     }
 
 

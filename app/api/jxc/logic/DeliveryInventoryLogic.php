@@ -342,7 +342,7 @@ final class DeliveryInventoryLogic extends BaseLogic
                             $reserved,
                             (int)$order['id'],
                             (string)$order['order_sn'],
-                            $eventId
+                            $eventId, (int)$item['id']
                         );
                         if ($movement === false) {
                             throw new \RuntimeException('delivery_stock_failed');
@@ -389,7 +389,7 @@ final class DeliveryInventoryLogic extends BaseLogic
                             $unitCost = bcadd((string)Db::name('goods')->where('tenant_id', self::tenantId())
                                 ->where('id', (int)$item['goods_id'])->value('cost'), '0', 2);
                             $negativeAmount = bcmul($negativeQty, $unitCost, 2);
-                            $costStatus = bccomp($unitCost, '0.00', 2) > 0 ? 'confirmed' : 'pending';
+                            $costStatus = NegativeInventoryCosts::issueStatus((int)$item['warehouse_id'], (int)$item['sku_id'], (int)$order['id'], $eventId, 'sale_outbound', (int)$item['id']);
                             $attributionId = (int)Db::name('negative_inventory_attribution')->insertGetId([
                                 'tenant_id' => self::tenantId(),
                                 'delivery_event_id' => $eventId,
@@ -403,7 +403,8 @@ final class DeliveryInventoryLogic extends BaseLogic
                                 'negative_qty' => $negativeQty,
                                 'negative_amount' => $negativeAmount,
                                 'remaining_qty' => $negativeQty,
-                                'source_type' => 'sale_outbound',
+                                'source_type' => 'sale_outbound', 'source_line_id' => (int)$item['id'],
+                                'before_available_qty' => $movement['before_available_qty'], 'outbound_qty' => $actual,
                                 'reason' => '最终实重超过可用库存',
                                 'threshold_explanation' => $exceptionReason,
                                 'threshold_confirmed' => $secondConfirmed,
@@ -441,33 +442,8 @@ final class DeliveryInventoryLogic extends BaseLogic
                         $totalDelivered = bcadd($totalDelivered, $actual, self::SCALE);
                     }
 
-                    $setting = Db::name('negative_inventory_setting')->where('tenant_id', self::tenantId())->lock(true)->find();
-                    $quantityThreshold = self::decimal((string)($setting['quantity_threshold'] ?? '999999999.0000'));
-                    $amountThreshold = bcadd((string)($setting['amount_threshold'] ?? '999999999.00'), '0', 2);
-                    $totalNegativeQty = '0.0000';
-                    $totalNegativeAmount = '0.00';
-                    $openNegativeCount = 0;
-                    foreach ($negativeRows as $negativeRow) {
-                        $remainingQty = self::decimal((string)Db::name('negative_inventory_attribution')
-                            ->where('tenant_id', self::tenantId())
-                            ->where('id', (int)$negativeRow['attribution_id'])->value('remaining_qty'));
-                        if (bccomp($remainingQty, '0.0000', self::SCALE) <= 0) {
-                            continue;
-                        }
-                        $openNegativeCount++;
-                        $totalNegativeQty = bcadd($totalNegativeQty, $remainingQty, self::SCALE);
-                        $totalNegativeAmount = bcadd(
-                            $totalNegativeAmount,
-                            bcmul($remainingQty, (string)$negativeRow['unit_cost'], 2),
-                            2
-                        );
-                    }
-                    $thresholdExceeded = bccomp($totalNegativeQty, $quantityThreshold, self::SCALE) > 0
-                        || bccomp($totalNegativeAmount, $amountThreshold, 2) > 0;
-                    if ($thresholdExceeded && ($exceptionReason === '' || $secondConfirmed !== 1)) {
-                        self::setError('负库存超过配置阈值，必须填写说明并二次确认');
-                        throw new \RuntimeException('negative_threshold_confirmation_required');
-                    }
+                    $openNegativeCount = $negativeRows ? Db::name('negative_inventory_todo')->where('tenant_id', self::tenantId())
+                        ->whereIn('attribution_id', array_column($negativeRows, 'attribution_id'))->where('status', 'open')->count() : 0;
 
                     Db::name('fulfillment_task')->where('tenant_id', self::tenantId())->where('id', $taskId)->update([
                         'status' => 'recovered',

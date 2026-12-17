@@ -42,14 +42,14 @@ final class FinanceCostBootstrap
                 $event['snapshot']['transfer_pair'] = $pair;
             } elseif ($flow['order_type'] === 'sales_delivery_correction') {
                 $event += ['type' => bccomp($delta, '0', 4) > 0 ? 'restore' : 'issue',
-                    'bucket' => 'sale', 'target_reference' => 'sales_order:' . $flow['order_id']];
+                    'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))];
             } elseif ($flow['order_type'] === 'sales-return' && bccomp($delta, '0', 4) > 0) {
                 $return = Db::name('sales_return_order')->where('tenant_id', $tenant)->where('id', $flow['order_id'])->lock(true)->find();
                 $source = $return ? Db::name('sales_order')->where('tenant_id', $tenant)->where('id', $return['original_sales_order_id'])->lock(true)->find() : null;
                 if (!$source) { throw new \DomainException('启用承接的销售退回缺少本门店原销售来源，请先核实'); }
                 if ($stockPair !== null && (int)$source['warehouse_id'] !== $warehouse) { throw new \DomainException('该规格有跨仓退回，请核对两端库存后一并确认库存事项'); }
                 $event['to_warehouse_id'] = $warehouse; $event['warehouse_id'] = (int)$source['warehouse_id'];
-                $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . $source['id']];
+                $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$source['id'], NegativeInventoryCosts::orderLine((int)$source['id'], (int)($flow['cost_line_id'] ?? 0)))];
                 $event['snapshot']['return_source'] = $return;
                 $sourceTime = (int)(($source['datetimesingle'] ?? 0) ?: ($source['create_time'] ?? 0));
                 if (($sourceTime === 0 || $sourceTime < strtotime($date))
@@ -59,12 +59,20 @@ final class FinanceCostBootstrap
                     $event['warehouse_id'] = $warehouse; $event['type'] = 'receive'; $event['origin'] = $reference; $event['amount'] = null;
                     $event['snapshot']['cost_basis_pending'] = 'pre_cutoff_sales_return'; $pending[] = (int)$flow['id'];
                 }
+            } elseif (in_array($flow['order_type'], ['negative_inventory_resolution', 'finance_purchase_arrival'], true) && !empty($flow['cost_basis_snapshot'])) {
+                $basis = FinanceValue::decode($flow['cost_basis_snapshot']);
+                $amount = $basis['amount'] ?? null;
+                if ($amount === null && $flow['order_type'] === 'negative_inventory_resolution') {
+                    $amount = NegativeInventoryCosts::beforeOpeningAmounts((int)$flow['order_id'])[$reference] ?? null;
+                }
+                $event += ['type' => 'receive', 'origin' => $basis['origin'] ?? $reference, 'amount' => $amount];
+                if (isset($basis['negative_destination'])) { $event['negative_destination'] = $basis['negative_destination']; }
             } elseif (bccomp($delta, '0', 4) > 0) {
                 throw new \DomainException('库存流水 #' . $flow['id'] . ' 的入库成本或调拨来源尚未核实，不能正式启用');
             } else {
                 [$bucket, $destination] = match ($flow['order_type']) {
-                    'sales', 'sales_delivery', 'sales_delivery_correction' => ['sale', 'sales_order:' . $flow['order_id']],
-                    'delivery_transport_loss' => ['loss', 'delivery_loss:' . $flow['order_id']],
+                    'sales', 'sales_delivery', 'sales_delivery_correction' => ['sale', NegativeInventoryCosts::lineReference('sales_order', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))],
+                    'delivery_transport_loss' => ['loss', NegativeInventoryCosts::lineReference('delivery_loss', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))],
                     'fulfillment_internal_loss' => ['loss', 'fulfillment_loss:' . $flow['order_id']],
                     'fulfillment_pending' => ['pending', 'fulfillment_loss:' . $flow['order_id']],
                     'purchase_return', 'supply_return', 'purchase-return' => ['return', 'purchase_return:' . $flow['order_id']],

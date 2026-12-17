@@ -22,6 +22,30 @@ class GoodsLogic extends BaseLogic
 {
     public static function add(array $params): array|false
     {
+        if (empty($params['history_records'])) {
+            return self::createRecord($params);
+        }
+        self::clearError();
+        try {
+            return MasterCreationReceipt::run('goods', $params, static function () use ($params): array {
+                $history = MasterCreationHistory::lock($params);
+                $result = self::createRecord($params);
+                if ($result === false) {
+                    throw new \DomainException(self::getError());
+                }
+                if (($result['existing'] ?? false) === true) {
+                    throw new \DomainException('该商品已存在，请到商品详情补录存货');
+                }
+                return MasterCreationHistory::save('inventory', $result, $history, $params['idempotency_key']);
+            });
+        } catch (\DomainException $error) {
+            self::setError($error->getMessage());
+            return false;
+        }
+    }
+
+    private static function createRecord(array $params): array|false
+    {
         $saveData = self::buildSaveData($params);
         try {
             $aliases = GoodsAliasService::normalizeInput($params['aliases'] ?? []);

@@ -334,7 +334,6 @@ final class DeliveryVariantLogic extends BaseLogic
                     }
 
                     $orders = [];
-                    $negativeRows = [];
                     foreach ($work as $row) {
                         $item = $row['item'];
                         $itemId = (int)$item['id'];
@@ -373,7 +372,7 @@ final class DeliveryVariantLogic extends BaseLogic
                             $reserveForActual = self::minimum($currentReserved, $actual);
                             $movement = StockService::outboundDeliveryWithinTransaction(
                                 $warehouseId, (int)$item['goods_id'], (int)$item['sku_id'],
-                                $actual, $reserveForActual, (int)$order['id'], (string)$order['order_sn'], $eventId
+                                $actual, $reserveForActual, (int)$order['id'], (string)$order['order_sn'], $eventId, (int)$item['id']
                             );
                             if ($movement === false) {
                                 throw new \RuntimeException('delivery_variant_stock_failed');
@@ -393,7 +392,7 @@ final class DeliveryVariantLogic extends BaseLogic
                             $reserveForLoss = self::minimum($currentReserved, $loss);
                             $lossMovement = StockService::outboundTransportLossWithinTransaction(
                                 $warehouseId, (int)$item['goods_id'], (int)$item['sku_id'],
-                                $loss, $reserveForLoss, $eventId
+                                $loss, $reserveForLoss, $eventId, (int)$item['id']
                             );
                             if ($lossMovement === false) {
                                 throw new \RuntimeException('delivery_variant_loss_stock_failed');
@@ -519,14 +518,13 @@ final class DeliveryVariantLogic extends BaseLogic
                             ->where('id', $itemId)->update($itemUpdate);
 
                         if (bccomp($negativeQty, '0.0000', self::SCALE) > 0) {
-                            $negativeRows[] = self::createNegativeAttribution(
-                                $eventId, $deliveryItemId, $order, $item, $negativeQty, $hasLoss,
+                            self::createNegativeAttribution(
+                                $eventId, $deliveryItemId, $order, $item, $negativeQty, $hasLoss, $beforeAvailable, bcadd($actual, $loss, 4),
                                 $exceptionReason, $secondConfirmed, $now
                             );
                         }
                     }
 
-                    self::assertNegativeThreshold($negativeRows, $exceptionReason, $secondConfirmed);
 
                     $freshItems = Db::name('customer_report_item')->where('tenant_id', self::tenantId())
                         ->where('report_id', (int)$report['id'])->whereNull('delete_time')->order('id')->select()->toArray();
@@ -918,13 +916,13 @@ final class DeliveryVariantLogic extends BaseLogic
     /** @param array<string,mixed>|null $order @param array<string,mixed> $item @return array<string,mixed> */
     private static function createNegativeAttribution(
         int $eventId, int $deliveryItemId, ?array $order, array $item, string $negativeQty,
-        bool $hasLoss, string $explanation, int $confirmed, int $now
+        bool $hasLoss, ?string $beforeAvailable, string $outbound, string $explanation, int $confirmed, int $now
     ): array {
         $unitCost = bcadd((string)Db::name('goods')->where('tenant_id', self::tenantId())
             ->where('id', (int)$item['goods_id'])->value('cost'), '0', 2);
         $negativeAmount = bcmul($negativeQty, $unitCost, 2);
-        $costStatus = bccomp($unitCost, '0.00', 2) > 0 ? 'confirmed' : 'pending';
         $sourceType = $hasLoss ? ($order ? 'delivery' : 'transport_loss') : ($order ? 'sale_outbound' : 'inventory_change');
+        $costStatus = NegativeInventoryCosts::issueStatus((int)$item['warehouse_id'], (int)$item['sku_id'], (int)($order['id'] ?? 0), $eventId, $sourceType, (int)$item['id']);
         $id = (int)Db::name('negative_inventory_attribution')->insertGetId([
             'tenant_id' => self::tenantId(), 'delivery_event_id' => $eventId,
             'delivery_item_id' => $deliveryItemId,
@@ -933,7 +931,7 @@ final class DeliveryVariantLogic extends BaseLogic
             'warehouse_id' => (int)$item['warehouse_id'], 'goods_id' => (int)$item['goods_id'],
             'sku_id' => (int)$item['sku_id'], 'negative_qty' => $negativeQty,
             'negative_amount' => $negativeAmount, 'remaining_qty' => $negativeQty,
-            'source_type' => $sourceType,
+            'source_type' => $sourceType, 'source_line_id' => (int)$item['id'], 'before_available_qty' => $beforeAvailable, 'outbound_qty' => $outbound,
             'reason' => $order
                 ? '实际交付或运输损耗超过可用库存'
                 : '运输损耗超过可用库存',
@@ -953,31 +951,6 @@ final class DeliveryVariantLogic extends BaseLogic
             SalesOrderLogic::markCostPendingWithinTransaction((int)$order['id']);
         }
         return ['attribution_id' => $id, 'unit_cost' => $unitCost];
-    }
-
-    /** @param array<int,array<string,mixed>> $rows */
-    private static function assertNegativeThreshold(array $rows, string $explanation, int $confirmed): void
-    {
-        $setting = Db::name('negative_inventory_setting')->where('tenant_id', self::tenantId())->lock(true)->find();
-        $quantityThreshold = self::decimal((string)($setting['quantity_threshold'] ?? '999999999.0000'));
-        $amountThreshold = bcadd((string)($setting['amount_threshold'] ?? '999999999.00'), '0', 2);
-        $quantity = '0.0000';
-        $amount = '0.00';
-        foreach ($rows as $row) {
-            $remaining = self::decimal((string)Db::name('negative_inventory_attribution')
-                ->where('tenant_id', self::tenantId())->where('id', (int)$row['attribution_id'])->value('remaining_qty'));
-            if (bccomp($remaining, '0.0000', self::SCALE) <= 0) {
-                continue;
-            }
-            $quantity = bcadd($quantity, $remaining, self::SCALE);
-            $amount = bcadd($amount, bcmul($remaining, (string)$row['unit_cost'], 2), 2);
-        }
-        if ((bccomp($quantity, $quantityThreshold, self::SCALE) > 0
-                || bccomp($amount, $amountThreshold, 2) > 0)
-            && ($explanation === '' || $confirmed !== 1)) {
-            self::setError('负库存超过配置阈值，必须填写说明并二次确认');
-            throw new \RuntimeException('delivery_variant_negative_threshold');
-        }
     }
 
     /** @param array<string,mixed> $trip @param array<string,mixed> $item */

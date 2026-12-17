@@ -439,6 +439,7 @@ final class FulfillmentWorkflowTest extends TestCase
             'event_type' => 'customer_handoff',
             'handoff_note' => '客户本人现场签收',
             'idempotency_key' => 'delivery-negative-once-event',
+            'items' => $fixture['delivery_items'],
         ];
         $first = DeliveryInventoryLogic::confirmSelfDelivery($params);
         self::assertNotFalse($first, DeliveryInventoryLogic::getError());
@@ -458,7 +459,7 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame((int)$fixture['sku_id'], (int)$attribution['sku_id']);
         self::assertSame('0.3000', (string)$attribution['negative_qty']);
         self::assertGreaterThan(0, (int)$attribution['sales_order_id']);
-        self::assertSame('最终实重超过可用库存', (string)$attribution['reason']);
+        self::assertSame('sale_outbound', (string)$attribution['source_type']);
         self::assertSame(1, Db::name('negative_inventory_todo')->where('attribution_id', (int)$attribution['id'])
             ->where('status', 'open')->where('assignee_scope', 'highest_privilege')->count());
         self::assertSame('pending', (string)Db::name('sales_order')->where('id', (int)$attribution['sales_order_id'])->value('settlement_status'));
@@ -478,7 +479,7 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame('同一幂等键不能提交不同的交付事实', DeliveryInventoryLogic::getError());
     }
 
-    public function test_negative_threshold_requires_explanation_and_second_confirmation_without_partial_writes(): void
+    public function test_sale_above_threshold_commits_once_and_creates_difference_todo(): void
     {
         $fixture = $this->selfDeliveryFixture('delivery-threshold', '1.00', '1.40');
         Db::name('goods')->where('id', $fixture['goods_id'])->update(['cost' => '10.00']);
@@ -492,18 +493,9 @@ final class FulfillmentWorkflowTest extends TestCase
         $params = [
             'task_id' => $fixture['delivery_task_id'],
             'event_type' => 'customer_handoff',
-            'idempotency_key' => 'delivery-threshold-event',
+            'idempotency_key' => 'delivery-threshold-event', 'items' => $fixture['delivery_items'],
         ];
 
-        self::assertFalse(DeliveryInventoryLogic::confirmSelfDelivery($params));
-        self::assertSame('负库存超过配置阈值，必须填写说明并二次确认', DeliveryInventoryLogic::getError());
-        self::assertSame('1.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse_id'], $fixture['sku_id']));
-        self::assertSame('1.0000', WarehouseSkuBalanceService::reserved($fixture['warehouse_id'], $fixture['sku_id']));
-        self::assertSame(0, Db::name('fulfillment_delivery_event')->where('tenant_id', self::TENANT_ID)->count());
-        self::assertSame(0, Db::name('sales_order')->where('tenant_id', self::TENANT_ID)->count());
-
-        $params['exception_reason'] = '称重结果超过系统库存，已复核纸票与客户货物';
-        $params['second_confirmed'] = 1;
         self::assertNotFalse(DeliveryInventoryLogic::confirmSelfDelivery($params), DeliveryInventoryLogic::getError());
         self::assertSame('4.00', (string)Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->value('negative_amount'));
     }
@@ -879,11 +871,11 @@ final class FulfillmentWorkflowTest extends TestCase
         $after = Db::name('negative_inventory_attribution')->where('id', (int)$attribution['id'])->find();
         self::assertSame('0.3000', (string)$after['negative_qty'], '负库存来源数量必须保持不可变');
         self::assertSame('0.0000', (string)$after['remaining_qty']);
-        self::assertSame('resolved', (string)$after['resolution_status']);
+        self::assertSame('cost_pending', (string)$after['resolution_status']);
         self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse_id'], $fixture['sku_id']));
         self::assertSame(1, Db::name('negative_inventory_action')->where('attribution_id', (int)$attribution['id'])
             ->where('action_type', 'auto_offset')->where('quantity', '0.3000')->count());
-        self::assertSame('closed', (string)Db::name('negative_inventory_todo')->where('attribution_id', (int)$attribution['id'])->value('status'));
+        self::assertSame('open', (string)Db::name('negative_inventory_todo')->where('attribution_id', (int)$attribution['id'])->value('status'));
     }
 
     public function test_concurrent_same_negative_resolution_key_appends_one_action(): void
@@ -1032,7 +1024,7 @@ final class FulfillmentWorkflowTest extends TestCase
         $fixture = $this->selfDeliveryFixture('delivery-writeoff', '1.00', '1.25');
         self::assertNotFalse(DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'delivery-writeoff-event',
+            'idempotency_key' => 'delivery-writeoff-event', 'items' => $fixture['delivery_items'],
         ]), DeliveryInventoryLogic::getError());
         $attribution = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
 
@@ -1042,9 +1034,11 @@ final class FulfillmentWorkflowTest extends TestCase
             'cost_status' => 'pending', 'idempotency_key' => 'negative-writeoff-action',
         ]);
         self::assertNotFalse($resolved, NegativeInventoryLogic::getError());
-        self::assertSame('resolved', $resolved['resolution_status']);
+        self::assertSame('cost_pending', $resolved['resolution_status']);
         self::assertSame('pending', $resolved['cost_status']);
         self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse_id'], $fixture['sku_id']));
+        self::assertSame('open', Db::name('negative_inventory_todo')->where('tenant_id', self::TENANT_ID)
+            ->where('attribution_id', (int)$attribution['id'])->value('status'));
         self::assertSame(1, Db::name('negative_inventory_action')->where('attribution_id', (int)$attribution['id'])
             ->where('action_type', 'inventory_writeoff')->where('reason', '复盘确认是称重与盘点差异')->count());
         self::assertSame('cost_pending', (string)Db::name('sales_order')->where('id', (int)$attribution['sales_order_id'])->value('profit_status'));
@@ -1065,7 +1059,7 @@ final class FulfillmentWorkflowTest extends TestCase
         $fixture = $this->selfDeliveryFixture('delivery-missing-inbound', '1.00', '1.20');
         self::assertNotFalse(DeliveryInventoryLogic::confirmSelfDelivery([
             'task_id' => $fixture['delivery_task_id'], 'event_type' => 'customer_handoff',
-            'idempotency_key' => 'delivery-missing-inbound-event',
+            'idempotency_key' => 'delivery-missing-inbound-event', 'items' => $fixture['delivery_items'],
         ]), DeliveryInventoryLogic::getError());
         $attribution = Db::name('negative_inventory_attribution')->where('tenant_id', self::TENANT_ID)->find();
 
@@ -1077,8 +1071,10 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame('retained', $retained['resolution_status']);
         self::assertSame('-0.2000', WarehouseSkuBalanceService::onHand($fixture['warehouse_id'], $fixture['sku_id']));
 
+        $vendorId = (int)Db::name('vendor')->insertGetId(['tenant_id' => self::TENANT_ID, 'supplier_name' => '补录采购供方']);
         $recorded = NegativeInventoryLogic::resolve([
             'id' => (int)$attribution['id'], 'action' => 'record_missing_inbound',
+            'vendor_id' => $vendorId, 'business_date' => date('Y-m-d'),
             'quantity' => '0.2000', 'amount' => '6.00', 'reason' => '补录漏记采购入库',
             'cost_status' => 'confirmed', 'idempotency_key' => 'negative-missing-inbound-action',
         ]);
@@ -1088,8 +1084,10 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertSame('0.0000', WarehouseSkuBalanceService::onHand($fixture['warehouse_id'], $fixture['sku_id']));
         self::assertSame(1, Db::name('negative_inventory_action')->where('attribution_id', (int)$attribution['id'])
             ->where('action_type', 'record_missing_inbound')->where('amount', '6.00')->count());
-        self::assertSame(1, Db::name('stock_flow')->where('order_type', 'negative_inventory_resolution')
-            ->where('order_id', (int)$attribution['id'])->where('quantity', '0.2000')->count());
+        $arrival = Db::name('finance_purchase_arrival_line')->where('tenant_id', self::TENANT_ID)->where('vendor_id', $vendorId)->find();
+        self::assertSame('6.00', $arrival['estimated_amount']);
+        self::assertSame(1, Db::name('stock_flow')->where('order_type', 'finance_purchase_arrival')
+            ->where('order_id', (int)$arrival['document_id'])->where('quantity', '0.2000')->count());
     }
 
     public function test_delivery_outbound_rolls_back_balance_order_flow_and_event_when_attribution_write_fails(): void
@@ -1605,7 +1603,7 @@ final class FulfillmentWorkflowTest extends TestCase
     private function selfDeliveryFixture(string $key, string $stock, string $finalWeight, string $deliveryMethod = 'self_delivery'): array
     {
         $customerId = $this->createCustomer('自配送客户-' . $key);
-        $goodsId = $this->createCustomerReportGoods('自配送商品-' . $key, 'DELIVERY-' . $key);
+        $goodsId = $this->createCustomerReportGoods('自配送商品-' . $key, 'DELIVERY-' . $key, '斤');
         $warehouseId = $this->createCustomerReportWarehouse('自配送仓-' . $key);
         self::assertNotFalse(WarehouseGoodsBalanceService::inbound($warehouseId, $goodsId, $stock));
         $payload = $this->fulfillmentPayload($customerId, $goodsId, $warehouseId, $key, '1', '杀好');
@@ -1614,13 +1612,22 @@ final class FulfillmentWorkflowTest extends TestCase
         self::assertNotFalse($report, CustomerReportLogic::getError());
         $item = $report['items'][0];
         $report = $this->finishSingleGroupProcessing($report, $finalWeight);
-        $deliveryTask = Db::name('fulfillment_task')->where('tenant_id', self::TENANT_ID)
-            ->where('report_id', (int)$report['id'])->where('source_key', 'report:' . (int)$report['id'] . ':delivery')->find();
+        // 存量工票保留原配送方式；如今新建报货单统一由报货工作台交货。
+        Db::name('customer_report')->where('tenant_id', self::TENANT_ID)->where('id', $report['id'])->update(['delivery_method' => $deliveryMethod]);
+        $groupId = (int)Db::name('fulfillment_task_group')->where('tenant_id', self::TENANT_ID)->where('report_id', $report['id'])->value('id');
+        $taskId = (int)Db::name('fulfillment_task')->insertGetId([
+            'tenant_id' => self::TENANT_ID, 'group_id' => $groupId, 'report_id' => $report['id'],
+            'source_key' => 'report:' . $report['id'] . ':delivery', 'task_type' => 'delivery', 'status' => 'printable',
+        ]);
+        $deliveryTask = Db::name('fulfillment_task')->where('id', $taskId)->find();
+        $physicalGroup = Db::name('customer_report_processing_group')->where('tenant_id', self::TENANT_ID)->where('report_item_id', $item['id'])->find();
         self::assertNotEmpty($deliveryTask);
         self::assertNotSame('blocked', (string)$deliveryTask['status']);
         return [
             'report_id' => (int)$report['id'], 'report_item_id' => (int)$item['id'],
             'delivery_task_id' => (int)$deliveryTask['id'], 'warehouse_id' => $warehouseId,
+            'delivery_items' => [['report_item_id' => (int)$item['id'], 'delivery_group_ids' => [(int)$physicalGroup['id']],
+                'facts_version' => (int)\app\api\jxc\logic\TradeQuantityService::snapshot($physicalGroup)['version'], 'remaining_action' => 'none']],
             'goods_id' => $goodsId, 'sku_id' => (int)$item['sku_id'],
         ];
     }

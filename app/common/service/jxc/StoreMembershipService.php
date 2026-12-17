@@ -67,6 +67,7 @@ class StoreMembershipService
                 'update_time' => $time,
             ]);
             DefaultDataInitService::initForTenant($tenantId);
+            StoreFinanceStart::initialize($tenantId, $time, $userId);
             self::setCurrentTenant($userId, $tenantId, $token);
 
             Log::info('[StoreMembership] store created', [

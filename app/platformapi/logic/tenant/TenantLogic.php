@@ -135,7 +135,7 @@ class TenantLogic extends BaseLogic
             $user['domain'] = (int)$user['domain_alias_enable'] === 0 && !empty($user['domain_alias'])
                 ? $http_prefix . $user['domain_alias'] . '/admin/'
                 : $user['default_domain'];
-            $user['expired_time'] = date("Y-m-d",$user['expired_time']);
+            $user['expired_time'] = TenantExpiry::lastDay((int)$user['expired_time']);
             return $user->toArray();
         } catch (\Exception $e) {
             self::setError($e->getMessage());
@@ -157,17 +157,16 @@ class TenantLogic extends BaseLogic
         try {
             $expiredTokens = [];
             $domain_alias = self::formatDomainAlias((string)($params['domain_alias'] ?? ''));
-            $expiredTime = empty($params['expired_time']) ? time() : strtotime((string)$params['expired_time']);
-            if (false === $expiredTime) {
-                throw new Exception('有效期格式错误');
-            }
-            $params["expired_time"] = $expiredTime;
             Db::startTrans();
             $transactionStarted = true;
             $tenant = Tenant::where('id', (int)$params['id'])->lock(true)->findOrEmpty();
             if ($tenant->isEmpty()) {
                 throw new Exception('店铺不存在');
             }
+            $date = (string)$params['expired_time'];
+            $currentExpiry = (int)$tenant['expired_time'];
+            $params['expired_time'] = TenantExpiry::lastDay($currentExpiry) === $date
+                ? $currentExpiry : TenantExpiry::afterLastDay($date);
             $authorizationChanged = (int)$tenant['disable'] !== (int)($params['disable'] ?? 0)
                 || (int)$tenant['expired_time'] !== (int)$params['expired_time'];
             Tenant::update([
@@ -217,7 +216,10 @@ class TenantLogic extends BaseLogic
             $adminIds = [];
             Db::transaction(function () use ($params, &$tokens, &$adminIds) {
                 $tenantId = (int)$params['id'];
-                Tenant::destroy($tenantId);
+                $tenant = Tenant::where('id', $tenantId)->lock(true)->findOrEmpty();
+                if ($tenant->isEmpty() || !$tenant->delete()) {
+                    throw new Exception('店铺不存在或已进入回收站');
+                }
 
                 $adminIds = Db::name('tenant_admin')
                     ->where('tenant_id', $tenantId)
@@ -232,6 +234,7 @@ class TenantLogic extends BaseLogic
                 Db::name('tenant_admin')
                     ->whereIn('id', $adminIds)
                     ->update([
+                        'disable_before_recycle' => Db::raw('disable'),
                         'disable' => 1,
                         'update_time' => $time,
                     ]);
@@ -276,7 +279,7 @@ class TenantLogic extends BaseLogic
                 if ($permanentClosure > 0) {
                     throw new Exception('店铺已永久注销，不能恢复');
                 }
-                $tenant = Tenant::onlyTrashed()->where('id', $tenantId)->findOrEmpty();
+                $tenant = Tenant::onlyTrashed()->where('id', $tenantId)->lock(true)->findOrEmpty();
                 if ($tenant->isEmpty()) {
                     throw new Exception('回收站店铺不存在');
                 }
@@ -314,7 +317,8 @@ class TenantLogic extends BaseLogic
                 Db::name('tenant_admin')
                     ->whereIn('id', $adminIds)
                     ->update([
-                        'disable' => 0,
+                        'disable' => Db::raw('CASE WHEN disable_before_recycle = 0 THEN 0 ELSE 1 END'),
+                        'disable_before_recycle' => null,
                         'update_time' => time(),
                     ]);
 

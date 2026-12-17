@@ -58,7 +58,7 @@ final class MasterCreationReceipt extends BaseLogic
 
     private static function scope(string $kind, array $params): array
     {
-        if (!in_array($kind, ['customer', 'supplier'], true)) {
+        if (!in_array($kind, ['customer', 'supplier', 'goods'], true)) {
             throw new \DomainException('建档对象类型无效');
         }
         $tenant = FinanceAccess::tenant();

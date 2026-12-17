@@ -9,6 +9,29 @@ use PHPUnit\Framework\TestCase;
 
 final class FinanceCostAllocationTest extends TestCase
 {
+    public function test_same_sku_sale_lines_price_independently_and_aggregate_returns_conserve_cost(): void
+    {
+        $state = FinanceCostAllocation::issue(FinanceCostAllocation::empty(), 1, 2, '2', 'sale', 'sales_order:9:line:1')['state'];
+        $state = FinanceCostAllocation::issue($state, 1, 2, '1', 'sale', 'sales_order:9:line:2')['state'];
+        $receive = FinanceCostAllocation::receive($state, 'stock:8', 1, 2, '1', '12.00', 'sales_order:9:line:2');
+        self::assertSame('sales_order:9:line:2', $receive['offsets'][0]['reference']);
+        self::assertSame(['sales_order:9:line:1'], array_column($receive['state']['shortages'], 'reference'));
+        $returned = FinanceCostAllocation::restore($receive['state'], 1, 2, '1', 'sale', 'sales_order:9:line:2');
+        self::assertSame('12.000000', $returned['cost']);
+        $grouped = FinanceCostAllocation::restore($returned['state'], 1, 2, '1', 'sale', 'sales_order:9');
+        self::assertTrue($grouped['pending']);
+    }
+
+    public function test_targeted_receipt_funds_only_the_selected_sale(): void
+    {
+        $state = FinanceCostAllocation::issue(FinanceCostAllocation::empty(), 10, 20, '5', 'sale', 'sales_order:1')['state'];
+        $state = FinanceCostAllocation::issue($state, 10, 20, '3', 'sale', 'sales_order:2')['state'];
+        $result = FinanceCostAllocation::receive($state, 'stock:7', 10, 20, '3', '15.00', 'sales_order:2');
+        self::assertSame(['sales_order:2'], array_column($result['offsets'], 'reference'));
+        self::assertSame(['sales_order:1'], array_column($result['state']['shortages'], 'reference'));
+        self::assertSame('15.000000', $result['offsets'][0]['cost']);
+    }
+
     public function test_count_gain_reversal_keeps_original_origin_and_only_remaining_gain_funds_inventory(): void
     {
         $state = FinanceCostAllocation::receive(FinanceCostAllocation::empty(), 'original', 10, 20, '100', '200.00')['state'];

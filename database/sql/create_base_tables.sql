@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS `la_tenant_admin` (
     `login_time`       int(10) DEFAULT NULL COMMENT '最后登录时间',
     `login_ip`         varchar(39) DEFAULT '' COMMENT '最后登录ip',
     `multipoint_login` tinyint(1) UNSIGNED DEFAULT 1 COMMENT '是否支持多处登录：1-是；0-否；',
+    `disable_before_recycle` tinyint(1) unsigned DEFAULT NULL COMMENT '店铺回收前账号停用状态',
     `disable`          tinyint(1) UNSIGNED DEFAULT 0 COMMENT '是否禁用：0-否；1-是；',
     `create_time`      int(10) NOT NULL COMMENT '创建时间',
     `update_time`      int(10) DEFAULT NULL COMMENT '修改时间',

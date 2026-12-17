@@ -11,7 +11,7 @@ final class FinanceStockCosts
 {
     public static function flowWithinTransaction(int $id, array $flow, array $context = []): void
     {
-        if (!FinanceIntegration::active() || bccomp($flow['quantity'], '0', 4) === 0) { return; }
+        if ($flow['order_type'] === FinanceHistoryStock::FLOW || !FinanceIntegration::active() || bccomp($flow['quantity'], '0', 4) === 0) { return; }
         $reference = 'stock:' . $id; $date = date('Y-m-d', (int)$flow['create_time']);
         if (!empty($context['delivery_event_id'])) {
             $delivery = Db::name('fulfillment_delivery_event')->where('tenant_id', FinanceAccess::tenant())->where('id', $context['delivery_event_id'])->find();
@@ -27,13 +27,14 @@ final class FinanceStockCosts
             $event['business_date'] = FinanceValue::date($context['business_date'] ?? null);
             $event['document_id'] = FinanceValue::id($context['document_id'] ?? null);
         }
+        if ($flow['order_type'] === 'sales' && isset($context['business_date'])) { $event['business_date'] = FinanceValue::date($context['business_date']); }
         if ($flow['order_type'] === 'finance_return_void') {
             $event['business_date'] = FinanceValue::date($context['business_date']); $event['document_id'] = FinanceValue::id($context['document_id']);
             $event += ['type' => 'customer_return_void', 'return_reference' => 'stock:' . FinanceValue::id($context['original_flow_id'])];
         } elseif ($flow['order_type'] === 'finance_customer_return') {
             $event['business_date'] = FinanceValue::date($context['business_date']); $event['document_id'] = FinanceValue::id($context['document_id']);
             $event['to_warehouse_id'] = $event['warehouse_id']; $event['warehouse_id'] = FinanceValue::id($context['original_warehouse_id']);
-            $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . FinanceValue::id($context['original_sales_order_id'])];
+            $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', FinanceValue::id($context['original_sales_order_id']), (int)($context['customer_return_source']['cost_line_id'] ?? 0))];
             if (($context['customer_return_source']['cost_basis'] ?? '') === 'pre_cutoff') {
                 unset($event['bucket'], $event['target_reference'], $event['to_warehouse_id']);
                 $event['warehouse_id'] = (int)$flow['warehouse_id']; $event['type'] = 'receive'; $event['origin'] = $reference; $event['amount'] = null;
@@ -58,20 +59,25 @@ final class FinanceStockCosts
             $event['to_warehouse_id'] = $event['warehouse_id']; $event['warehouse_id'] = FinanceValue::id($context['original_warehouse_id'] ?? null);
             $event += ['type' => 'restore', 'bucket' => 'return', 'target_reference' => 'purchase-return:' . FinanceValue::id($context['return_line_id'] ?? null)];
         } elseif ($flow['order_type'] === 'sales_delivery_correction') {
-            $event += ['type' => (int)$flow['flow_type'] === 1 ? 'restore' : 'issue', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . $flow['order_id']];
+            $event += ['type' => (int)$flow['flow_type'] === 1 ? 'restore' : 'issue', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))];
         } elseif ($flow['order_type'] === 'sales-return') {
             $return = Db::name('sales_return_order')->where('tenant_id', FinanceAccess::tenant())->where('id', $flow['order_id'])->find();
             $source = $return ? Db::name('sales_order')->where('tenant_id', FinanceAccess::tenant())->where('id', $return['original_sales_order_id'])->find() : null;
             if (!$source) { throw new \DomainException('销售退回缺少本门店原销售来源'); }
             $event['to_warehouse_id'] = $event['warehouse_id']; $event['warehouse_id'] = (int)$source['warehouse_id'];
-            $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => 'sales_order:' . $source['id']];
+            $event += ['type' => 'restore', 'bucket' => 'sale', 'target_reference' => NegativeInventoryCosts::lineReference('sales_order', (int)$source['id'], NegativeInventoryCosts::orderLine((int)$source['id'], (int)($flow['cost_line_id'] ?? 0)))];
         } elseif ((int)$flow['flow_type'] === 1) {
             $event += ['type' => 'receive', 'origin' => $context['origin'] ?? $reference, 'amount' => $context['amount'] ?? null];
             $event['snapshot']['cost_basis'] = $context['cost_basis'] ?? '';
+            if (isset($context['negative_destination'])) {
+                $event['negative_destination'] = $context['negative_destination'];
+                $event['snapshot']['actual_business_date'] = $event['business_date'];
+                $event['business_date'] = date('Y-m-d', (int)$flow['create_time']);
+            }
         } else {
             [$bucket, $destination] = match ($flow['order_type']) {
-                'sales', 'sales_delivery' => ['sale', 'sales_order:' . $flow['order_id']],
-                'delivery_transport_loss' => ['loss', 'delivery_loss:' . $flow['order_id']],
+                'sales', 'sales_delivery' => ['sale', NegativeInventoryCosts::lineReference('sales_order', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))],
+                'delivery_transport_loss' => ['loss', NegativeInventoryCosts::lineReference('delivery_loss', (int)$flow['order_id'], (int)($flow['cost_line_id'] ?? 0))],
                 'fulfillment_internal_loss' => ['loss', 'fulfillment_loss:' . $flow['order_id']],
                 'fulfillment_pending' => ['pending', 'fulfillment_loss:' . $flow['order_id']],
                 'finance_inventory_loss' => ['pending', 'inventory-loss:' . FinanceValue::id($context['document_id'] ?? null)],

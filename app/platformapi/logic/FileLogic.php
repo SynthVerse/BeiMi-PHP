@@ -114,21 +114,30 @@ class FileLogic extends BaseLogic
      */
     public static function delCate($params)
     {
-        $fileModel = new File();
-        $cateModel = new FileCate();
-
-        $cateIds = self::getCateIds($params['id']);
-        array_push($cateIds, $params['id']);
-
-        // 删除分类及子分类
-        $cateModel->whereIn('id', $cateIds)->update(['delete_time' => time()]);
-
-        // 删除文件
-        $fileIds = $fileModel->whereIn('cid', $cateIds)->column('id');
-
-        if (!empty($fileIds)) {
-            self::delete(['ids' => $fileIds]);
-        }
+        return \think\facade\Db::transaction(static function () use ($params) {
+            $id = (int)$params['id'];
+            $root = FileCate::where('id', $id)->lock(true)->find();
+            if (!$root) { throw new \DomainException('素材文件夹已移除，请刷新列表'); }
+            $ids = [$id];
+            $parents = [$id];
+            while ($parents) {
+                $parents = FileCate::whereIn('pid', $parents)->order('id')->lock(true)->column('id');
+                $parents = array_values(array_diff($parents, $ids));
+                $ids = array_merge($ids, $parents);
+            }
+            $files = File::whereIn('cid', $ids)->field('id,uri')->order('id')->lock(true)->select()->toArray();
+            $version = hash('sha256', serialize([$root['name'], $ids, $files]));
+            if (($params['mode'] ?? '') === 'preview') {
+                return ['name' => $root['name'], 'folder_count' => count($ids) - 1,
+                    'file_count' => count($files), 'version' => $version];
+            }
+            if (!hash_equals($version, (string)($params['version'] ?? ''))) {
+                throw new \DomainException('文件夹内容已变化，请重新查看删除范围');
+            }
+            if ($files) { self::delete(['ids' => array_column($files, 'id')]); }
+            FileCate::whereIn('id', $ids)->update(['delete_time' => time()]);
+            return [];
+        });
     }
 
 

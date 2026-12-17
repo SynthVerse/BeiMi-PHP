@@ -25,13 +25,13 @@ final class NegativeInventoryLogic extends BaseLogic
     public static function purchaseReturnWithinTransaction(int $warehouse, int $goods, int $sku, array $movement, int $document, int $line, string $date): int
     {
         return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date, 'purchase_return',
-            '采购实际退货 FIN-RET-' . $document . ' / 明细 #' . $line, '实际退离已确认，库存来源需核实');
+            '采购实际退货 FIN-RET-' . $document . ' / 明细 #' . $line, '实际退离已确认，库存来源需核实', $line);
     }
 
     public static function inventoryCountWithinTransaction(int $warehouse, int $goods, int $sku, array $movement, int $document, string $date): int
     {
         return self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date, 'inventory_count',
-            '盘点截止差额 FIN-COUNT-' . $document . ' / SKU #' . $sku, '盘点差额已确认，后续出入库与负现存来源需核实');
+            '盘点截止差额 FIN-COUNT-' . $document . ' / SKU #' . $sku, '盘点差额已确认，后续出入库与负现存来源需核实', $document);
     }
 
     private static function registerPhysicalShortage(
@@ -42,25 +42,40 @@ final class NegativeInventoryLogic extends BaseLogic
         string $date,
         string $sourceType,
         string $reason,
-        string $explanation
+        string $explanation,
+        int $line,
+        int $salesOrder = 0
     ): int
     {
         $before = bccomp($movement['before_on_hand_qty'], '0', 4) < 0 ? ltrim($movement['before_on_hand_qty'], '-') : '0';
         $after = bccomp($movement['after_on_hand_qty'], '0', 4) < 0 ? ltrim($movement['after_on_hand_qty'], '-') : '0';
-        $quantity = bcsub($after, $before, 4);
+        $quantity = $salesOrder > 0 ? $movement['negative_qty'] : bcsub($after, $before, 4);
         if (bccomp($quantity, '0', 4) <= 0) { return 0; }
         $now = time();
         $id = (int)Db::name('negative_inventory_attribution')->insertGetId(['tenant_id' => self::tenantId(),
             'delivery_item_id' => null, 'warehouse_id' => $warehouse, 'goods_id' => $goods, 'sku_id' => $sku,
             'negative_qty' => $quantity, 'remaining_qty' => $quantity, 'negative_amount' => '0.00', 'cost_status' => 'pending',
-            'source_type' => $sourceType, 'reason' => $reason,
+            'source_type' => $sourceType, 'reason' => $reason, 'source_line_id' => $line, 'sales_order_id' => $salesOrder,
+            'before_available_qty' => $movement['before_available_qty'], 'outbound_qty' => bcsub($movement['before_on_hand_qty'], $movement['after_on_hand_qty'], 4),
             'threshold_explanation' => $explanation, 'threshold_confirmed' => 1,
             'resolution_status' => 'open', 'operator_id' => self::operatorId(), 'occurred_time' => strtotime($date), 'update_time' => $now]);
         if ($id <= 0 || Db::name('negative_inventory_todo')->insert(['tenant_id' => self::tenantId(), 'attribution_id' => $id,
             'status' => 'open', 'severity' => 'red', 'assignee_scope' => 'highest_privilege', 'create_time' => $now, 'update_time' => $now]) !== 1) {
             throw new \DomainException('实物变化未能建立负库存来源待办');
         }
+        if ($salesOrder > 0) {
+            $row = Db::name('negative_inventory_attribution')->where('tenant_id', self::tenantId())->where('id', $id)->find();
+            $status = NegativeInventoryCosts::status($row);
+            Db::name('negative_inventory_attribution')->where('tenant_id', self::tenantId())->where('id', $id)->update(['cost_status' => $status]);
+            if ($status === 'pending') { SalesOrderLogic::markCostPendingWithinTransaction($salesOrder); }
+        }
         return $id;
+    }
+
+    public static function directSale(int $warehouse, int $goods, int $sku, array $movement, string $date, int $order, int $line): void
+    {
+        self::registerPhysicalShortage($warehouse, $goods, $sku, $movement, $date, 'sale_outbound',
+            '实际销售出库超过可用库存', '', $line, $order);
     }
 
     /** @return array{lists:array<int,array<string,mixed>>,count:int}|false */
@@ -81,6 +96,7 @@ final class NegativeInventoryLogic extends BaseLogic
             ->join('negative_inventory_attribution source', 'source.id=todo.attribution_id AND source.tenant_id=todo.tenant_id')
             ->leftJoin('sales_order sales', 'sales.id=source.sales_order_id'
                 . ' AND sales.tenant_id=source.tenant_id AND sales.warehouse_id=source.warehouse_id')
+            ->leftJoin('customer buyer', 'buyer.id=sales.customer_id AND buyer.tenant_id=source.tenant_id')
             ->leftJoin('customer_report_item report_line', 'report_line.id=source.report_item_id'
                 . ' AND report_line.tenant_id=source.tenant_id AND report_line.report_id=source.report_id'
                 . ' AND report_line.warehouse_id=source.warehouse_id AND report_line.goods_id=source.goods_id'
@@ -105,7 +121,7 @@ final class NegativeInventoryLogic extends BaseLogic
             . "COALESCE(NULLIF(TRIM(report_line.goods_name), ''), goods.name, '') AS goods_name,"
             . "COALESCE(NULLIF(TRIM(report_line.base_unit_name), ''), sku.base_unit_name, '') AS base_unit_name,"
             . "IFNULL(warehouse.name, '') AS warehouse_name,IFNULL(report.sn, '') AS report_sn,"
-            . "IFNULL(report_line.delivery_customer_name, '') AS delivery_customer_name,"
+            . "COALESCE(NULLIF(report_line.delivery_customer_name,''),buyer.customer_name,'') AS delivery_customer_name,"
             . "report_line.goods_name AS report_goods_name,report_line.sku_name AS report_sku_name,"
             . "report_line.quality_snapshot AS report_quality,report_line.specification_snapshot AS report_specification,"
             . "sku.sku_code,sku.sku_name AS catalog_sku_name,goods.name AS catalog_goods_name,"
@@ -113,6 +129,7 @@ final class NegativeInventoryLogic extends BaseLogic
             ->order('todo.id desc')->select()->toArray();
         $rows = array_map(self::presentTodo(...), $rows);
         if ($includeActions && $rows !== []) {
+            $rows[0]['cost_sources'] = NegativeInventoryCosts::manualSources($attributionId);
             $rows[0]['actions'] = Db::name('negative_inventory_action')->where('tenant_id', self::tenantId())
                 ->where('attribution_id', $attributionId)
                 ->field('action_type,quantity,amount,reason,cost_status,action_time')
@@ -185,11 +202,11 @@ final class NegativeInventoryLogic extends BaseLogic
         $action = trim((string)($params['action'] ?? ''));
         $idempotencyKey = trim((string)($params['idempotency_key'] ?? ''));
         $quantity = self::nonNegative((string)($params['quantity'] ?? '0'));
-        $amount = self::money((string)($params['amount'] ?? '0'));
+        $amount = self::money((string)($params['cost_amount'] ?? $params['amount'] ?? '0'));
         $reason = mb_substr(trim((string)($params['reason'] ?? '')), 0, 500);
         $costStatus = trim((string)($params['cost_status'] ?? 'confirmed'));
         if ($id <= 0 || $idempotencyKey === '' || mb_strlen($idempotencyKey) > 96
-            || !in_array($action, ['wait_inbound', 'record_missing_inbound', 'inventory_writeoff', 'retain'], true)
+            || !in_array($action, ['wait_inbound', 'record_missing_inbound', 'inventory_writeoff', 'retain', 'verify_cost'], true)
             || $quantity === false || $amount === false || !in_array($costStatus, ['confirmed', 'pending'], true)) {
             self::setError('负库存处理参数不完整');
             return false;
@@ -203,6 +220,9 @@ final class NegativeInventoryLogic extends BaseLogic
             self::setError('负库存补录或核销数量必须大于 0');
             return false;
         }
+        if ($action === 'record_missing_inbound' && ((int)($params['vendor_id'] ?? 0) <= 0 || empty($params['business_date']))) {
+            self::setError('请选择实际供应商和进货日期'); return false;
+        }
         if ($action === 'record_missing_inbound' && bccomp($amount, '0.00', 2) <= 0) {
             self::setError('补录遗漏入库必须记录采购金额');
             return false;
@@ -210,9 +230,18 @@ final class NegativeInventoryLogic extends BaseLogic
         if ($action === 'record_missing_inbound') {
             $costStatus = 'confirmed';
         }
+        $treatment = $params['profit_treatment'] ?? ($costStatus === 'pending' ? 'defer' : 'include');
+        $amountProvided = isset($params['cost_amount']) || isset($params['amount']);
+        $zeroConfirmed = (string)($params['zero_cost_confirmed'] ?? '') === '1';
+        $version = (int)($params['version'] ?? 0);
+        $origin = trim((string)($params['cost_origin_key'] ?? ''));
+        $vendor = (int)($params['vendor_id'] ?? 0);
+        $date = (string)($params['business_date'] ?? '');
+        if (!in_array($treatment, ['include','defer'], true)) { self::setError('请选择利润处理方式'); return false; }
         $fingerprint = hash('sha256', json_encode([
             'id' => $id,
-            'action' => $action,
+            'action' => $action, 'profit_treatment' => $treatment, 'zero' => $zeroConfirmed, 'provided' => $amountProvided,
+            'version' => $version, 'origin' => $origin, 'vendor' => $vendor, 'date' => $date,
             'quantity' => $quantity,
             'amount' => $amount,
             'reason' => $reason,
@@ -228,7 +257,7 @@ final class NegativeInventoryLogic extends BaseLogic
                 $amount,
                 $reason,
                 $costStatus,
-                $fingerprint
+                $fingerprint, $treatment, $version, $amountProvided, $zeroConfirmed, $origin, $vendor, $date
             ) {
                 FinanceIntegration::lock();
                 $existing = Db::name('negative_inventory_action')->where('tenant_id', self::tenantId())
@@ -238,7 +267,7 @@ final class NegativeInventoryLogic extends BaseLogic
                         self::setError('同一幂等键不能提交不同的负库存处理事实');
                         return false;
                     }
-                    return self::detailWithinTransaction((int)$existing['attribution_id']);
+                    return self::committedAction($existing);
                 }
                 $sourceRef = Db::name('negative_inventory_attribution')->where('tenant_id', self::tenantId())
                     ->where('id', $id)->field('id,warehouse_id,sku_id')->find();
@@ -266,7 +295,7 @@ final class NegativeInventoryLogic extends BaseLogic
                         self::setError('同一幂等键不能提交不同的负库存处理事实');
                         return false;
                     }
-                    return self::detailWithinTransaction((int)$replayed['attribution_id']);
+                    return self::committedAction($replayed);
                 }
                 if ((string)$source['resolution_status'] === 'resolved') {
                     self::setError('负库存已经处理完成，不能追加不同处理');
@@ -278,48 +307,64 @@ final class NegativeInventoryLogic extends BaseLogic
                     self::setError('处理数量不能超过该来源剩余负库存');
                     return false;
                 }
+                if ($version > 0 && $version !== (int)$source['version']) {
+                    self::setError('这条差额已有新的处理记录，请查看最新数量'); return false;
+                }
+                if ($action === 'verify_cost' && (bccomp($remaining, '0', 4) > 0 || $treatment !== 'include')) {
+                    self::setError('请先处理剩余库存差额'); return false;
+                }
+                $requiresAmount = ($action === 'verify_cost' && NegativeInventoryCosts::manualSources($id)) || ($action === 'inventory_writeoff' && $treatment === 'include' && $source['cost_status'] === 'pending');
+                if ($requiresAmount && (!$amountProvided || (bccomp($amount, '0', 2) === 0 && !$zeroConfirmed))) {
+                    self::setError('请填写实际成本，零成本请明确勾选并说明原因'); return false;
+                }
                 $before = $source;
                 $now = time();
                 $afterRemaining = $remaining;
                 $nextStatus = (string)$source['resolution_status'];
                 $nextCostStatus = (string)$source['cost_status'];
-                if ($action === 'wait_inbound') {
+                if ($action === 'verify_cost') {
+                    $nextCostStatus = NegativeInventoryCosts::verify($source, $origin, $amount, $idempotencyKey, $reason);
+                    $source['profit_treatment'] = 'include';
+                } elseif ($action === 'wait_inbound') {
                     $nextStatus = 'waiting_inbound';
                 } elseif ($action === 'retain') {
                     $nextStatus = 'retained';
                 } else {
-                    $movement = StockService::adjustNegativeWithinTransaction(
-                        (int)$source['warehouse_id'],
-                        (int)$source['goods_id'],
-                        (int)$source['sku_id'],
-                        $quantity,
-                        $id,
-                        $action,
-                        $reason,
-                        $costStatus === 'confirmed' ? $amount : null
-                    );
-                    if ($movement === false) {
-                        throw new \RuntimeException('negative_inventory_adjustment_failed');
+                    if ($action === 'record_missing_inbound') {
+                        NegativeInventoryCosts::receivePurchase($source, $quantity, $amount, $vendor, $date, $reason);
+                    } else {
+                        $movement = StockService::adjustNegativeWithinTransaction(
+                            (int)$source['warehouse_id'], (int)$source['goods_id'], (int)$source['sku_id'], $quantity,
+                            $id, $action, $reason, $treatment === 'include' && $amountProvided ? $amount : null,
+                            NegativeInventoryCosts::destinations($source)
+                        );
+                        if ($movement === false) { throw new \RuntimeException('negative_inventory_adjustment_failed'); }
                     }
                     $afterRemaining = bcsub($remaining, $quantity, self::SCALE);
                     $nextStatus = bccomp($afterRemaining, '0.0000', self::SCALE) === 0 ? 'resolved' : (string)$source['resolution_status'];
-                    $nextCostStatus = $costStatus;
+                    $source['profit_treatment'] = $treatment === 'include' && $source['profit_treatment'] === 'defer' && bccomp($remaining, $source['negative_qty'], 4) < 0
+                        ? 'defer' : $treatment;
+                    $source['cost_status'] = $treatment === 'defer' ? 'pending' : ($amountProvided && bccomp($afterRemaining, '0', 4) === 0 ? 'confirmed' : $source['cost_status']);
+                    $nextCostStatus = NegativeInventoryCosts::status($source);
                 }
+                if (bccomp($afterRemaining, '0', 4) === 0) { $nextStatus = $nextCostStatus === 'confirmed' ? 'resolved' : 'cost_pending'; }
                 Db::name('negative_inventory_attribution')->where('tenant_id', self::tenantId())->where('id', $id)->update([
-                    'remaining_qty' => $afterRemaining,
+                    'remaining_qty' => $afterRemaining, 'profit_treatment' => $source['profit_treatment'], 'version' => (int)$source['version'] + 1,
                     'resolution_status' => $nextStatus,
                     'cost_status' => $nextCostStatus,
                     'resolved_time' => $nextStatus === 'resolved' ? $now : 0,
                     'update_time' => $now,
                 ]);
-                if ($nextCostStatus === 'pending' && (int)$source['sales_order_id'] > 0) {
-                    SalesOrderLogic::markCostPendingWithinTransaction((int)$source['sales_order_id']);
-                }
+                NegativeInventoryCosts::updateOrder((int)$source['sales_order_id']);
                 self::updateTodoWithinTransaction($id, $nextStatus === 'resolved', $now);
-                $after = $before;
+                $after = $source;
+                if ($action === 'verify_cost' && $origin !== '') { $after['verified_cost_origin_key'] = $origin; }
+                $after['version'] = (int)$source['version'] + 1;
                 $after['remaining_qty'] = $afterRemaining;
                 $after['resolution_status'] = $nextStatus;
                 $after['cost_status'] = $nextCostStatus;
+                $after['resolved_time'] = $nextStatus === 'resolved' ? $now : 0;
+                $after['update_time'] = $now;
                 $actionId = (int)Db::name('negative_inventory_action')->insertGetId([
                     'tenant_id' => self::tenantId(),
                     'attribution_id' => $id,
@@ -370,7 +415,7 @@ final class NegativeInventoryLogic extends BaseLogic
                     return $committedReplay;
                 }
                 if (!self::hasError()) {
-                    self::setError('负库存处理失败');
+                    self::setError($exception instanceof \DomainException ? $exception->getMessage() : '库存差额处理失败');
                 }
                 return false;
             }
@@ -400,7 +445,7 @@ final class NegativeInventoryLogic extends BaseLogic
             $orderId,
             $orderType,
             $orderSn,
-            ['waiting_inbound'],
+            ['open', 'waiting_inbound', 'retained'],
             'auto_offset',
             '后续入库自动补平'
         );
@@ -526,22 +571,28 @@ final class NegativeInventoryLogic extends BaseLogic
             $allocated = bccomp($sourceRemaining, $remainingHealed, self::SCALE) <= 0
                 ? $sourceRemaining : $remainingHealed;
             $afterRemaining = bcsub($sourceRemaining, $allocated, self::SCALE);
-            $resolved = bccomp($afterRemaining, '0.0000', self::SCALE) === 0;
-            $afterStatus = $resolved ? 'resolved' : (string)$source['resolution_status'];
+            $healedAll = bccomp($afterRemaining, '0.0000', self::SCALE) === 0;
+            $nextCost = NegativeInventoryCosts::status($source);
+            $resolved = $healedAll && $nextCost === 'confirmed';
+            $afterStatus = $healedAll ? ($resolved ? 'resolved' : 'cost_pending') : (string)$source['resolution_status'];
             $now = time();
             Db::name('negative_inventory_attribution')->where('tenant_id', self::tenantId())
                 ->where('id', (int)$source['id'])->update([
                     'remaining_qty' => $afterRemaining,
-                    'resolution_status' => $afterStatus,
+                    'resolution_status' => $afterStatus, 'cost_status' => $nextCost, 'version' => (int)$source['version'] + 1,
                     'resolved_time' => $resolved ? $now : 0,
                     'update_time' => $now,
                 ]);
             self::updateTodoWithinTransaction((int)$source['id'], $resolved, $now);
+            NegativeInventoryCosts::updateOrder((int)$source['sales_order_id']);
             $after = $source;
             $after['remaining_qty'] = $afterRemaining;
+            $after['resolved_time'] = $resolved ? $now : 0;
             $after['resolution_status'] = $afterStatus;
+            $after['cost_status'] = $nextCost;
+            $after['version'] = (int)$source['version'] + 1;
             $fingerprint = hash('sha256', implode('|', [
-                $actionType, (string)$source['id'], $orderType, (string)$orderId, $orderSn,
+                $actionType, (string)$source['id'], (string)$source['remaining_qty'], $orderType, (string)$orderId, $orderSn,
                 (string)$movement['before_available_qty'], (string)$movement['after_available_qty'], $allocated,
                 (string)$businessActionId,
             ]));
@@ -553,7 +604,7 @@ final class NegativeInventoryLogic extends BaseLogic
                 'quantity' => $allocated,
                 'amount' => '0.00',
                 'reason' => $reason,
-                'cost_status' => (string)$source['cost_status'],
+                'cost_status' => $nextCost,
                 'idempotency_key' => 'auto-offset:' . substr($fingerprint, 0, 80),
                 'request_fingerprint' => $fingerprint,
                 'operator_id' => self::operatorId(),
@@ -601,13 +652,22 @@ final class NegativeInventoryLogic extends BaseLogic
                 if (!hash_equals((string)$action['request_fingerprint'], $fingerprint)) {
                     return false;
                 }
-                return self::detailWithinTransaction((int)$action['attribution_id']);
+                return self::committedAction($action);
             }
             if ($attempt < 4) {
                 usleep(($attempt + 1) * 20_000);
             }
         }
         return false;
+    }
+
+    private static function committedAction(array $action): array
+    {
+        $result = FinanceValue::decode($action['after_snapshot']);
+        $result['id'] = (int)$action['attribution_id'];
+        $result['actions'] = Db::name('negative_inventory_action')->where('tenant_id', self::tenantId())->where('attribution_id', $result['id'])
+            ->where('id', '<=', (int)$action['id'])->order('id')->select()->toArray();
+        return $result;
     }
 
     private static function updateTodoWithinTransaction(int $attributionId, bool $resolved, int $now): void

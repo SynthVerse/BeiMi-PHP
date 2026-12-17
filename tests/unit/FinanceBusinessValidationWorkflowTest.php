@@ -47,16 +47,17 @@ final class FinanceBusinessValidationWorkflowTest extends TestCase
         }
     }
 
-    public function test_save_and_prepare_still_accept_incomplete_facts_but_confirm_does_not(): void
+    public function test_incomplete_draft_survives_validation_and_cannot_be_submitted_to_a_queue(): void
     {
         $draft = FinanceBusinessLogic::action('save', $this->command() + ['type' => 'capital_in', 'payload' => $this->payload()]);
         self::assertNotFalse($draft, FinanceBusinessLogic::getError());
-        $prepared = FinanceBusinessLogic::action('prepare', $this->command((int)$draft['version']) + ['id' => $draft['id'], 'payload' => $this->payload()]);
-        self::assertNotFalse($prepared, FinanceBusinessLogic::getError()); self::assertSame('pending', $prepared['status']);
-        self::assertFalse(FinanceBusinessLogic::action('confirm', $this->command((int)$prepared['version']) + ['id' => $prepared['id']]));
+        $command = $this->command((int)$draft['version']) + ['id' => $draft['id'], 'payload' => $this->payload()];
+        self::assertFalse(FinanceBusinessLogic::action('prepare', $command));
+        self::assertSame('FINANCE_ACTION_FORBIDDEN', FinanceBusinessLogic::getReturnData()['error_code']);
+        self::assertFalse(FinanceBusinessLogic::action('record', $command));
         self::assertSame(['reason', 'evidence_ids'], array_column(FinanceBusinessLogic::getReturnData()['field_errors'], 'field'));
-        $stored = Db::name('finance_document')->where('tenant_id', self::VALIDATION_TENANT)->where('id', $prepared['id'])->find();
-        self::assertSame('pending', $stored['status']); self::assertSame((int)$prepared['version'], (int)$stored['version']);
+        $stored = Db::name('finance_document')->where('tenant_id', self::VALIDATION_TENANT)->where('id', $draft['id'])->find();
+        self::assertSame('draft', $stored['status']); self::assertSame((int)$draft['version'], (int)$stored['version']);
     }
 
     public function test_stale_draft_version_is_distinct_from_field_validation(): void
