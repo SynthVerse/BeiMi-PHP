@@ -146,18 +146,24 @@ final class FinanceHistoryWorkflowTest extends TestCase
     {
         $params = [
             'customer_name' => '新客户顺手登记',
+            'children' => [['customer_name' => '城东分店'], ['customer_name' => '城西分店']],
             'expected_tenant_id' => self::TENANT_ID,
             'idempotency_key' => 'history-test-master',
             'history_records' => [['amount' => '100.00'], ['amount' => '200.00', 'business_date' => date('Y-m-d')]],
         ];
         self::assertFalse(CustomerLogic::add($params));
-        self::assertSame(0, Db::name('customer')->where(['tenant_id' => self::TENANT_ID, 'customer_name' => $params['customer_name']])->count());
+        self::assertSame(0, Db::name('customer')->where('tenant_id', self::TENANT_ID)
+            ->whereIn('customer_name', [$params['customer_name'], '城东分店', '城西分店'])->count());
+        self::assertSame(0, Db::name('master_creation_receipt')->where('tenant_id', self::TENANT_ID)
+            ->where('idempotency_key', $params['idempotency_key'])->count());
         self::assertSame(0, Db::name('finance_opening_source')->where('tenant_id', self::TENANT_ID)->count());
 
         unset($params['history_records'][1]['business_date']);
         $created = CustomerLogic::add($params);
         self::assertIsArray($created, CustomerLogic::getError());
         self::assertSame($created, CustomerLogic::add($params));
+        self::assertTrue($created['history_saved']);
+        self::assertCount(2, $created['children']);
         $history = FinanceHistory::records(['category' => 'receivable', 'subject_id' => $created['id']]);
         self::assertSame('300.00', $history['recorded_amount']);
         self::assertCount(2, $history['rows']);

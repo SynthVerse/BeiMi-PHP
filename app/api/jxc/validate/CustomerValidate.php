@@ -68,8 +68,8 @@ class CustomerValidate extends BaseValidate
 
     public function sceneAdd()
     {
+        // 主、子名称由 CustomerLogic 一起校验，以便按输入行返回 field_errors。
         return $this->only([
-            'customer_name',
             'contact',
             'phone',
             'customer_mobile',

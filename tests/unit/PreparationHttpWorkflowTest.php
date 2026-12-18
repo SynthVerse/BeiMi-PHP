@@ -363,6 +363,79 @@ final class PreparationHttpWorkflowTest extends TestCase
         self::assertSame(1, Db::name('customer')->where('tenant_id', self::HTTP_TENANTS[0])->count());
     }
 
+    public function test_customer_family_creates_and_replays_one_receipt_for_the_whole_store_scoped_result(): void
+    {
+        $payload = $this->customer('family') + ['children' => [
+            ['customer_name' => ' 东店 '], ['customer_name' => '西店'],
+        ]];
+        $first = $this->ok($this->http('POST', 'customer/add', $payload));
+        self::assertSame(2, $first['children_count']);
+        self::assertEqualsCanonicalizing(['东店', '西店'], array_column($first['children'], 'customer_name'));
+        foreach ($first['children'] as $child) {
+            self::assertSame($first['id'], $child['parent_id']);
+            self::assertSame(self::HTTP_TENANTS[0], $child['tenant_id']);
+            self::assertSame('store', $child['customer_type']);
+        }
+        self::assertSame(2, (int)Db::name('customer')->where('id', $first['id'])->value('children_count'));
+        self::assertSame($first, $this->ok($this->http('POST', 'customer/add', $payload)));
+        $query = ['kind' => 'customer', 'idempotency_key' => 'family', 'expected_tenant_id' => self::HTTP_TENANTS[0]];
+        self::assertSame($first, $this->ok($this->http('GET', 'master-data/creation/result', $query))['result']);
+        $payload['children'][1]['customer_name'] = '南店';
+        self::assertSame(0, $this->http('POST', 'customer/add', $payload)['code']);
+        self::assertSame(3, Db::name('customer')->where('tenant_id', self::HTTP_TENANTS[0])->count());
+        self::assertSame(1, Db::name('master_creation_receipt')->where('tenant_id', self::HTTP_TENANTS[0])->count());
+        self::assertSame(0, $this->http('POST', 'customer/add', $payload, self::HTTP_ACTORS[2])['code']);
+        $payload['expected_tenant_id'] = self::HTTP_TENANTS[1];
+        $other = $this->ok($this->http('POST', 'customer/add', $payload, self::HTTP_ACTORS[2]));
+        self::assertNotSame($first['id'], $other['id']);
+        self::assertSame(2, $other['children_count']);
+    }
+
+    public function test_customer_family_rejects_invalid_children_at_their_input_position_and_rolls_back_names(): void
+    {
+        $tenant = self::HTTP_TENANTS[0];
+        $existing = $this->ok($this->http('POST', 'customer/add', array_replace($this->customer('existing'),
+            ['customer_name' => '已有客户', 'is_disabled' => 1])));
+        $payload = $this->customer('check-family') + ['children' => [['customer_name' => '东店'], ['customer_name' => '西店']]];
+        $second = 'children.1.customer_name';
+        foreach ([
+            ['customer_name' => '　 '], ['customer_name' => ' 东店 '], ['customer_name' => '已有客户'],
+            ['customer_name' => 'HTTP 主客户'], ['customer_name' => str_repeat('字', 21)],
+            ['customer_name' => '西店', 'parent_id' => $existing['id']],
+            ['customer_name' => '西店', 'children' => []],
+            ['customer_name' => '西店', 'history_records' => [['amount' => '1.00']]],
+            ['customer_name' => ['无效']], '西店',
+        ] as $row) {
+            $invalid = $payload;
+            $invalid['children'][1] = $row;
+            $response = $this->http('POST', 'customer/add', $invalid);
+            self::assertSame(0, $response['code']);
+            self::assertNotEmpty($response['data']['field_errors'][$second] ?? null, $response['msg']);
+        }
+        foreach ([' ', '已有客户', str_repeat('字', 21)] as $name) {
+            $response = $this->http('POST', 'customer/add', array_replace($payload, ['customer_name' => $name]));
+            self::assertNotEmpty($response['data']['field_errors']['customer_name'] ?? null, $response['msg']);
+        }
+        foreach ([
+            ['customer_type' => 'store', 'parent_id' => $existing['id']], ['parent_id' => $existing['id']],
+            ['is_disabled' => 1], ['children' => '东店'], ['children' => array_fill(0, 51, ['customer_name' => '东店'])],
+        ] as $change) {
+            $response = $this->http('POST', 'customer/add', array_replace($payload, $change));
+            self::assertNotEmpty($response['data']['field_errors']['children'] ?? null, $response['msg']);
+        }
+        foreach (['idempotency_key', 'expected_tenant_id'] as $field) {
+            $invalid = $payload;
+            unset($invalid[$field]);
+            self::assertSame(0, $this->http('POST', 'customer/add', $invalid)['code']);
+        }
+        self::assertSame(1, Db::name('customer')->where('tenant_id', $tenant)->count());
+        $query = ['kind' => 'customer', 'idempotency_key' => 'check-family'];
+        self::assertSame('unknown', $this->ok($this->http('GET', 'master-data/creation/result', $query))['state']);
+        $payload['children'][1]['customer_name'] = str_repeat('字', 20);
+        $saved = $this->ok($this->http('POST', 'customer/add', $payload));
+        self::assertSame(2, $saved['children_count']);
+    }
+
     public function test_only_the_store_creator_can_use_miniapp_business_and_opening(): void
     {
         $owner = self::HTTP_ACTORS[0];

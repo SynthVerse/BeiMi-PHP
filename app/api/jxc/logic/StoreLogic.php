@@ -4,6 +4,7 @@ namespace app\api\jxc\logic;
 
 use app\common\logic\BaseLogic;
 use app\common\model\jxc\Customer;
+use app\common\service\jxc\CustomerNameGuard;
 use app\common\service\jxc\StoreMembershipService;
 use app\common\service\jxc\TenantClosureService;
 use think\facade\Db;
@@ -127,23 +128,9 @@ class StoreLogic extends BaseLogic
             return false;
         }
 
-        $storeId = (int)($params['id'] ?? $params['store_id'] ?? 0);
-        if ($storeId > 0) {
-            $store = Customer::where('id', $storeId)->where('is_store', 1)->findOrEmpty();
-        } else {
-            $store = Customer::where('is_store', 1)->findOrEmpty();
-        }
-        if ($store->isEmpty()) {
-            self::setError('店铺不存在');
-            return false;
-        }
-
-        $store->save($updateData);
-        $result = self::formatStore($store->toArray());
-        if (!empty($settings)) {
-            $result['settings'] = $settings;
-        }
-        return $result;
+        // 只有缺少门店上下文时才会走到这里，不能回退到任意一个子客户改名。
+        self::setError('请先选择门店');
+        return false;
     }
 
     /**
@@ -169,17 +156,30 @@ class StoreLogic extends BaseLogic
             return false;
         }
 
-        // 如果指定了主客户，验证其存在
+        try {
+            return Db::transaction(static fn() => self::createCustomerStore($params, $parentId, $name));
+        } catch (\DomainException $error) {
+            self::setError($error->getMessage());
+            return false;
+        }
+    }
+
+    private static function createCustomerStore(array $params, int $parentId, string $name): array
+    {
+        $tenantId = self::currentTenantId();
+        CustomerNameGuard::lockTenant($tenantId);
+        if (CustomerNameGuard::exists($tenantId, $name)) {
+            throw new \DomainException('客户已存在');
+        }
         if ($parentId > 0) {
-            $parent = Customer::findOrEmpty($parentId);
-            if ($parent->isEmpty()) {
-                self::setError('主客户不存在');
-                return false;
+            $parent = Customer::where('tenant_id', $tenantId)->where('id', $parentId)->lock(true)->findOrEmpty();
+            if ($parent->isEmpty() || (int)$parent->parent_id > 0 || (int)$parent->is_disabled === 1) {
+                throw new \DomainException('请选择有效的主客户');
             }
         }
 
         $store = Customer::create([
-            'tenant_id' => (int)(request()->tenantId ?? 0),
+            'tenant_id' => $tenantId,
             'customer_name' => $name,
             'contact' => trim((string)($params['contact'] ?? (isset($params['store_name']) ? ($params['name'] ?? '') : ''))),
             'phone' => trim((string)($params['phone'] ?? '')),
@@ -191,8 +191,8 @@ class StoreLogic extends BaseLogic
 
         // 更新主客户的 children_count
         if ($parentId > 0) {
-            $childrenCount = Customer::where('parent_id', $parentId)->where('is_store', 1)->count();
-            Customer::where('id', $parentId)->update(['children_count' => $childrenCount]);
+            $childrenCount = Customer::where('tenant_id', $tenantId)->where('parent_id', $parentId)->where('is_store', 1)->count();
+            Customer::where('tenant_id', $tenantId)->where('id', $parentId)->update(['children_count' => $childrenCount]);
         }
 
         return self::formatStore($store->toArray());

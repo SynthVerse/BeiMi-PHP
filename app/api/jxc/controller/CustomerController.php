@@ -77,7 +77,7 @@ class CustomerController extends BaseJxcController
         $params = (new CustomerValidate())->post()->goCheck('add');
         $result = CustomerLogic::add($params);
         if ($result === false) {
-            return $this->fail(CustomerLogic::getError());
+            return $this->fail(CustomerLogic::getError(), CustomerLogic::getReturnData() ?: []);
         }
         return $this->success('添加成功', $result, 1, 1);
     }

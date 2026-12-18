@@ -6,6 +6,7 @@ $_SERVER['JXC_PHPUNIT_ENV'] = 'testing';
 require dirname(__DIR__) . '/bootstrap.php';
 
 use app\api\jxc\logic\MasterCreationReceipt;
+use app\api\jxc\logic\CustomerLogic;
 use app\common\enum\AdminTerminalEnum;
 use think\facade\Db;
 
@@ -37,15 +38,20 @@ if (!is_file($startPath)) {
 }
 
 try {
-    $result = MasterCreationReceipt::run('customer', (array)$payload['params'], static function () use ($tenantId): array {
-        $id = (int)Db::name('master_receipt_test_effect')->insertGetId([
-            'tenant_id' => $tenantId, 'label' => 'concurrent', 'payload' => '{}',
-        ]);
-        // Hold a real InnoDB transaction open while the second process contends.
-        usleep(350_000);
-        return ['id' => $id, 'created' => true];
-    });
-    $response = ['ok' => true, 'result' => $result];
+    if (isset($payload['params']['children'])) {
+        $result = CustomerLogic::add($payload['params']);
+        $response = ['ok' => $result !== false, 'result' => $result, 'details' => CustomerLogic::getReturnData()];
+    } else {
+        $result = MasterCreationReceipt::run('customer', (array)$payload['params'], static function () use ($tenantId): array {
+            $id = (int)Db::name('master_receipt_test_effect')->insertGetId([
+                'tenant_id' => $tenantId, 'label' => 'concurrent', 'payload' => '{}',
+            ]);
+            // Hold a real InnoDB transaction open while the second process contends.
+            usleep(350_000);
+            return ['id' => $id, 'created' => true];
+        });
+        $response = ['ok' => true, 'result' => $result];
+    }
 } catch (Throwable $exception) {
     $response = ['ok' => false, 'error' => $exception->getMessage()];
 }

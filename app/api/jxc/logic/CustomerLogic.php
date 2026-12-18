@@ -8,6 +8,7 @@ use app\common\model\jxc\SalesOrder;
 use app\common\model\jxc\SalesReturnOrder;
 use app\common\model\jxc\OrderGoods;
 use app\common\model\jxc\ReceivableFlow;
+use app\common\service\jxc\CustomerNameGuard;
 use think\facade\Db;
 use think\facade\Log;
 use app\api\jxc\exception\BusinessException;
@@ -16,72 +17,127 @@ class CustomerLogic extends BaseLogic
 {
     public static function add(array $params): array|false
     {
-        if (!array_key_exists('idempotency_key', $params) && empty($params['history_records'])) { return self::createRecord($params); }
         self::clearError();
         try {
+            $params = self::validateCreation($params);
+            if (!isset($params['children']) && !array_key_exists('idempotency_key', $params) && empty($params['history_records'])) {
+                return Db::transaction(static fn(): array => self::createRecord($params));
+            }
             return MasterCreationReceipt::run('customer', $params, static function () use ($params): array {
                 $history = MasterCreationHistory::lock($params);
                 $result = self::createRecord($params);
-                if ($result === false) { throw new \DomainException(self::getError()); }
                 return MasterCreationHistory::save('receivable', $result, $history, $params['idempotency_key']);
             });
-        } catch (\DomainException $error) { self::setError($error->getMessage()); return false; }
+        } catch (\DomainException | BusinessException $error) {
+            self::setError($error->getMessage());
+            return false;
+        }
     }
 
-    private static function createRecord(array $params): array|false
+    private static function validateCreation(array $params): array
     {
-        $tenantId = self::tenantId();
-        if ($tenantId <= 0) {
-            self::setError('租户无效');
-            return false;
+        $joint = array_key_exists('children', $params);
+        $params['customer_name'] = self::validName($params['customer_name'] ?? null, 'customer_name', $joint ? 20 : 100);
+        if ($joint) {
+            if (!is_array($params['children']) || !array_is_list($params['children']) || count($params['children']) > 50) {
+                self::rejectField('children', '请提供子客户列表，一次最多添加 50 个子客户');
+            }
+            if (!isset($params['expected_tenant_id'])) {
+                throw new \DomainException('请确认当前门店后再保存');
+            }
+            if ((int)($params['parent_id'] ?? 0) !== 0 || self::normalizeCustomerType((string)($params['customer_type'] ?? '')) === 'store') {
+                self::rejectField('children', '子客户不能再添加下级客户');
+            }
+            if ($params['children'] && self::normalizeDisabled($params['status'] ?? $params['is_disabled'] ?? 0)) {
+                self::rejectField('children', '停用客户不可绑定子客户，请先启用');
+            }
+            $names = [$params['customer_name'] => '主客户'];
+            foreach ($params['children'] as $index => $row) {
+                $field = "children.$index.customer_name";
+                if (!is_array($row) || array_keys($row) !== ['customer_name']) {
+                    self::rejectField($field, '子客户只需填写客户名称');
+                }
+                $name = self::validName($row['customer_name'], $field, 20);
+                if (isset($names[$name])) {
+                    self::rejectField($field, '名称与' . $names[$name] . '重复，请修改');
+                }
+                $names[$name] = '第 ' . ($index + 1) . ' 个子客户';
+                $params['children'][$index]['customer_name'] = $name;
+            }
         }
         $params = self::normalizeCustomerTypeParams($params);
         if ($params === false) {
-            return false;
+            throw new \DomainException(self::getError());
         }
-        $saveData = self::buildSaveData($params);
-        if (!self::assertCustomerNameUnique($saveData['customer_name'])) {
-            return false;
-        }
+        return $params;
+    }
 
-        $parent = null;
+    private static function validName(mixed $value, string $field, int $limit): string
+    {
+        $name = is_string($value) ? preg_replace('/^\s+|\s+$/u', '', $value) : '';
+        if ($name === '') {
+            self::rejectField($field, '请输入客户名称');
+        }
+        if (mb_strlen($name) > $limit) {
+            self::rejectField($field, "客户名称不能超过 {$limit} 个字");
+        }
+        return $name;
+    }
+
+    private static function rejectField(string $field, string $message): never
+    {
+        self::setReturnData(['field_errors' => [$field => $message]]);
+        throw new \DomainException($message);
+    }
+
+    /** 整组使用调用方的事务，子客户按原输入序号报错，成功后只读取一次完整详情。 */
+    private static function createRecord(array $params): array
+    {
+        $tenantId = self::tenantId();
+        CustomerNameGuard::lockTenant($tenantId);
+        $saveData = self::buildSaveData($params);
         if ($saveData['parent_id'] > 0) {
             $parent = Customer::where('id', $saveData['parent_id'])
                 ->where('tenant_id', $tenantId)
+                ->lock(true)
                 ->findOrEmpty();
             if ($parent->isEmpty() || (int)$parent->parent_id > 0) {
-                self::setError('所属客户不存在');
-                return false;
+                throw new \DomainException('所属客户不存在');
             }
             if ((int)$parent->is_disabled === 1) {
-                self::setError('停用客户不可绑定子客户，请先启用');
-                return false;
+                throw new \DomainException('停用客户不可绑定子客户，请先启用');
             }
             $saveData['is_store'] = 1;
         }
 
-        Db::startTrans();
-        try {
-            $customer = Customer::create($saveData + ['tenant_id' => $tenantId]);
-            if ($parent) {
-                self::refreshChildrenCount((int)$parent->id);
-            }
-            Db::commit();
-            return self::detail(['id' => (int)$customer->id]);
-        } catch (BusinessException $e) {
-            Db::rollback();
-            self::setError($e->getMessage());
-            return false;
-        } catch (\Throwable $e) {
-            Db::rollback();
-            Log::error('客户创建失败: ' . $e->getMessage(), [
-                'file'  => $e->getFile(),
-                'line'  => $e->getLine(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-            self::setError('操作失败，请稍后重试');
-            return false;
+        $children = $params['children'] ?? [];
+        $id = self::insertCustomer($saveData + ['children_count' => count($children)], 'customer_name');
+        foreach ($children as $index => $row) {
+            $child = self::buildSaveData(['customer_name' => $row['customer_name'], 'parent_id' => $id]);
+            $child['is_store'] = 1;
+            self::insertCustomer($child, "children.$index.customer_name");
         }
+        if ($saveData['parent_id'] > 0) {
+            self::refreshChildrenCount($saveData['parent_id']);
+        }
+        return self::detail(['id' => $id]);
+    }
+
+    private static function insertCustomer(array $data, string $field): int
+    {
+        $tenantId = self::tenantId();
+        if (CustomerNameGuard::exists($tenantId, $data['customer_name'])) {
+            self::rejectField($field, '当前门店已有同名客户，请修改名称');
+        }
+        try {
+            $customer = Customer::create($data + ['tenant_id' => $tenantId]);
+            if ((int)$customer->id > 0) {
+                return (int)$customer->id;
+            }
+        } catch (\Throwable $error) {
+            Log::error('客户创建失败: ' . $error->getMessage());
+        }
+        self::rejectField($field, '客户保存失败，请稍后重试');
     }
 
     public static function edit(array $params): array|false
@@ -90,8 +146,24 @@ class CustomerLogic extends BaseLogic
         if ($params === false) {
             return false;
         }
+        try {
+            return Db::transaction(static fn() => self::editRecord($params));
+        } catch (\DomainException | BusinessException $e) {
+            self::setError($e->getMessage());
+        } catch (\Throwable $e) {
+            Log::error('客户编辑失败: ' . $e->getMessage());
+            self::setError('操作失败，请稍后重试');
+        }
+        return false;
+    }
+
+    private static function editRecord(array $params): array|false
+    {
+        $tenantId = self::tenantId();
+        CustomerNameGuard::lockTenant($tenantId);
         $model = Customer::where('id', (int)$params['id'])
-            ->where('tenant_id', (int)(request()->tenantId ?? 0))
+            ->where('tenant_id', $tenantId)
+            ->lock(true)
             ->findOrEmpty();
         if ($model->isEmpty()) {
             self::setError('客户不存在');
@@ -100,7 +172,12 @@ class CustomerLogic extends BaseLogic
 
         $current = $model->toArray();
         $saveData = self::buildSaveData($params, $current);
-        if (!self::assertCustomerNameUnique($saveData['customer_name'], (int)$model->id)) {
+        if ($saveData['customer_name'] === '') {
+            self::setError('请输入客户名称');
+            return false;
+        }
+        if (CustomerNameGuard::exists($tenantId, $saveData['customer_name'], (int)$model->id)) {
+            self::setError('客户已存在');
             return false;
         }
 
@@ -128,29 +205,12 @@ class CustomerLogic extends BaseLogic
             $saveData['is_store'] = 0;
         }
 
-        Db::startTrans();
-        try {
-            $model->save($saveData);
-            if ($oldParentId !== $newParentId) {
-                self::refreshChildrenCount($oldParentId);
-                self::refreshChildrenCount($newParentId);
-            }
-            Db::commit();
-            return self::detail(['id' => (int)$model->id]);
-        } catch (BusinessException $e) {
-            Db::rollback();
-            self::setError($e->getMessage());
-            return false;
-        } catch (\Throwable $e) {
-            Db::rollback();
-            Log::error('客户编辑失败: ' . $e->getMessage(), [
-                'file'  => $e->getFile(),
-                'line'  => $e->getLine(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-            self::setError('操作失败，请稍后重试');
-            return false;
+        $model->save($saveData);
+        if ($oldParentId !== $newParentId) {
+            self::refreshChildrenCount($oldParentId);
+            self::refreshChildrenCount($newParentId);
         }
+        return self::detail(['id' => (int)$model->id]);
     }
 
     public static function delete(array $params): array|false
@@ -811,24 +871,6 @@ class CustomerLogic extends BaseLogic
             'order_money' => self::money($current['order_money'] ?? 0),
             'order_pay_money' => self::money($current['order_pay_money'] ?? 0),
         ];
-    }
-
-    protected static function assertCustomerNameUnique(string $name, int $ignoreId = 0): bool
-    {
-        if ($name === '') {
-            self::setError('请输入客户名称');
-            return false;
-        }
-        $query = Customer::where('customer_name', $name)
-            ->where('tenant_id', self::tenantId());
-        if ($ignoreId > 0) {
-            $query->where('id', '<>', $ignoreId);
-        }
-        if ($query->count() > 0) {
-            self::setError('客户已存在');
-            return false;
-        }
-        return true;
     }
 
     protected static function childrenCount(int $customerId): int

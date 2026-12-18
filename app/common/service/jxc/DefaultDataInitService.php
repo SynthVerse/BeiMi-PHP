@@ -167,11 +167,8 @@ class DefaultDataInitService
      */
     private static function ensureCustomer(int $tenantId): bool
     {
-        $exists = Db::name('customer')
-            ->where('tenant_id', $tenantId)
-            ->where('customer_name', self::DEFAULT_CUSTOMER_NAME)
-            ->find();
-        if ($exists) {
+        CustomerNameGuard::lockTenant($tenantId);
+        if (CustomerNameGuard::exists($tenantId, self::DEFAULT_CUSTOMER_NAME)) {
             return false;
         }
 

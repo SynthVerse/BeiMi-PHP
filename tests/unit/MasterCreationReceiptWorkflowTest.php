@@ -7,6 +7,7 @@ namespace tests\unit;
 use app\api\jxc\logic\CustomerLogic;
 use app\api\jxc\logic\MasterCreationReceipt;
 use app\api\jxc\logic\SupplierLogic;
+use app\api\jxc\logic\StoreLogic;
 use app\common\enum\AdminTerminalEnum;
 use PHPUnit\Framework\TestCase;
 use think\facade\Db;
@@ -56,6 +57,8 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
             $this->runStatements($this->authoritativeCreateTable($vehicleSchema, $table));
         }
         $this->cleanReceiptFixtures();
+        Db::name('tenant')->insert(['id' => self::RECEIPT_TENANT, 'sn' => 'receipt' . self::RECEIPT_TENANT,
+            'name' => '合成建档回执测试门店', 'create_time' => time(), 'update_time' => time()]);
     }
 
     protected function tearDown(): void
@@ -163,7 +166,8 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
             try {
                 $params = $this->params('adapter-write-failure');
                 if ($kind === 'customer') {
-                    CustomerLogic::add($params + ['customer_name' => '必须回滚的客户', 'customer_type' => 'customer', 'parent_id' => 0]);
+                    CustomerLogic::add($params + ['customer_name' => '必须回滚的客户', 'customer_type' => 'customer', 'parent_id' => 0,
+                        'children' => [['customer_name' => '必须回滚的子客户']]]);
                 } else {
                     SupplierLogic::add($params + ['supplier_name' => '必须回滚的供应商']);
                 }
@@ -282,6 +286,44 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
         self::assertSame(0, $this->effectCount());
     }
 
+    public function test_single_creation_rename_and_store_creation_respect_names_reserved_by_family(): void
+    {
+        $family = CustomerLogic::add($this->params('reserved') + ['customer_name' => '总店',
+            'children' => [['customer_name' => '分店']]]);
+        self::assertIsArray($family);
+        self::assertFalse(CustomerLogic::add(['customer_name' => '分店']));
+        $longName = str_repeat('店', 21);
+        $other = CustomerLogic::add(['customer_name' => $longName]);
+        self::assertSame($longName, $other['customer_name']);
+        self::assertFalse(CustomerLogic::edit(['id' => $other['id'], 'customer_name' => '分店']));
+        self::assertSame('已改名', CustomerLogic::edit(['id' => $other['id'], 'customer_name' => '已改名'])['customer_name']);
+        $child = CustomerLogic::add(['customer_name' => '新分店', 'customer_type' => 'store', 'parent_id' => $family['id']]);
+        self::assertSame($family['id'], $child['parent_id']);
+        self::assertSame(2, CustomerLogic::detail(['id' => $family['id']])['children_count']);
+
+        request()->userId = 0;
+        self::assertFalse(StoreLogic::createStore(['store_name' => '分店', 'parent_id' => $family['id']]));
+        $store = StoreLogic::createStore(['store_name' => '第三店', 'parent_id' => $family['id']]);
+        self::assertSame($family['id'], $store['parent_id']);
+        request()->tenantId = 0;
+        self::assertFalse(StoreLogic::setStore(['id' => $store['id'], 'name' => '分店']));
+        self::assertSame('第三店', Db::name('customer')->where('id', $store['id'])->value('customer_name'));
+    }
+
+    public function test_two_keys_competing_for_one_child_name_save_only_one_complete_family(): void
+    {
+        $responses = $this->concurrent([
+            $this->params('family-1') + ['customer_name' => '总店一', 'children' => [['customer_name' => '分店']]],
+            $this->params('family-2') + ['customer_name' => '总店二', 'children' => [['customer_name' => '分店']]],
+        ]);
+        self::assertNotSame($responses[0]['connection_id'], $responses[1]['connection_id']);
+        self::assertCount(1, array_filter($responses, static fn(array $r): bool => $r['ok']));
+        $rejected = $responses[0]['ok'] ? $responses[1] : $responses[0];
+        self::assertNotEmpty($rejected['details']['field_errors']['children.0.customer_name'] ?? null, json_encode($responses));
+        self::assertSame(1, $this->receiptCount());
+        self::assertSame(2, Db::name('customer')->where('tenant_id', self::RECEIPT_TENANT)->count());
+    }
+
     public function test_two_real_processes_same_key_same_payload_create_exactly_once(): void
     {
         $responses = $this->concurrent([$this->params('race') + ['name' => '并发客户'], $this->params('race') + ['name' => '并发客户']]);
@@ -341,6 +383,7 @@ final class MasterCreationReceiptWorkflowTest extends TestCase
 
     private function cleanReceiptFixtures(): void
     {
+        Db::name('tenant')->where('id', self::RECEIPT_TENANT)->where('sn', 'receipt' . self::RECEIPT_TENANT)->delete();
         foreach (['master_creation_receipt', 'master_receipt_test_effect', 'customer', 'vendor'] as $table) {
             Db::name($table)->whereIn('tenant_id', [self::RECEIPT_TENANT, self::RECEIPT_OTHER_TENANT])->delete();
         }
