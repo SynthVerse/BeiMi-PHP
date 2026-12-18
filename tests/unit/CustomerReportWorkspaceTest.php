@@ -125,7 +125,18 @@ final class CustomerReportWorkspaceTest extends TestCase
         self::assertSame(0, Db::name('finance_money_transaction')->where('tenant_id', self::TENANT_ID)->where('document_id', $arrivals[0]['document_id'])->count());
     }
 
-    public function test_save_and_deliver_posts_once_and_replays_without_duplicate_stock(): void
+    public static function settlementCorrections(): array
+    {
+        return [
+            '客户次日复称' => ['19.5', '7.50', '292.50', '客户次日复称'],
+            '协商少收两斤' => ['18', '30.00', '270.00', '运输问题协商后按18斤结算'],
+        ];
+    }
+
+    /** @dataProvider settlementCorrections */
+    public function test_save_and_deliver_posts_once_and_replays_without_duplicate_stock(
+        string $quantity, string $credit, string $amount, string $reason
+    ): void
     {
         $f = $this->fixture();
         self::assertSame('到门口打电话', $f['report']['remark']);
@@ -150,19 +161,25 @@ final class CustomerReportWorkspaceTest extends TestCase
         $original = FinanceBusinessLogic::detail(['id' => $saved['sales_document']['finance_document_id']]);
         self::assertNotFalse($original, FinanceBusinessLogic::getError());
         $replacement = $original['payload'];
-        $replacement['lines'][0]['settlement_quantity'] = '19.5';
-        $replacement['lines'][0]['difference_reason'] = '客户次日复称';
+        $replacement['lines'][0]['settlement_quantity'] = $quantity;
+        $replacement['lines'][0]['difference_reason'] = $reason;
         $replacement['credit_reviewed'] = 1;
         $replacement['credit_allocations'] = [
-            ['source' => $original['confirmed_result']['lines'][0]['receivable_sources'][0], 'amount' => '7.50'],
+            ['source' => $original['confirmed_result']['lines'][0]['receivable_sources'][0], 'amount' => $credit],
         ];
         $corrected = FinanceBusinessLogic::action('correct', ['id' => $original['id'], 'expected_tenant_id' => self::TENANT_ID,
             'expected_version' => $original['version'], 'idempotency_key' => 'customer-reweighed',
-            'correction_reason' => '客户复称认可19.5斤', 'payload' => $replacement]);
+            'correction_reason' => $reason, 'payload' => $replacement]);
         self::assertNotFalse($corrected, FinanceBusinessLogic::getError());
-        self::assertSame('292.50', $corrected['confirmed_result']['amount']);
-        self::assertSame('292.50', $ledger->categoryBalance('receivable', $f['customer']));
+        self::assertSame($amount, $corrected['confirmed_result']['amount']);
+        self::assertSame($amount, $ledger->categoryBalance('receivable', $f['customer']));
         self::assertSame('80.0000', WarehouseSkuBalanceService::onHand($f['warehouse'], $f['sku']));
+        $report = CustomerReportLogic::detail(['id' => $f['report']['id']]);
+        self::assertSame(['20.0000'], array_column($report['items'][0]['source_allocations'], 'quantity'));
+        self::assertSame(0, Db::name('fulfillment_delivery_loss')->where('tenant_id', self::TENANT_ID)
+            ->where('report_item_id', $f['report']['items'][0]['id'])->count());
+        self::assertSame(0, Db::name('stock_flow')->where('tenant_id', self::TENANT_ID)
+            ->where('order_type', 'delivery_transport_loss')->count());
     }
 
     public function test_single_received_lot_is_selected_automatically_from_physical_weight(): void
